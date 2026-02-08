@@ -218,7 +218,11 @@ async def get_or_detect_duplicates(
     duplicates: list[dict] = []
 
     for row in batch.validated_data:
-        if not all(k in row for k in ("vendor_id", "product_id", "business_unit_id")):
+        required_keys = (
+            "vendor_id", "product_id", "business_unit_id",
+            "contract_start_date", "contract_end_date",
+        )
+        if not all(k in row for k in required_keys):
             continue
 
         vendor_id = UUID(row["vendor_id"])

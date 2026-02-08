@@ -81,9 +81,16 @@ class DuplicateResolveRequest(BaseModel):
 class LoadResult(BaseModel):
     batch_id: UUID
     status: IngestionBatchStatus
-    contracts_created: int
-    subscriptions_created: int
-    subscriptions_updated: int
+    # Subscription loading
+    contracts_created: int = 0
+    subscriptions_created: int = 0
+    subscriptions_updated: int = 0
+    # Usage data loading
+    records_created: int = 0
+    # Vendor notes loading
+    notes_created: int = 0
+    # Cost update loading
+    cost_records_created: int = 0
 
 
 # ─── Template Info ────────────────────────────────────────────────────────────
