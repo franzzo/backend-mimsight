@@ -29,6 +29,7 @@ from app.domains.vendors.models import (  # noqa: F401
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
     ProductGeographyCoverage,
+    TenantVendorNote,
     Vendor,
     VendorProduct,
 )
@@ -47,7 +48,6 @@ from app.domains.renewals.models import RenewalMilestone  # noqa: F401
 from app.domains.ingestion.models import (  # noqa: F401
     AuditLog,
     DataIngestionBatch,
-    TenantVendorNote,
 )
 
 

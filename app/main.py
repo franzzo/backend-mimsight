@@ -17,6 +17,7 @@ from app.domains.tenants.router import (
     tenant_router,
     user_router,
 )
+from app.domains.ingestion.router import ingestion_router
 from app.domains.vendors.router import product_router, vendor_router
 
 
@@ -76,6 +77,9 @@ def create_app() -> FastAPI:
     # Contract & Subscription management (tenant-scoped)
     app.include_router(contract_router)
     app.include_router(subscription_router)
+
+    # Data ingestion pipeline (tenant-scoped)
+    app.include_router(ingestion_router)
 
     # --- Health check ---------------------------------------------------------
 

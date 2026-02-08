@@ -31,13 +31,13 @@ class DataIngestionBatch(TenantScopedMixin, Base):
         String(64), nullable=True,
     )
     total_rows: Mapped[int] = mapped_column(
-        Integer, nullable=False,
+        Integer, nullable=False, default=0,
     )
     successful_rows: Mapped[int] = mapped_column(
-        Integer, nullable=False,
+        Integer, nullable=False, default=0,
     )
     failed_rows: Mapped[int] = mapped_column(
-        Integer, nullable=False,
+        Integer, nullable=False, default=0,
     )
     status: Mapped[IngestionBatchStatus] = mapped_column(
         nullable=False,
@@ -56,6 +56,17 @@ class DataIngestionBatch(TenantScopedMixin, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+
+    # ── Processing data (transient, used during ingestion pipeline) ──────
+    validated_data: Mapped[list | None] = mapped_column(
+        JSONB, nullable=True, default=None,
+    )
+    error_details: Mapped[list | None] = mapped_column(
+        JSONB, nullable=True, default=None,
+    )
+    duplicate_data: Mapped[list | None] = mapped_column(
+        JSONB, nullable=True, default=None,
     )
 
 
