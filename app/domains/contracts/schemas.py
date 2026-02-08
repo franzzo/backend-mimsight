@@ -1,0 +1,222 @@
+"""Pydantic v2 schemas for Contract, Subscription, SubscriptionCostHistory."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.shared.enums import (
+    ContractStatus,
+    CostAllocationMethod,
+    CostChangeReason,
+    PaymentFrequency,
+    SubscriptionStatus,
+)
+
+
+# ─── Contract ───────────────────────────────────────────────────────────────
+
+
+class ContractCreate(BaseModel):
+    vendor_id: UUID
+    contract_reference: str | None = Field(None, max_length=255)
+    contract_status: ContractStatus = ContractStatus.DRAFT
+    contract_start_date: date
+    contract_end_date: date
+    total_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
+    annual_contract_value: Decimal = Field(..., ge=Decimal("0"))
+    currency_code: str = Field(..., min_length=3, max_length=3)
+    payment_frequency: PaymentFrequency | None = None
+    auto_renewal: bool = False
+    auto_renewal_term_months: int | None = Field(None, ge=1)
+    notice_period_days: int | None = Field(None, ge=0)
+    price_escalation_clause: str | None = None
+    contract_notes: str | None = None
+    internal_owner_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.contract_end_date <= self.contract_start_date:
+            raise ValueError("contract_end_date must be after contract_start_date")
+        if self.notice_period_days is not None:
+            contract_duration = (self.contract_end_date - self.contract_start_date).days
+            if self.notice_period_days >= contract_duration:
+                raise ValueError(
+                    "notice_period_days must be less than the contract duration "
+                    f"({contract_duration} days)"
+                )
+        return self
+
+
+class ContractUpdate(BaseModel):
+    contract_reference: str | None = Field(None, max_length=255)
+    contract_status: ContractStatus | None = None
+    contract_start_date: date | None = None
+    contract_end_date: date | None = None
+    total_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
+    annual_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
+    currency_code: str | None = Field(None, min_length=3, max_length=3)
+    payment_frequency: PaymentFrequency | None = None
+    auto_renewal: bool | None = None
+    auto_renewal_term_months: int | None = Field(None, ge=1)
+    notice_period_days: int | None = Field(None, ge=0)
+    price_escalation_clause: str | None = None
+    contract_notes: str | None = None
+    internal_owner_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.contract_start_date is not None and self.contract_end_date is not None:
+            if self.contract_end_date <= self.contract_start_date:
+                raise ValueError("contract_end_date must be after contract_start_date")
+        return self
+
+
+class ContractRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    contract_id: UUID
+    tenant_id: UUID
+    vendor_id: UUID
+    contract_reference: str | None
+    contract_status: ContractStatus
+    contract_start_date: date
+    contract_end_date: date
+    total_contract_value: Decimal | None
+    annual_contract_value: Decimal
+    currency_code: str
+    payment_frequency: PaymentFrequency | None
+    auto_renewal: bool
+    auto_renewal_term_months: int | None
+    notice_period_days: int | None
+    notice_deadline_date: date | None
+    price_escalation_clause: str | None
+    contract_notes: str | None
+    internal_owner_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Subscription ───────────────────────────────────────────────────────────
+
+
+class SubscriptionCreate(BaseModel):
+    contract_id: UUID
+    product_id: UUID
+    business_unit_id: UUID
+    subscription_status: SubscriptionStatus = SubscriptionStatus.ACTIVE
+    licensed_seats: int | None = Field(None, ge=1)
+    actual_users: int | None = Field(None, ge=0)
+    annual_cost: Decimal = Field(..., ge=Decimal("0"))
+    currency_code: str = Field(..., min_length=3, max_length=3)
+    cost_allocation_method: CostAllocationMethod = CostAllocationMethod.DIRECT
+    start_date: date
+    end_date: date
+    internal_owner_id: UUID | None = None
+    business_justification: str | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.end_date <= self.start_date:
+            raise ValueError("end_date must be after start_date")
+        return self
+
+
+class SubscriptionUpdate(BaseModel):
+    contract_id: UUID | None = None
+    product_id: UUID | None = None
+    business_unit_id: UUID | None = None
+    subscription_status: SubscriptionStatus | None = None
+    licensed_seats: int | None = Field(None, ge=1)
+    actual_users: int | None = Field(None, ge=0)
+    annual_cost: Decimal | None = Field(None, ge=Decimal("0"))
+    currency_code: str | None = Field(None, min_length=3, max_length=3)
+    cost_allocation_method: CostAllocationMethod | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    internal_owner_id: UUID | None = None
+    business_justification: str | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.start_date is not None and self.end_date is not None:
+            if self.end_date <= self.start_date:
+                raise ValueError("end_date must be after start_date")
+        return self
+
+
+class SubscriptionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    subscription_id: UUID
+    tenant_id: UUID
+    contract_id: UUID
+    product_id: UUID
+    business_unit_id: UUID
+    subscription_status: SubscriptionStatus
+    licensed_seats: int | None
+    actual_users: int | None
+    annual_cost: Decimal
+    currency_code: str
+    cost_allocation_method: CostAllocationMethod
+    per_seat_cost: Decimal | None
+    start_date: date
+    end_date: date
+    internal_owner_id: UUID | None
+    business_justification: str | None
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── SubscriptionCostHistory ────────────────────────────────────────────────
+
+
+class CostHistoryCreate(BaseModel):
+    period_start: date
+    period_end: date
+    annual_cost: Decimal = Field(..., ge=Decimal("0"))
+    currency_code: str = Field(..., min_length=3, max_length=3)
+    change_reason: CostChangeReason | None = None
+    change_percentage: Decimal | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.period_end <= self.period_start:
+            raise ValueError("period_end must be after period_start")
+        return self
+
+
+class CostHistoryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    cost_history_id: UUID
+    tenant_id: UUID
+    subscription_id: UUID
+    period_start: date
+    period_end: date
+    annual_cost: Decimal
+    currency_code: str
+    change_reason: CostChangeReason | None
+    change_percentage: Decimal | None
+    notes: str | None
+    created_at: datetime
+
+
+# ─── Detail Schemas (with nested related data) ────────────────────────────
+
+
+class SubscriptionDetailRead(SubscriptionRead):
+    """Subscription with embedded cost history."""
+
+    cost_history: list[CostHistoryRead] = []
+
+
+class ContractDetailRead(ContractRead):
+    """Contract with embedded subscriptions."""
+
+    subscriptions: list[SubscriptionRead] = []

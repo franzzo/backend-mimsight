@@ -1,0 +1,120 @@
+"""System-managed reference data: Commodity, Geography, DataType.
+
+These are SHARED across tenants (system-managed), with tenant-level extension
+capability for Commodity via the optional tenant_id FK.
+"""
+
+import uuid
+
+from sqlalchemy import Boolean, ForeignKey, String, Text, Uuid
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.shared.models import new_uuid
+
+
+# ─── Commodity ───────────────────────────────────────────────────────────────
+
+class CommodityCategory(Base):
+    __tablename__ = "commodity_categories"
+
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    category_code: Mapped[str] = mapped_column(
+        String(50), unique=True, nullable=False,
+    )
+    category_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+
+    commodities: Mapped[list["Commodity"]] = relationship(
+        back_populates="category", lazy="selectin",
+    )
+
+
+class Commodity(Base):
+    __tablename__ = "commodities"
+
+    commodity_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("commodity_categories.category_id"), nullable=False,
+    )
+    commodity_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    commodity_code: Mapped[str] = mapped_column(
+        String(50), unique=True, nullable=False,
+    )
+    is_system_managed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tenants.tenant_id"), nullable=True,
+    )
+
+    category: Mapped["CommodityCategory"] = relationship(
+        back_populates="commodities",
+    )
+
+
+# ─── Geography ───────────────────────────────────────────────────────────────
+
+class GeographyRegion(Base):
+    __tablename__ = "geography_regions"
+
+    region_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    region_code: Mapped[str] = mapped_column(
+        String(50), unique=True, nullable=False,
+    )
+    region_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+
+    geographies: Mapped[list["Geography"]] = relationship(
+        back_populates="region", lazy="selectin",
+    )
+
+
+class Geography(Base):
+    __tablename__ = "geographies"
+
+    geography_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    region_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("geography_regions.region_id"), nullable=False,
+    )
+    geography_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    geography_code: Mapped[str] = mapped_column(
+        String(50), unique=True, nullable=False,
+    )
+
+    region: Mapped["GeographyRegion"] = relationship(
+        back_populates="geographies",
+    )
+
+
+# ─── Data Type ───────────────────────────────────────────────────────────────
+
+class DataType(Base):
+    __tablename__ = "data_types"
+
+    data_type_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    type_code: Mapped[str] = mapped_column(
+        String(50), unique=True, nullable=False,
+    )
+    type_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    type_description: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )

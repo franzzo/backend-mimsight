@@ -1,0 +1,309 @@
+"""All platform ENUMs — single source of truth, matching ER spec exactly."""
+
+import enum
+
+
+# ─── Tenant ──────────────────────────────────────────────────────────────────
+
+class SubscriptionTier(str, enum.Enum):
+    PILOT = "PILOT"
+    STANDARD = "STANDARD"
+    PROFESSIONAL = "PROFESSIONAL"
+    ENTERPRISE = "ENTERPRISE"
+
+
+class OnboardingStatus(str, enum.Enum):
+    PROVISIONING = "PROVISIONING"
+    ONBOARDING = "ONBOARDING"
+    ACTIVE = "ACTIVE"
+    SUSPENDED = "SUSPENDED"
+    CHURNED = "CHURNED"
+
+
+# ─── Business Unit ───────────────────────────────────────────────────────────
+
+class BusinessUnitType(str, enum.Enum):
+    DIVISION = "DIVISION"
+    DEPARTMENT = "DEPARTMENT"
+    TEAM = "TEAM"
+    DESK = "DESK"
+
+
+# ─── Vendor ──────────────────────────────────────────────────────────────────
+
+class VendorType(str, enum.Enum):
+    PURE_PLAY_COMMODITY = "PURE_PLAY_COMMODITY"
+    PURE_PLAY_FINANCIAL = "PURE_PLAY_FINANCIAL"
+    MULTI_ASSET = "MULTI_ASSET"
+    NICHE_SPECIALIST = "NICHE_SPECIALIST"
+    EXCHANGE = "EXCHANGE"
+    ANALYTICS_PLATFORM = "ANALYTICS_PLATFORM"
+
+
+# ─── Vendor Product ──────────────────────────────────────────────────────────
+
+class ProductCategory(str, enum.Enum):
+    PRICE_ASSESSMENT = "PRICE_ASSESSMENT"
+    MARKET_NEWS = "MARKET_NEWS"
+    ANALYTICS_PLATFORM = "ANALYTICS_PLATFORM"
+    DATA_FEED_API = "DATA_FEED_API"
+    RESEARCH_REPORTS = "RESEARCH_REPORTS"
+    INDEX_BENCHMARK = "INDEX_BENCHMARK"
+    FORECASTING = "FORECASTING"
+    CARGO_TRACKING = "CARGO_TRACKING"
+    TERMINAL_PLATFORM = "TERMINAL_PLATFORM"
+
+
+class DeliveryMethod(str, enum.Enum):
+    TERMINAL = "TERMINAL"
+    WEB_PLATFORM = "WEB_PLATFORM"
+    API = "API"
+    EXCEL_ADDIN = "EXCEL_ADDIN"
+    EMAIL_REPORT = "EMAIL_REPORT"
+    MOBILE_APP = "MOBILE_APP"
+    FTP = "FTP"
+
+
+class UpdateFrequency(str, enum.Enum):
+    REAL_TIME = "REAL_TIME"
+    INTRADAY = "INTRADAY"
+    DAILY = "DAILY"
+    WEEKLY = "WEEKLY"
+    MONTHLY = "MONTHLY"
+    QUARTERLY = "QUARTERLY"
+    AD_HOC = "AD_HOC"
+
+
+class PricingModel(str, enum.Enum):
+    PER_SEAT = "PER_SEAT"
+    ENTERPRISE_LICENSE = "ENTERPRISE_LICENSE"
+    PER_DATASET = "PER_DATASET"
+    PER_API_CALL = "PER_API_CALL"
+    TIERED = "TIERED"
+    BUNDLED = "BUNDLED"
+
+
+# ─── Product Coverage ────────────────────────────────────────────────────────
+
+class CommodityCoverageDepth(str, enum.Enum):
+    BENCHMARK_ONLY = "BENCHMARK_ONLY"
+    STANDARD = "STANDARD"
+    DEEP = "DEEP"
+    COMPREHENSIVE = "COMPREHENSIVE"
+
+
+class GeographyCoverageDepth(str, enum.Enum):
+    HEADLINE_ONLY = "HEADLINE_ONLY"
+    STANDARD = "STANDARD"
+    DEEP = "DEEP"
+    COMPREHENSIVE = "COMPREHENSIVE"
+
+
+# ─── Contract ────────────────────────────────────────────────────────────────
+
+class ContractStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
+    ACTIVE = "ACTIVE"
+    EXPIRING = "EXPIRING"
+    EXPIRED = "EXPIRED"
+    TERMINATED = "TERMINATED"
+    RENEWED = "RENEWED"
+
+
+class PaymentFrequency(str, enum.Enum):
+    ANNUAL = "ANNUAL"
+    SEMI_ANNUAL = "SEMI_ANNUAL"
+    QUARTERLY = "QUARTERLY"
+    MONTHLY = "MONTHLY"
+
+
+# ─── Subscription ────────────────────────────────────────────────────────────
+
+class SubscriptionStatus(str, enum.Enum):
+    ACTIVE = "ACTIVE"
+    SUSPENDED = "SUSPENDED"
+    PENDING_RENEWAL = "PENDING_RENEWAL"
+    CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
+
+
+class CostAllocationMethod(str, enum.Enum):
+    DIRECT = "DIRECT"
+    SHARED = "SHARED"
+    ENTERPRISE = "ENTERPRISE"
+
+
+# ─── Subscription Cost History ───────────────────────────────────────────────
+
+class CostChangeReason(str, enum.Enum):
+    NEW = "NEW"
+    RENEWAL = "RENEWAL"
+    RENEGOTIATION = "RENEGOTIATION"
+    ESCALATION = "ESCALATION"
+    SEAT_CHANGE = "SEAT_CHANGE"
+    SCOPE_CHANGE = "SCOPE_CHANGE"
+
+
+# ─── Usage ───────────────────────────────────────────────────────────────────
+
+class UsageType(str, enum.Enum):
+    LOGIN_COUNT = "LOGIN_COUNT"
+    ACTIVE_USERS = "ACTIVE_USERS"
+    API_CALLS = "API_CALLS"
+    DATA_DOWNLOADS = "DATA_DOWNLOADS"
+    SESSION_HOURS = "SESSION_HOURS"
+    PAGE_VIEWS = "PAGE_VIEWS"
+    REPORT_DOWNLOADS = "REPORT_DOWNLOADS"
+
+
+class DataSource(str, enum.Enum):
+    CLIENT_PROVIDED = "CLIENT_PROVIDED"
+    VENDOR_REPORT = "VENDOR_REPORT"
+    SELF_REPORTED = "SELF_REPORTED"
+    ESTIMATED = "ESTIMATED"
+
+
+class ConfidenceLevel(str, enum.Enum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class UtilisationMethod(str, enum.Enum):
+    SEAT_BASED = "SEAT_BASED"
+    LOGIN_FREQUENCY = "LOGIN_FREQUENCY"
+    API_VOLUME = "API_VOLUME"
+    QUALITATIVE = "QUALITATIVE"
+
+
+# ─── Overlap Analysis ────────────────────────────────────────────────────────
+
+class OverlapSeverity(str, enum.Enum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+# ─── Optimisation Scenario ───────────────────────────────────────────────────
+
+class ScenarioStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
+    UNDER_REVIEW = "UNDER_REVIEW"
+    APPROVED = "APPROVED"
+    IMPLEMENTED = "IMPLEMENTED"
+    ARCHIVED = "ARCHIVED"
+
+
+class ScenarioType(str, enum.Enum):
+    SEAT_REDUCTION = "SEAT_REDUCTION"
+    VENDOR_CONSOLIDATION = "VENDOR_CONSOLIDATION"
+    PRODUCT_SUBSTITUTION = "PRODUCT_SUBSTITUTION"
+    CONTRACT_RENEGOTIATION = "CONTRACT_RENEGOTIATION"
+    LICENSE_DOWNGRADE = "LICENSE_DOWNGRADE"
+    MIXED = "MIXED"
+
+
+class ScenarioActionType(str, enum.Enum):
+    REDUCE_SEATS = "REDUCE_SEATS"
+    CANCEL_SUBSCRIPTION = "CANCEL_SUBSCRIPTION"
+    SUBSTITUTE_PRODUCT = "SUBSTITUTE_PRODUCT"
+    CONSOLIDATE_VENDOR = "CONSOLIDATE_VENDOR"
+    RENEGOTIATE_PRICE = "RENEGOTIATE_PRICE"
+    DOWNGRADE_TIER = "DOWNGRADE_TIER"
+
+
+class SavingsConfidence(str, enum.Enum):
+    INDICATIVE = "INDICATIVE"
+    ESTIMATED = "ESTIMATED"
+    VALIDATED = "VALIDATED"
+
+
+class ImplementationRisk(str, enum.Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+# ─── Renewal Milestone ───────────────────────────────────────────────────────
+
+class MilestoneType(str, enum.Enum):
+    NOTICE_DEADLINE = "NOTICE_DEADLINE"
+    RENEWAL_WINDOW_90 = "RENEWAL_WINDOW_90"
+    RENEWAL_WINDOW_60 = "RENEWAL_WINDOW_60"
+    RENEWAL_WINDOW_30 = "RENEWAL_WINDOW_30"
+    CONTRACT_EXPIRY = "CONTRACT_EXPIRY"
+
+
+class AlertStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    ACTIONED = "ACTIONED"
+    SNOOZED = "SNOOZED"
+
+
+# ─── Notifications ───────────────────────────────────────────────────────────
+
+class AlertPriority(str, enum.Enum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class AlertChannel(str, enum.Enum):
+    IN_APP = "IN_APP"
+    EMAIL = "EMAIL"
+    BOTH = "BOTH"
+
+
+class AlertAssigneeStrategy(str, enum.Enum):
+    CONTRACT_OWNER = "CONTRACT_OWNER"
+    TENANT_ADMIN = "TENANT_ADMIN"
+    SPECIFIC_USER = "SPECIFIC_USER"
+
+
+# ─── Data Ingestion ──────────────────────────────────────────────────────────
+
+class TemplateType(str, enum.Enum):
+    SUBSCRIPTIONS = "SUBSCRIPTIONS"
+    USAGE_DATA = "USAGE_DATA"
+    VENDOR_NOTES = "VENDOR_NOTES"
+    COST_UPDATE = "COST_UPDATE"
+
+
+class IngestionBatchStatus(str, enum.Enum):
+    UPLOADED = "UPLOADED"
+    VALIDATING = "VALIDATING"
+    VALIDATED = "VALIDATED"
+    PARTIALLY_LOADED = "PARTIALLY_LOADED"
+    FULLY_LOADED = "FULLY_LOADED"
+    FAILED = "FAILED"
+
+
+class IngestionMode(str, enum.Enum):
+    APPEND = "APPEND"
+    FULL_REPLACE = "FULL_REPLACE"
+    INCREMENTAL_UPDATE = "INCREMENTAL_UPDATE"
+
+
+# ─── Tenant Vendor Note ──────────────────────────────────────────────────────
+
+class VendorNoteType(str, enum.Enum):
+    RELATIONSHIP_QUALITY = "RELATIONSHIP_QUALITY"
+    NEGOTIATION_HISTORY = "NEGOTIATION_HISTORY"
+    INTERNAL_RATING = "INTERNAL_RATING"
+    GENERAL = "GENERAL"
+
+
+# ─── Tenant Configuration ────────────────────────────────────────────────────
+
+class FxRateSource(str, enum.Enum):
+    SYSTEM = "SYSTEM"
+    CUSTOM = "CUSTOM"
+
+
+class CostVisibilityLevel(str, enum.Enum):
+    SUMMARY_ONLY = "SUMMARY_ONLY"
+    FULL = "FULL"

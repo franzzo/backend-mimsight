@@ -1,0 +1,200 @@
+"""Contract, Subscription, SubscriptionCostHistory models."""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    Uuid,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.shared.enums import (
+    ContractStatus,
+    CostAllocationMethod,
+    CostChangeReason,
+    PaymentFrequency,
+    SubscriptionStatus,
+)
+from app.shared.models import (
+    SoftDeleteMixin,
+    TenantScopedMixin,
+    TimestampMixin,
+    new_uuid,
+    utcnow,
+)
+
+
+class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
+    __tablename__ = "contracts"
+
+    contract_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id"), nullable=False, index=True,
+    )
+    contract_reference: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    contract_status: Mapped[ContractStatus] = mapped_column(
+        nullable=False,
+    )
+    contract_start_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    contract_end_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    total_contract_value: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    annual_contract_value: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2), nullable=False,
+    )
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False,
+    )
+    payment_frequency: Mapped[PaymentFrequency | None] = mapped_column(
+        nullable=True,
+    )
+    auto_renewal: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+    )
+    auto_renewal_term_months: Mapped[int | None] = mapped_column(
+        Integer, nullable=True,
+    )
+    notice_period_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True,
+    )
+    notice_deadline_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    price_escalation_clause: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    contract_notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    internal_owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+    vendor: Mapped["Vendor"] = relationship(lazy="selectin")  # noqa: F821
+    subscriptions: Mapped[list["Subscription"]] = relationship(
+        back_populates="contract", lazy="selectin",
+    )
+    renewal_milestones: Mapped[list["RenewalMilestone"]] = relationship(  # noqa: F821
+        back_populates="contract", lazy="selectin",
+    )
+
+
+class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
+    __tablename__ = "subscriptions"
+
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    contract_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("contracts.contract_id"), nullable=False, index=True,
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
+    )
+    business_unit_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("business_units.business_unit_id"), nullable=False, index=True,
+    )
+    subscription_status: Mapped[SubscriptionStatus] = mapped_column(
+        nullable=False,
+    )
+    licensed_seats: Mapped[int | None] = mapped_column(
+        Integer, nullable=True,
+    )
+    actual_users: Mapped[int | None] = mapped_column(
+        Integer, nullable=True,
+    )
+    annual_cost: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2), nullable=False,
+    )
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False,
+    )
+    cost_allocation_method: Mapped[CostAllocationMethod] = mapped_column(
+        nullable=False, default=CostAllocationMethod.DIRECT,
+    )
+    per_seat_cost: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    start_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    end_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    internal_owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    business_justification: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    contract: Mapped["Contract"] = relationship(back_populates="subscriptions")
+    product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
+    business_unit: Mapped["BusinessUnit"] = relationship(lazy="selectin")  # noqa: F821
+    cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(
+        back_populates="subscription", lazy="selectin",
+    )
+    usage_records: Mapped[list["UsageRecord"]] = relationship(  # noqa: F821
+        back_populates="subscription", lazy="selectin",
+    )
+
+
+class SubscriptionCostHistory(TenantScopedMixin, Base):
+    __tablename__ = "subscription_cost_histories"
+
+    cost_history_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id"), nullable=False, index=True,
+    )
+    period_start: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    period_end: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    annual_cost: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2), nullable=False,
+    )
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False,
+    )
+    change_reason: Mapped[CostChangeReason | None] = mapped_column(
+        nullable=True,
+    )
+    change_percentage: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+
+    subscription: Mapped["Subscription"] = relationship(
+        back_populates="cost_history",
+    )

@@ -1,0 +1,293 @@
+"""Routers for Vendor, VendorProduct, ProductCoverage, TenantVendorNote."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_async_session
+from app.core.dependencies import get_current_tenant_session
+from app.core.permissions import require_role
+from app.core.security import CurrentUser, get_current_user
+from app.domains.vendors import service
+from app.domains.vendors.schemas import (
+    CommodityCoverageCreate,
+    CommodityCoverageRead,
+    DatatypeCoverageCreate,
+    DatatypeCoverageRead,
+    GeographyCoverageCreate,
+    GeographyCoverageRead,
+    ProductCoverageRead,
+    ProductCreate,
+    ProductDetailRead,
+    ProductRead,
+    ProductUpdate,
+    TenantVendorNoteCreate,
+    TenantVendorNoteRead,
+    VendorCreate,
+    VendorDetailRead,
+    VendorRead,
+    VendorUpdate,
+)
+from app.shared.schemas import MessageResponse, PaginatedResponse
+
+# ─── Vendor Router (shared data — read for all, write for PLATFORM_ADMIN) ───
+
+vendor_router = APIRouter(prefix="/vendors", tags=["vendors"])
+
+
+@vendor_router.get("", response_model=PaginatedResponse[VendorRead])
+async def list_vendors(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = None,
+    vendor_type: str | None = None,
+):
+    """List all active vendors (shared data)."""
+    items, total = await service.list_vendors(
+        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@vendor_router.get("/{vendor_id}", response_model=VendorDetailRead)
+async def get_vendor(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Vendor detail including products."""
+    vendor = await service.get_vendor(session, vendor_id)
+    return vendor
+
+
+@vendor_router.post("", response_model=VendorRead, status_code=201)
+async def create_vendor(
+    body: VendorCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    vendor = await service.create_vendor(session, body, current_user)
+    await session.commit()
+    return vendor
+
+
+@vendor_router.patch("/{vendor_id}", response_model=VendorRead)
+async def update_vendor(
+    vendor_id: UUID,
+    body: VendorUpdate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    vendor = await service.update_vendor(session, vendor_id, body, current_user)
+    await session.commit()
+    return vendor
+
+
+@vendor_router.get("/{vendor_id}/products", response_model=PaginatedResponse[ProductRead])
+async def list_vendor_products(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List products for a specific vendor."""
+    items, total = await service.list_products(
+        session, limit=limit, offset=offset, vendor_id=vendor_id
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ─── Vendor Notes (tenant-scoped) ───────────────────────────────────────────
+
+
+@vendor_router.get("/{vendor_id}/notes", response_model=PaginatedResponse[TenantVendorNoteRead])
+async def list_vendor_notes(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Tenant's private notes on a vendor."""
+    items, total = await service.list_vendor_notes(
+        session, vendor_id, limit=limit, offset=offset
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@vendor_router.post("/{vendor_id}/notes", response_model=TenantVendorNoteRead, status_code=201)
+async def create_vendor_note(
+    vendor_id: UUID,
+    body: TenantVendorNoteCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Add a tenant-private note on a vendor."""
+    note = await service.create_vendor_note(session, vendor_id, body, current_user)
+    await session.commit()
+    return note
+
+
+# ─── Product Router (shared data) ───────────────────────────────────────────
+
+product_router = APIRouter(prefix="/products", tags=["products"])
+
+
+@product_router.get("", response_model=PaginatedResponse[ProductRead])
+async def list_products(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = None,
+    vendor_id: UUID | None = None,
+    product_category: str | None = None,
+    commodity_id: UUID | None = None,
+):
+    items, total = await service.list_products(
+        session,
+        limit=limit,
+        offset=offset,
+        search=search,
+        vendor_id=vendor_id,
+        product_category=product_category,
+        commodity_id=commodity_id,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@product_router.get("/{product_id}", response_model=ProductDetailRead)
+async def get_product(
+    product_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_product(session, product_id)
+
+
+@product_router.post("", response_model=ProductRead, status_code=201)
+async def create_product(
+    body: ProductCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    product = await service.create_product(session, body, current_user)
+    await session.commit()
+    return product
+
+
+@product_router.patch("/{product_id}", response_model=ProductRead)
+async def update_product(
+    product_id: UUID,
+    body: ProductUpdate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    product = await service.update_product(session, product_id, body, current_user)
+    await session.commit()
+    return product
+
+
+@product_router.get("/{product_id}/coverage", response_model=ProductCoverageRead)
+async def get_product_coverage(
+    product_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    product = await service.get_product(session, product_id)
+    return ProductCoverageRead(
+        commodity_coverages=product.commodity_coverages,
+        geography_coverages=product.geography_coverages,
+        datatype_coverages=product.datatype_coverages,
+    )
+
+
+# ─── Coverage Management (PLATFORM_ADMIN) ───────────────────────────────────
+
+
+@product_router.post(
+    "/{product_id}/coverage/commodity",
+    response_model=CommodityCoverageRead,
+    status_code=201,
+)
+async def add_commodity_coverage(
+    product_id: UUID,
+    body: CommodityCoverageCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    cov = await service.add_commodity_coverage(session, product_id, body, current_user)
+    await session.commit()
+    return cov
+
+
+@product_router.delete("/{product_id}/coverage/commodity/{coverage_id}", response_model=MessageResponse)
+async def delete_commodity_coverage(
+    product_id: UUID,
+    coverage_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_commodity_coverage(session, product_id, coverage_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Commodity coverage removed")
+
+
+@product_router.post(
+    "/{product_id}/coverage/geography",
+    response_model=GeographyCoverageRead,
+    status_code=201,
+)
+async def add_geography_coverage(
+    product_id: UUID,
+    body: GeographyCoverageCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    cov = await service.add_geography_coverage(session, product_id, body, current_user)
+    await session.commit()
+    return cov
+
+
+@product_router.delete("/{product_id}/coverage/geography/{coverage_id}", response_model=MessageResponse)
+async def delete_geography_coverage(
+    product_id: UUID,
+    coverage_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_geography_coverage(session, product_id, coverage_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Geography coverage removed")
+
+
+@product_router.post(
+    "/{product_id}/coverage/datatype",
+    response_model=DatatypeCoverageRead,
+    status_code=201,
+)
+async def add_datatype_coverage(
+    product_id: UUID,
+    body: DatatypeCoverageCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    cov = await service.add_datatype_coverage(session, product_id, body, current_user)
+    await session.commit()
+    return cov
+
+
+@product_router.delete("/{product_id}/coverage/datatype/{coverage_id}", response_model=MessageResponse)
+async def delete_datatype_coverage(
+    product_id: UUID,
+    coverage_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_datatype_coverage(session, product_id, coverage_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Data type coverage removed")

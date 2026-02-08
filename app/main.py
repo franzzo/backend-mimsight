@@ -1,0 +1,89 @@
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.core.config import settings
+from app.core.exceptions import (
+    DomainException,
+    EntityNotFound,
+    PermissionDenied,
+    TenantIsolationViolation,
+)
+from app.shared.audit import audit_ip_ctx, audit_ua_ctx
+from app.domains.auth.router import router as auth_router
+from app.domains.contracts.router import contract_router, subscription_router
+from app.domains.tenants.router import (
+    admin_tenant_router,
+    bu_router,
+    tenant_router,
+    user_router,
+)
+from app.domains.vendors.router import product_router, vendor_router
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Market Intelligence Subscription Management",
+        version="0.3.0",
+        docs_url="/docs" if settings.app_debug else None,
+        redoc_url="/redoc" if settings.app_debug else None,
+    )
+
+    # --- Exception handlers ---------------------------------------------------
+
+    @app.exception_handler(EntityNotFound)
+    async def entity_not_found_handler(_req: Request, exc: EntityNotFound):
+        return JSONResponse(status_code=404, content={"detail": exc.message})
+
+    @app.exception_handler(TenantIsolationViolation)
+    async def tenant_isolation_handler(_req: Request, exc: TenantIsolationViolation):
+        return JSONResponse(status_code=403, content={"detail": exc.message})
+
+    @app.exception_handler(PermissionDenied)
+    async def permission_denied_handler(_req: Request, exc: PermissionDenied):
+        return JSONResponse(status_code=403, content={"detail": exc.message})
+
+    @app.exception_handler(DomainException)
+    async def domain_exception_handler(_req: Request, exc: DomainException):
+        return JSONResponse(status_code=400, content={"detail": exc.message})
+
+    # --- Middleware -----------------------------------------------------------
+
+    @app.middleware("http")
+    async def audit_context_middleware(request: Request, call_next):
+        """Populate request-scoped context vars so write_audit_log can
+        capture ip_address and user_agent without service-layer coupling."""
+        audit_ip_ctx.set(
+            request.client.host if request.client else None,
+        )
+        audit_ua_ctx.set(request.headers.get("user-agent"))
+        return await call_next(request)
+
+    # --- Routers --------------------------------------------------------------
+
+    # Auth
+    app.include_router(auth_router)
+
+    # Tenant management
+    app.include_router(tenant_router)
+    app.include_router(admin_tenant_router)
+    app.include_router(bu_router)
+    app.include_router(user_router)
+
+    # Vendor & Product catalogue (shared data)
+    app.include_router(vendor_router)
+    app.include_router(product_router)
+
+    # Contract & Subscription management (tenant-scoped)
+    app.include_router(contract_router)
+    app.include_router(subscription_router)
+
+    # --- Health check ---------------------------------------------------------
+
+    @app.get("/health")
+    async def health_check():
+        return {"status": "healthy", "version": "0.3.0"}
+
+    return app
+
+
+app = create_app()

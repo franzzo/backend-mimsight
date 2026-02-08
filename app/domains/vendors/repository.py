@@ -1,0 +1,346 @@
+"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote.
+
+All SQL lives here.
+"""
+
+from datetime import datetime, timezone
+from uuid import UUID
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domains.vendors.models import (
+    ProductCommodityCoverage,
+    ProductDatatypeCoverage,
+    ProductGeographyCoverage,
+    TenantVendorNote,
+    Vendor,
+    VendorProduct,
+)
+
+
+VENDOR_SORT_COLUMNS = {
+    "vendor_name": Vendor.vendor_name,
+    "vendor_type": Vendor.vendor_type,
+    "created_at": Vendor.created_at,
+    "year_founded": Vendor.year_founded,
+}
+
+PRODUCT_SORT_COLUMNS = {
+    "product_name": VendorProduct.product_name,
+    "product_category": VendorProduct.product_category,
+    "created_at": VendorProduct.created_at,
+}
+
+# ─── Vendor ──────────────────────────────────────────────────────────────────
+
+
+async def list_vendors(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    search: str | None = None,
+    vendor_type: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "asc",
+) -> tuple[list[Vendor], int]:
+    base = select(Vendor).where(Vendor.deleted_at.is_(None), Vendor.is_active.is_(True))
+    count_q = select(func.count()).select_from(Vendor).where(
+        Vendor.deleted_at.is_(None), Vendor.is_active.is_(True)
+    )
+
+    if search:
+        pattern = f"%{search}%"
+        filt = or_(
+            Vendor.vendor_name.ilike(pattern),
+            Vendor.vendor_description.ilike(pattern),
+        )
+        base = base.where(filt)
+        count_q = count_q.where(filt)
+
+    if vendor_type:
+        base = base.where(Vendor.vendor_type == vendor_type)
+        count_q = count_q.where(Vendor.vendor_type == vendor_type)
+
+    sort_col = VENDOR_SORT_COLUMNS.get(sort_by) if sort_by else None
+    if sort_col is not None:
+        order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+    else:
+        order = Vendor.vendor_name.asc()
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(order).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_vendor_by_id(session: AsyncSession, vendor_id: UUID) -> Vendor | None:
+    result = await session.execute(
+        select(Vendor).where(Vendor.vendor_id == vendor_id, Vendor.deleted_at.is_(None))
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_vendor(session: AsyncSession, vendor: Vendor) -> Vendor:
+    session.add(vendor)
+    await session.flush()
+    return vendor
+
+
+async def update_vendor(session: AsyncSession, vendor: Vendor, data: dict) -> Vendor:
+    for key, value in data.items():
+        setattr(vendor, key, value)
+    await session.flush()
+    await session.refresh(vendor)
+    return vendor
+
+
+# ─── VendorProduct ──────────────────────────────────────────────────────────
+
+
+async def list_products(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    search: str | None = None,
+    vendor_id: UUID | None = None,
+    product_category: str | None = None,
+    commodity_id: UUID | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "asc",
+) -> tuple[list[VendorProduct], int]:
+    base = select(VendorProduct).where(
+        VendorProduct.deleted_at.is_(None), VendorProduct.is_active.is_(True)
+    )
+    count_q = select(func.count()).select_from(VendorProduct).where(
+        VendorProduct.deleted_at.is_(None), VendorProduct.is_active.is_(True)
+    )
+
+    if vendor_id:
+        base = base.where(VendorProduct.vendor_id == vendor_id)
+        count_q = count_q.where(VendorProduct.vendor_id == vendor_id)
+
+    if product_category:
+        base = base.where(VendorProduct.product_category == product_category)
+        count_q = count_q.where(VendorProduct.product_category == product_category)
+
+    if commodity_id:
+        cov_join = and_(
+            VendorProduct.product_id == ProductCommodityCoverage.product_id,
+            ProductCommodityCoverage.deleted_at.is_(None),
+        )
+        base = base.join(
+            ProductCommodityCoverage, cov_join,
+        ).where(ProductCommodityCoverage.commodity_id == commodity_id)
+        count_q = count_q.join(
+            ProductCommodityCoverage, cov_join,
+        ).where(ProductCommodityCoverage.commodity_id == commodity_id)
+
+    if search:
+        pattern = f"%{search}%"
+        filt = or_(
+            VendorProduct.product_name.ilike(pattern),
+            VendorProduct.product_description.ilike(pattern),
+        )
+        base = base.where(filt)
+        count_q = count_q.where(filt)
+
+    sort_col = PRODUCT_SORT_COLUMNS.get(sort_by) if sort_by else None
+    if sort_col is not None:
+        order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+    else:
+        order = VendorProduct.product_name.asc()
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(order).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_product_by_id(
+    session: AsyncSession, product_id: UUID
+) -> VendorProduct | None:
+    result = await session.execute(
+        select(VendorProduct).where(
+            VendorProduct.product_id == product_id,
+            VendorProduct.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_product(
+    session: AsyncSession, product: VendorProduct
+) -> VendorProduct:
+    session.add(product)
+    await session.flush()
+    return product
+
+
+async def update_product(
+    session: AsyncSession, product: VendorProduct, data: dict
+) -> VendorProduct:
+    for key, value in data.items():
+        setattr(product, key, value)
+    await session.flush()
+    await session.refresh(product)
+    return product
+
+
+# ─── Product Coverage ───────────────────────────────────────────────────────
+
+
+async def get_commodity_coverage(
+    session: AsyncSession, product_id: UUID, commodity_id: UUID
+) -> ProductCommodityCoverage | None:
+    """Check if a product+commodity coverage mapping already exists (non-deleted)."""
+    result = await session.execute(
+        select(ProductCommodityCoverage).where(
+            ProductCommodityCoverage.product_id == product_id,
+            ProductCommodityCoverage.commodity_id == commodity_id,
+            ProductCommodityCoverage.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_geography_coverage(
+    session: AsyncSession, product_id: UUID, geography_id: UUID
+) -> ProductGeographyCoverage | None:
+    """Check if a product+geography coverage mapping already exists (non-deleted)."""
+    result = await session.execute(
+        select(ProductGeographyCoverage).where(
+            ProductGeographyCoverage.product_id == product_id,
+            ProductGeographyCoverage.geography_id == geography_id,
+            ProductGeographyCoverage.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_datatype_coverage(
+    session: AsyncSession, product_id: UUID, data_type_id: UUID
+) -> ProductDatatypeCoverage | None:
+    """Check if a product+datatype coverage mapping already exists (non-deleted)."""
+    result = await session.execute(
+        select(ProductDatatypeCoverage).where(
+            ProductDatatypeCoverage.product_id == product_id,
+            ProductDatatypeCoverage.data_type_id == data_type_id,
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def add_commodity_coverage(
+    session: AsyncSession, coverage: ProductCommodityCoverage
+) -> ProductCommodityCoverage:
+    session.add(coverage)
+    await session.flush()
+    return coverage
+
+
+async def delete_commodity_coverage(
+    session: AsyncSession, product_id: UUID, coverage_id: UUID
+) -> bool:
+    result = await session.execute(
+        select(ProductCommodityCoverage).where(
+            ProductCommodityCoverage.id == coverage_id,
+            ProductCommodityCoverage.product_id == product_id,
+            ProductCommodityCoverage.deleted_at.is_(None),
+        )
+    )
+    item = result.scalar_one_or_none()
+    if item:
+        item.deleted_at = datetime.now(timezone.utc)
+        await session.flush()
+        return True
+    return False
+
+
+async def add_geography_coverage(
+    session: AsyncSession, coverage: ProductGeographyCoverage
+) -> ProductGeographyCoverage:
+    session.add(coverage)
+    await session.flush()
+    return coverage
+
+
+async def delete_geography_coverage(
+    session: AsyncSession, product_id: UUID, coverage_id: UUID
+) -> bool:
+    result = await session.execute(
+        select(ProductGeographyCoverage).where(
+            ProductGeographyCoverage.id == coverage_id,
+            ProductGeographyCoverage.product_id == product_id,
+            ProductGeographyCoverage.deleted_at.is_(None),
+        )
+    )
+    item = result.scalar_one_or_none()
+    if item:
+        item.deleted_at = datetime.now(timezone.utc)
+        await session.flush()
+        return True
+    return False
+
+
+async def add_datatype_coverage(
+    session: AsyncSession, coverage: ProductDatatypeCoverage
+) -> ProductDatatypeCoverage:
+    session.add(coverage)
+    await session.flush()
+    return coverage
+
+
+async def delete_datatype_coverage(
+    session: AsyncSession, product_id: UUID, coverage_id: UUID
+) -> bool:
+    result = await session.execute(
+        select(ProductDatatypeCoverage).where(
+            ProductDatatypeCoverage.id == coverage_id,
+            ProductDatatypeCoverage.product_id == product_id,
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+    )
+    item = result.scalar_one_or_none()
+    if item:
+        item.deleted_at = datetime.now(timezone.utc)
+        await session.flush()
+        return True
+    return False
+
+
+# ─── TenantVendorNote ───────────────────────────────────────────────────────
+
+
+async def list_vendor_notes(
+    session: AsyncSession,
+    vendor_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[TenantVendorNote], int]:
+    base = select(TenantVendorNote).where(TenantVendorNote.vendor_id == vendor_id)
+    count_q = (
+        select(func.count())
+        .select_from(TenantVendorNote)
+        .where(TenantVendorNote.vendor_id == vendor_id)
+    )
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(TenantVendorNote.created_at.desc()).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def create_vendor_note(
+    session: AsyncSession, note: TenantVendorNote
+) -> TenantVendorNote:
+    session.add(note)
+    await session.flush()
+    return note

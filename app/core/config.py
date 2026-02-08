@@ -1,0 +1,56 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_env: str = "development"
+    app_debug: bool = False
+    app_secret_key: str = "change-me-in-production"
+
+    # PostgreSQL
+    postgres_user: str = "mktintel"
+    postgres_password: str = "mktintel_dev"
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "market_intelligence"
+
+    # Database URLs
+    database_url: str = ""
+    database_url_sync: str = ""
+
+    # JWT
+    jwt_secret_key: str = "change-me-in-production-jwt-secret"
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = 30
+    jwt_refresh_token_expire_minutes: int = 10080  # 7 days
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+
+    @property
+    def async_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        return (
+            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def sync_database_url(self) -> str:
+        if self.database_url_sync:
+            return self.database_url_sync
+        return (
+            f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+
+settings = Settings()
