@@ -102,6 +102,7 @@ class DormantSubscriptionRead(BaseModel):
     vendor_name: str
     business_unit_name: str
     annual_cost: Decimal
+    waste_cost: Decimal  # 100% waste for dormant subscriptions
     months_dormant: int
     last_usage_date: date | None
     licensed_seats: int | None

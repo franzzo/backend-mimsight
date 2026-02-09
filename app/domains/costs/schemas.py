@@ -100,3 +100,4 @@ class OptimisationOpportunityRead(BaseModel):
     consolidation_savings: Decimal
     dormant_subscription_costs: Decimal
     benchmark_category: str
+    reporting_currency: str

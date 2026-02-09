@@ -7,6 +7,7 @@ Business logic orchestration:
 """
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +30,22 @@ from app.shared.audit import model_to_dict, write_audit_log
 
 
 def _build_weights_from_config(config) -> OverlapWeights:
-    """Map TenantConfiguration fields to the engine's OverlapWeights dataclass."""
+    """Map TenantConfiguration fields to the engine's OverlapWeights dataclass.
+
+    Validates that overlap weights sum to 1.00 (spec requirement).
+    """
+    weight_sum = (
+        config.overlap_commodity_weight
+        + config.overlap_geography_weight
+        + config.overlap_datatype_weight
+    )
+    if not (Decimal("0.99") <= weight_sum <= Decimal("1.01")):
+        raise BusinessRuleViolation(
+            "OVL-WEIGHT-SUM",
+            f"Overlap weights must sum to 1.00 (got {weight_sum}). "
+            "Update TenantConfiguration to fix.",
+        )
+
     return OverlapWeights(
         commodity_weight=config.overlap_commodity_weight,
         geography_weight=config.overlap_geography_weight,
@@ -162,6 +178,79 @@ async def get_overlap(session: AsyncSession, overlap_id: UUID) -> OverlapAnalysi
     if not overlap:
         raise EntityNotFound("OverlapAnalysis", overlap_id)
     return overlap
+
+
+async def get_overlap_detail(
+    session: AsyncSession, overlap_id: UUID
+) -> "OverlapDetailRead":
+    """Return overlap with product/vendor names and coverage breakdown."""
+    from sqlalchemy import select as sa_select
+
+    from app.domains.overlaps.schemas import CoverageBreakdown, OverlapDetailRead
+    from app.domains.vendors.models import VendorProduct
+
+    overlap = await get_overlap(session, overlap_id)
+
+    # Load products for both sides
+    result_a = await session.execute(
+        sa_select(VendorProduct).where(
+            VendorProduct.product_id == overlap.product_a_id
+        )
+    )
+    product_a = result_a.scalar_one_or_none()
+
+    result_b = await session.execute(
+        sa_select(VendorProduct).where(
+            VendorProduct.product_id == overlap.product_b_id
+        )
+    )
+    product_b = result_b.scalar_one_or_none()
+
+    # Build coverage breakdown from eagerly-loaded coverage relations
+    coverage_breakdown = None
+    if product_a and product_b:
+        a_commodity_ids = frozenset(
+            c.commodity_id for c in (product_a.commodity_coverages or [])
+        )
+        b_commodity_ids = frozenset(
+            c.commodity_id for c in (product_b.commodity_coverages or [])
+        )
+        a_geography_ids = frozenset(
+            c.geography_id for c in (product_a.geography_coverages or [])
+        )
+        b_geography_ids = frozenset(
+            c.geography_id for c in (product_b.geography_coverages or [])
+        )
+        a_datatype_ids = frozenset(
+            c.data_type_id for c in (product_a.datatype_coverages or [])
+        )
+        b_datatype_ids = frozenset(
+            c.data_type_id for c in (product_b.datatype_coverages or [])
+        )
+
+        coverage_breakdown = CoverageBreakdown(
+            shared_commodity_ids=sorted(a_commodity_ids & b_commodity_ids),
+            shared_geography_ids=sorted(a_geography_ids & b_geography_ids),
+            shared_datatype_ids=sorted(a_datatype_ids & b_datatype_ids),
+            product_a_commodity_count=len(a_commodity_ids),
+            product_a_geography_count=len(a_geography_ids),
+            product_a_datatype_count=len(a_datatype_ids),
+            product_b_commodity_count=len(b_commodity_ids),
+            product_b_geography_count=len(b_geography_ids),
+            product_b_datatype_count=len(b_datatype_ids),
+        )
+
+    return OverlapDetailRead.model_validate(
+        overlap,
+        from_attributes=True,
+        update={
+            "product_a_name": product_a.product_name if product_a else None,
+            "product_b_name": product_b.product_name if product_b else None,
+            "vendor_a_name": product_a.vendor.vendor_name if product_a and product_a.vendor else None,
+            "vendor_b_name": product_b.vendor.vendor_name if product_b and product_b.vendor else None,
+            "coverage_breakdown": coverage_breakdown,
+        },
+    )
 
 
 # ─── Exclude (R-OVL-04) ───────────────────────────────────────────────────

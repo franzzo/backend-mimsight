@@ -87,9 +87,13 @@ def adjust_confidence_for_staleness(
     confidence: ConfidenceLevel,
     latest_date: datetime | None,
 ) -> ConfidenceLevel:
-    """R-USG-03: Stale data (>6 months since last usage record) auto-downgrades to LOW."""
+    """R-USG-03: Confidence level adjustment.
+
+    - No usage data at all -> NONE (signals "do not show utilisation metrics")
+    - Stale data (>6 months since last usage record) -> auto-downgrade to LOW
+    """
     if latest_date is None:
-        return ConfidenceLevel.LOW
+        return ConfidenceLevel.NONE
     now = datetime.now(timezone.utc)
     if (now - latest_date).days > STALENESS_THRESHOLD_DAYS:
         return ConfidenceLevel.LOW
@@ -208,9 +212,16 @@ async def get_utilisation_summary(
         # Get utilisation_pct from latest record
         utilisation_pct = usage.utilisation_pct if usage else None
 
-        # Get latest usage date and confidence
-        latest_date = usage.created_at if usage else None
-        confidence = usage.confidence_level if usage else ConfidenceLevel.LOW
+        # Get latest usage date and confidence.
+        # Use period_end (when usage actually occurred) for staleness,
+        # consistent with the repository which determines "latest" by period_end.
+        latest_period_end = usage.period_end if usage else None
+        latest_date: datetime | None = None
+        if latest_period_end is not None:
+            latest_date = datetime.combine(
+                latest_period_end, datetime.min.time()
+            ).replace(tzinfo=timezone.utc)
+        confidence = usage.confidence_level if usage else ConfidenceLevel.NONE
         confidence = adjust_confidence_for_staleness(confidence, latest_date)
 
         # Staleness check
@@ -325,6 +336,7 @@ async def get_dormant_subscriptions(
                 vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
                 business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
                 annual_cost=sub.annual_cost,
+                waste_cost=sub.annual_cost,  # 100% waste for dormant subscriptions
                 months_dormant=months_dormant,
                 last_usage_date=last_usage_date,
                 licensed_seats=sub.licensed_seats,

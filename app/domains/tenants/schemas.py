@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 from app.shared.enums import (
     AlertAssigneeStrategy,
@@ -102,6 +102,29 @@ class TenantConfigurationUpdate(BaseModel):
     fx_rate_source: FxRateSource | None = None
     cost_visibility_executive: CostVisibilityLevel | None = None
     data_ingestion_default_mode: IngestionMode | None = None
+
+    @model_validator(mode="after")
+    def _validate_overlap_weights_sum(self):
+        """Spec requires overlap weights must sum to 1.00.
+
+        Only validate when at least one weight is provided. If a partial
+        update supplies only some weights, the validator cannot check the
+        sum (the remaining weights live in the DB). The service layer
+        performs a runtime check after merging with existing config.
+        """
+        weights = [
+            self.overlap_commodity_weight,
+            self.overlap_geography_weight,
+            self.overlap_datatype_weight,
+        ]
+        provided = [w for w in weights if w is not None]
+        if len(provided) == 3:
+            total = sum(provided)
+            if not (Decimal("0.99") <= total <= Decimal("1.01")):
+                raise ValueError(
+                    f"Overlap weights must sum to 1.00 (got {total})"
+                )
+        return self
 
 
 class TenantConfigurationRead(BaseModel):

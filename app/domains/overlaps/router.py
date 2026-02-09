@@ -78,8 +78,8 @@ async def get_overlap(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """Get a single overlap analysis by ID."""
-    return await service.get_overlap(session, overlap_id)
+    """Get a single overlap analysis by ID with coverage breakdown."""
+    return await service.get_overlap_detail(session, overlap_id)
 
 
 @overlap_router.patch("/{overlap_id}/exclude", response_model=OverlapRead)

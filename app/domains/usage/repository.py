@@ -86,14 +86,17 @@ async def get_all_subscriptions_with_latest_usage(
 ) -> list[tuple[Subscription, UsageRecord | None]]:
     """Join active subscriptions with their latest usage record.
 
-    Uses a subquery to find the max created_at per subscription_id, then
-    left-joins usage records on that max timestamp.
+    Uses a subquery to find the max period_end per subscription_id, then
+    left-joins usage records on that max timestamp.  We use period_end
+    (when usage actually occurred) rather than created_at (when the record
+    was entered) so that back-filled or out-of-order records are handled
+    correctly.
     """
-    # Subquery: max created_at per subscription_id
+    # Subquery: max period_end per subscription_id
     latest_sq = (
         select(
             UsageRecord.subscription_id,
-            func.max(UsageRecord.created_at).label("max_created_at"),
+            func.max(UsageRecord.period_end).label("max_period_end"),
         )
         .group_by(UsageRecord.subscription_id)
         .subquery("latest_usage")
@@ -108,7 +111,7 @@ async def get_all_subscriptions_with_latest_usage(
         .outerjoin(
             UsageRecord,
             (UsageRecord.subscription_id == latest_sq.c.subscription_id)
-            & (UsageRecord.created_at == latest_sq.c.max_created_at),
+            & (UsageRecord.period_end == latest_sq.c.max_period_end),
         )
         .where(
             Subscription.deleted_at.is_(None),
@@ -210,11 +213,11 @@ async def get_under_utilised_subscriptions(
     bu_ids: list[UUID] | None = None,
 ) -> list[tuple[Subscription, UsageRecord]]:
     """Return subs where the latest usage record's utilisation_pct < threshold."""
-    # Subquery: latest usage per subscription
+    # Subquery: latest usage per subscription (by period_end, not created_at)
     latest_sq = (
         select(
             UsageRecord.subscription_id,
-            func.max(UsageRecord.created_at).label("max_created_at"),
+            func.max(UsageRecord.period_end).label("max_period_end"),
         )
         .group_by(UsageRecord.subscription_id)
         .subquery("latest_usage")
@@ -229,7 +232,7 @@ async def get_under_utilised_subscriptions(
         .join(
             UsageRecord,
             (UsageRecord.subscription_id == latest_sq.c.subscription_id)
-            & (UsageRecord.created_at == latest_sq.c.max_created_at),
+            & (UsageRecord.period_end == latest_sq.c.max_period_end),
         )
         .where(
             Subscription.deleted_at.is_(None),

@@ -35,10 +35,28 @@ class OverlapRead(BaseModel):
     created_at: datetime
 
 
-class OverlapDetailRead(OverlapRead):
-    """Extended overlap with additional context for detail view."""
+class CoverageBreakdown(BaseModel):
+    """Coverage items shared between two overlapping products."""
 
-    pass
+    shared_commodity_ids: list[UUID] = []
+    shared_geography_ids: list[UUID] = []
+    shared_datatype_ids: list[UUID] = []
+    product_a_commodity_count: int = 0
+    product_a_geography_count: int = 0
+    product_a_datatype_count: int = 0
+    product_b_commodity_count: int = 0
+    product_b_geography_count: int = 0
+    product_b_datatype_count: int = 0
+
+
+class OverlapDetailRead(OverlapRead):
+    """Extended overlap with product/vendor names and coverage breakdown."""
+
+    product_a_name: str | None = None
+    product_b_name: str | None = None
+    vendor_a_name: str | None = None
+    vendor_b_name: str | None = None
+    coverage_breakdown: CoverageBreakdown | None = None
 
 
 # ─── Write Schemas ─────────────────────────────────────────────────────────

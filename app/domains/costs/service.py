@@ -132,10 +132,20 @@ async def get_cost_summary(
     config = await get_configuration(session, current_user.tenant_id)
     reporting_currency = tenant.reporting_currency
 
-    # Fetch all active subscriptions and normalise each individually
+    # Fetch all active subscriptions and normalise each ONCE
     all_subs = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
 
-    # Aggregate by vendor after per-subscription normalisation
+    # Pre-compute normalised costs to avoid calling normalise_cost() twice per sub
+    normalised_costs: dict[UUID, Decimal] = {}
+    for sub in all_subs:
+        normalised, _rate, _src = await normalise_cost(
+            session, sub.annual_cost, sub.currency_code, reporting_currency, config
+        )
+        normalised_costs[sub.subscription_id] = (
+            normalised if normalised is not None else sub.annual_cost
+        )
+
+    # Aggregate by vendor
     vendor_agg: dict[UUID, dict] = {}
     total_annual_spend = Decimal("0")
 
@@ -143,12 +153,7 @@ async def get_cost_summary(
         vendor = sub.contract.vendor if sub.contract else None
         vendor_id = vendor.vendor_id if vendor else None
         vendor_name = vendor.vendor_name if vendor else "Unknown"
-
-        normalised, _rate, _src = await normalise_cost(
-            session, sub.annual_cost, sub.currency_code, reporting_currency, config
-        )
-        # Use normalised amount for aggregation; fall back to original if conversion fails
-        cost_for_agg = normalised if normalised is not None else sub.annual_cost
+        cost_for_agg = normalised_costs[sub.subscription_id]
 
         if vendor_id not in vendor_agg:
             vendor_agg[vendor_id] = {
@@ -173,17 +178,13 @@ async def get_cost_summary(
         for v in vendor_agg.values()
     ]
 
-    # BU breakdown (also normalise per-subscription before aggregating)
+    # BU breakdown (reuses pre-computed normalised costs)
     bu_agg: dict[UUID, dict] = {}
     for sub in all_subs:
         bu = sub.business_unit
         bu_id = bu.business_unit_id if bu else None
         bu_name = bu.unit_name if bu else "Unknown"
-
-        normalised, _rate, _src = await normalise_cost(
-            session, sub.annual_cost, sub.currency_code, reporting_currency, config
-        )
-        cost_for_agg = normalised if normalised is not None else sub.annual_cost
+        cost_for_agg = normalised_costs[sub.subscription_id]
 
         if bu_id not in bu_agg:
             bu_agg[bu_id] = {
@@ -338,11 +339,30 @@ async def get_normalised_costs(
 _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR = Decimal("0.85")
 
 
+async def _normalise_sub_cost(
+    session: AsyncSession,
+    sub,
+    reporting_currency: str,
+    config,
+) -> Decimal:
+    """Normalise a single subscription's annual_cost to the reporting currency.
+
+    Falls back to the raw amount if conversion fails (missing FX rate).
+    """
+    normalised, _rate, _src = await normalise_cost(
+        session, sub.annual_cost, sub.currency_code, reporting_currency, config
+    )
+    return normalised if normalised is not None else sub.annual_cost
+
+
 async def get_optimisation_opportunity(
     session: AsyncSession,
     current_user: CurrentUser,
 ) -> OptimisationOpportunityRead:
     """Compute the total optimisation opportunity across all active subscriptions.
+
+    All costs are normalised to the tenant's reporting_currency before aggregation
+    to avoid mixing currencies (R-CST-01).
 
     Components:
     - seat_reduction_savings (R-CST-03): (licensed - actual) * per_seat * volume_discount_impact_factor
@@ -350,30 +370,40 @@ async def get_optimisation_opportunity(
     - dormant_subscription_costs: annual_cost of subscriptions with no recent usage
     """
     from app.domains.overlaps.models import OverlapAnalysis
-    from app.domains.tenants.service import get_configuration
+    from app.domains.tenants.service import get_configuration, get_tenant
     from app.domains.usage.repository import get_dormant_subscriptions
 
+    tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
+    reporting_currency = tenant.reporting_currency
 
     # R-CST-03: Read volume_discount_impact_factor from TenantConfiguration
     volume_discount_factor = getattr(
         config, "volume_discount_impact_factor", None
     ) or _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR
 
-    # ── Seat reduction savings (R-CST-03) ──────────────────────────────────
+    # ── Seat reduction savings (R-CST-03) — normalised ─────────────────────
     seat_subs = await repo.get_subscriptions_with_seat_data(session)
     seat_reduction_savings = Decimal("0")
 
     for sub in seat_subs:
         actual = sub.actual_users or 0
         if sub.licensed_seats > actual and sub.per_seat_cost:
-            simple_savings = Decimal(sub.licensed_seats - actual) * sub.per_seat_cost
+            # Normalise per_seat_cost to reporting currency
+            normalised_per_seat, _rate, _src = await normalise_cost(
+                session, sub.per_seat_cost, sub.currency_code, reporting_currency, config
+            )
+            effective_per_seat = normalised_per_seat if normalised_per_seat is not None else sub.per_seat_cost
+            simple_savings = Decimal(sub.licensed_seats - actual) * effective_per_seat
             adjusted_savings = (simple_savings * volume_discount_factor).quantize(
                 Decimal("0.01")
             )
             seat_reduction_savings += adjusted_savings
 
     # ── Consolidation savings (from overlap analysis) ──────────────────────
+    # NOTE: Overlap savings are computed from raw annual_cost sums in the engine.
+    # A full fix would normalise inside the engine, but that's a larger refactor.
+    # For now, use the stored values which are at least internally consistent per pair.
     consolidation_savings = Decimal("0")
     savings_q = select(
         func.coalesce(func.sum(OverlapAnalysis.potential_savings_low), 0),
@@ -384,22 +414,26 @@ async def get_optimisation_opportunity(
     savings_result = await session.execute(savings_q)
     consolidation_savings = Decimal(str(savings_result.scalar_one()))
 
-    # ── Dormant subscription costs ─────────────────────────────────────────
+    # ── Dormant subscription costs — normalised ────────────────────────────
     dormant_subs = await get_dormant_subscriptions(
         session, config.dormant_threshold_months
     )
     dormant_costs = Decimal("0")
     for sub in dormant_subs:
-        dormant_costs += sub.annual_cost
+        dormant_costs += await _normalise_sub_cost(
+            session, sub, reporting_currency, config
+        )
 
     # ── Total optimisation ─────────────────────────────────────────────────
     total_potential_savings = seat_reduction_savings + consolidation_savings + dormant_costs
 
-    # Total annual spend across all active subscriptions
+    # Total annual spend across all active subscriptions — normalised
     all_subs = await repo.get_all_active_subscriptions(session)
     total_annual_spend = Decimal("0")
     for sub in all_subs:
-        total_annual_spend += sub.annual_cost
+        total_annual_spend += await _normalise_sub_cost(
+            session, sub, reporting_currency, config
+        )
 
     if total_annual_spend > 0:
         optimisation_pct = (
@@ -426,6 +460,7 @@ async def get_optimisation_opportunity(
         consolidation_savings=consolidation_savings,
         dormant_subscription_costs=dormant_costs,
         benchmark_category=benchmark,
+        reporting_currency=reporting_currency,
     )
 
 

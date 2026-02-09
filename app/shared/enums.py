@@ -167,6 +167,7 @@ class ConfidenceLevel(str, enum.Enum):
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
     LOW = "LOW"
+    NONE = "NONE"  # R-USG-03: signals "do not show utilisation metrics"
 
 
 class UtilisationMethod(str, enum.Enum):
