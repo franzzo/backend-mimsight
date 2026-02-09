@@ -1,0 +1,464 @@
+"""Service layer for the Cost Engine.
+
+Business rules implemented:
+- R-CST-01: Cost normalisation (SYSTEM or CUSTOM FX rates, A->USD->B conversion)
+- R-CST-02: Cost per user metrics (per-licensed-seat, per-active-user, premium %)
+- R-CST-03: Seat reduction savings (simple + volume-discount-adjusted)
+- R-CST-05: Total optimisation opportunity (seat + consolidation + dormant)
+"""
+
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import CurrentUser
+from app.domains.costs import repository as repo
+from app.domains.costs.models import TenantFxRate
+from app.domains.costs.schemas import (
+    CostSummaryRead,
+    NormalisedCostRead,
+    OptimisationOpportunityRead,
+    PerUserCostRead,
+    SpendSummaryByBU,
+    SpendSummaryByVendor,
+)
+from app.domains.tenants.models import TenantConfiguration
+from app.shared.audit import model_to_dict, write_audit_log
+from app.shared.enums import FxRateSource
+
+# ---------------------------------------------------------------------------
+# System FX rates (hardcoded fallback) — R-CST-01
+# ---------------------------------------------------------------------------
+
+SYSTEM_FX_RATES_TO_USD: dict[str, Decimal] = {
+    "USD": Decimal("1.000000"),
+    "EUR": Decimal("0.920000"),
+    "GBP": Decimal("0.790000"),
+    "JPY": Decimal("149.500000"),
+    "CHF": Decimal("0.880000"),
+    "CAD": Decimal("1.360000"),
+    "AUD": Decimal("1.530000"),
+    "SGD": Decimal("1.340000"),
+}
+# TODO: integrate live FX API for SYSTEM rates
+
+
+# ---------------------------------------------------------------------------
+# R-CST-01  Cost Normalisation
+# ---------------------------------------------------------------------------
+
+
+async def normalise_cost(
+    session: AsyncSession,
+    amount: Decimal,
+    from_currency: str,
+    to_currency: str,
+    config: TenantConfiguration,
+) -> tuple[Decimal | None, Decimal | None, str]:
+    """Convert *amount* from one currency to another.
+
+    Returns ``(normalised_amount, fx_rate_used, rate_source_label)``.
+    If the conversion cannot be performed (missing rate), returns ``(None, None, source)``.
+
+    Conversion path: from_currency -> USD -> to_currency.
+    """
+    if from_currency == to_currency:
+        return amount, Decimal("1.000000"), config.fx_rate_source.value
+
+    rate_source = config.fx_rate_source.value
+
+    if config.fx_rate_source == FxRateSource.CUSTOM:
+        # Try direct custom rate first
+        direct = await repo.get_fx_rate(session, from_currency, to_currency)
+        if direct:
+            normalised = (amount * direct.rate).quantize(Decimal("0.01"))
+            return normalised, direct.rate, rate_source
+
+        # Fallback: from_currency -> USD -> to_currency via custom rates
+        rate_from_to_usd = await repo.get_fx_rate(session, from_currency, "USD")
+        rate_usd_to_target = await repo.get_fx_rate(session, "USD", to_currency)
+        if rate_from_to_usd and rate_usd_to_target:
+            composite_rate = (rate_from_to_usd.rate * rate_usd_to_target.rate).quantize(
+                Decimal("0.000001")
+            )
+            normalised = (amount * composite_rate).quantize(Decimal("0.01"))
+            return normalised, composite_rate, rate_source
+
+        # Custom rates incomplete — cannot convert
+        return None, None, rate_source
+
+    # SYSTEM rates: use hardcoded dict
+    from_rate = SYSTEM_FX_RATES_TO_USD.get(from_currency)
+    to_rate = SYSTEM_FX_RATES_TO_USD.get(to_currency)
+    if from_rate is None or to_rate is None:
+        return None, None, rate_source
+
+    # from_currency -> USD: amount / from_rate_to_usd
+    # USD -> to_currency: usd_amount * to_rate_to_usd
+    # But our dict maps currency -> "how many units per 1 USD equivalent"
+    # e.g. EUR: 0.92 means 1 USD = 0.92 EUR, so EUR->USD = amount / 0.92
+    # Actually: the dict value is "X units of currency = 1 USD" style.
+    # EUR: 0.92 means 0.92 EUR = 1 USD (i.e. 1 EUR = 1/0.92 USD)
+    # JPY: 149.5 means 149.5 JPY = 1 USD (i.e. 1 JPY = 1/149.5 USD)
+    # So: amount_in_currency / rate = amount_in_USD
+    #     amount_in_USD * target_rate = amount_in_target_currency
+    usd_amount = amount / from_rate
+    target_amount = (usd_amount * to_rate).quantize(Decimal("0.01"))
+    composite_rate = (to_rate / from_rate).quantize(Decimal("0.000001"))
+    return target_amount, composite_rate, rate_source
+
+
+# ---------------------------------------------------------------------------
+# Cost Summary (R-CST-01 with vendor/BU breakdowns)
+# ---------------------------------------------------------------------------
+
+
+async def get_cost_summary(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> CostSummaryRead:
+    """Build a cost summary with vendor and BU breakdowns, normalised to reporting currency.
+
+    R-CST-01: Each subscription's cost is normalised individually before aggregation
+    to avoid mixing currencies (e.g. summing USD + EUR raw values).
+    """
+    from app.domains.tenants.service import get_configuration, get_tenant
+
+    tenant = await get_tenant(session, current_user.tenant_id)
+    config = await get_configuration(session, current_user.tenant_id)
+    reporting_currency = tenant.reporting_currency
+
+    # Fetch all active subscriptions and normalise each individually
+    all_subs = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
+
+    # Aggregate by vendor after per-subscription normalisation
+    vendor_agg: dict[UUID, dict] = {}
+    total_annual_spend = Decimal("0")
+
+    for sub in all_subs:
+        vendor = sub.contract.vendor if sub.contract else None
+        vendor_id = vendor.vendor_id if vendor else None
+        vendor_name = vendor.vendor_name if vendor else "Unknown"
+
+        normalised, _rate, _src = await normalise_cost(
+            session, sub.annual_cost, sub.currency_code, reporting_currency, config
+        )
+        # Use normalised amount for aggregation; fall back to original if conversion fails
+        cost_for_agg = normalised if normalised is not None else sub.annual_cost
+
+        if vendor_id not in vendor_agg:
+            vendor_agg[vendor_id] = {
+                "vendor_id": vendor_id,
+                "vendor_name": vendor_name,
+                "normalised_total": Decimal("0"),
+                "subscription_count": 0,
+            }
+        vendor_agg[vendor_id]["normalised_total"] += cost_for_agg
+        vendor_agg[vendor_id]["subscription_count"] += 1
+        total_annual_spend += cost_for_agg
+
+    vendor_breakdown: list[SpendSummaryByVendor] = [
+        SpendSummaryByVendor(
+            vendor_id=v["vendor_id"],
+            vendor_name=v["vendor_name"],
+            total_annual_cost=v["normalised_total"],
+            subscription_count=v["subscription_count"],
+            normalised_cost=v["normalised_total"],
+            reporting_currency=reporting_currency,
+        )
+        for v in vendor_agg.values()
+    ]
+
+    # BU breakdown (also normalise per-subscription before aggregating)
+    bu_agg: dict[UUID, dict] = {}
+    for sub in all_subs:
+        bu = sub.business_unit
+        bu_id = bu.business_unit_id if bu else None
+        bu_name = bu.unit_name if bu else "Unknown"
+
+        normalised, _rate, _src = await normalise_cost(
+            session, sub.annual_cost, sub.currency_code, reporting_currency, config
+        )
+        cost_for_agg = normalised if normalised is not None else sub.annual_cost
+
+        if bu_id not in bu_agg:
+            bu_agg[bu_id] = {
+                "business_unit_id": bu_id,
+                "unit_name": bu_name,
+                "total": Decimal("0"),
+                "count": 0,
+            }
+        bu_agg[bu_id]["total"] += cost_for_agg
+        bu_agg[bu_id]["count"] += 1
+
+    bu_breakdown: list[SpendSummaryByBU] = [
+        SpendSummaryByBU(
+            business_unit_id=b["business_unit_id"],
+            unit_name=b["unit_name"],
+            total_annual_cost=b["total"],
+            subscription_count=b["count"],
+        )
+        for b in bu_agg.values()
+    ]
+
+    return CostSummaryRead(
+        total_annual_spend=total_annual_spend,
+        reporting_currency=reporting_currency,
+        fx_rate_source=config.fx_rate_source.value,
+        vendor_breakdown=vendor_breakdown,
+        bu_breakdown=bu_breakdown,
+    )
+
+
+# ---------------------------------------------------------------------------
+# R-CST-02  Per-User Cost Metrics
+# ---------------------------------------------------------------------------
+
+
+async def get_per_user_costs(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[PerUserCostRead]:
+    """Compute per-user cost metrics for each subscription with seat data."""
+    subscriptions = await repo.get_subscriptions_with_seat_data(session, bu_ids=bu_ids)
+    results: list[PerUserCostRead] = []
+
+    for sub in subscriptions:
+        # Product and vendor names via eagerly-loaded relationships
+        product_name = sub.product.product_name if sub.product else "Unknown"
+        vendor_name = (
+            sub.contract.vendor.vendor_name
+            if sub.contract and sub.contract.vendor
+            else "Unknown"
+        )
+
+        cost_per_licensed_seat = (sub.annual_cost / Decimal(sub.licensed_seats)).quantize(
+            Decimal("0.01")
+        )
+
+        cost_per_active_user: Decimal | None = None
+        cost_premium_pct: Decimal | None = None
+        premium_flag: str | None = None
+
+        if sub.actual_users and sub.actual_users > 0:
+            cost_per_active_user = (sub.annual_cost / Decimal(sub.actual_users)).quantize(
+                Decimal("0.01")
+            )
+            if cost_per_licensed_seat > 0:
+                cost_premium_pct = (
+                    ((cost_per_active_user / cost_per_licensed_seat) - 1) * 100
+                ).quantize(Decimal("0.01"))
+                if cost_premium_pct > 100:
+                    premium_flag = "CRITICAL"
+                elif cost_premium_pct > 50:
+                    premium_flag = "WARNING"
+
+        results.append(
+            PerUserCostRead(
+                subscription_id=sub.subscription_id,
+                product_name=product_name,
+                vendor_name=vendor_name,
+                annual_cost=sub.annual_cost,
+                licensed_seats=sub.licensed_seats,
+                actual_users=sub.actual_users,
+                cost_per_licensed_seat=cost_per_licensed_seat,
+                cost_per_active_user=cost_per_active_user,
+                cost_premium_pct=cost_premium_pct,
+                premium_flag=premium_flag,
+            )
+        )
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# R-CST-01  Normalised Costs (per subscription)
+# ---------------------------------------------------------------------------
+
+
+async def get_normalised_costs(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[NormalisedCostRead]:
+    """Return each subscription's cost normalised to the tenant's reporting currency."""
+    from app.domains.tenants.service import get_configuration, get_tenant
+
+    tenant = await get_tenant(session, current_user.tenant_id)
+    config = await get_configuration(session, current_user.tenant_id)
+    reporting_currency = tenant.reporting_currency
+
+    subscriptions = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
+    results: list[NormalisedCostRead] = []
+
+    for sub in subscriptions:
+        product_name = sub.product.product_name if sub.product else "Unknown"
+        vendor_name = (
+            sub.contract.vendor.vendor_name
+            if sub.contract and sub.contract.vendor
+            else "Unknown"
+        )
+
+        normalised_cost, fx_rate, rate_source = await normalise_cost(
+            session,
+            sub.annual_cost,
+            sub.currency_code,
+            reporting_currency,
+            config,
+        )
+
+        results.append(
+            NormalisedCostRead(
+                subscription_id=sub.subscription_id,
+                product_name=product_name,
+                vendor_name=vendor_name,
+                original_annual_cost=sub.annual_cost,
+                original_currency=sub.currency_code,
+                normalised_annual_cost=normalised_cost,
+                reporting_currency=reporting_currency,
+                fx_rate=fx_rate,
+                fx_rate_source=rate_source,
+            )
+        )
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# R-CST-05  Total Optimisation Opportunity
+# ---------------------------------------------------------------------------
+
+_DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR = Decimal("0.85")
+
+
+async def get_optimisation_opportunity(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> OptimisationOpportunityRead:
+    """Compute the total optimisation opportunity across all active subscriptions.
+
+    Components:
+    - seat_reduction_savings (R-CST-03): (licensed - actual) * per_seat * volume_discount_impact_factor
+    - consolidation_savings: sum of overlap potential_savings_low from overlap analyses
+    - dormant_subscription_costs: annual_cost of subscriptions with no recent usage
+    """
+    from app.domains.overlaps.models import OverlapAnalysis
+    from app.domains.tenants.service import get_configuration
+    from app.domains.usage.repository import get_dormant_subscriptions
+
+    config = await get_configuration(session, current_user.tenant_id)
+
+    # R-CST-03: Read volume_discount_impact_factor from TenantConfiguration
+    volume_discount_factor = getattr(
+        config, "volume_discount_impact_factor", None
+    ) or _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR
+
+    # ── Seat reduction savings (R-CST-03) ──────────────────────────────────
+    seat_subs = await repo.get_subscriptions_with_seat_data(session)
+    seat_reduction_savings = Decimal("0")
+
+    for sub in seat_subs:
+        actual = sub.actual_users or 0
+        if sub.licensed_seats > actual and sub.per_seat_cost:
+            simple_savings = Decimal(sub.licensed_seats - actual) * sub.per_seat_cost
+            adjusted_savings = (simple_savings * volume_discount_factor).quantize(
+                Decimal("0.01")
+            )
+            seat_reduction_savings += adjusted_savings
+
+    # ── Consolidation savings (from overlap analysis) ──────────────────────
+    consolidation_savings = Decimal("0")
+    savings_q = select(
+        func.coalesce(func.sum(OverlapAnalysis.potential_savings_low), 0),
+    ).where(
+        OverlapAnalysis.is_excluded.is_(False),
+        OverlapAnalysis.potential_savings_low.isnot(None),
+    )
+    savings_result = await session.execute(savings_q)
+    consolidation_savings = Decimal(str(savings_result.scalar_one()))
+
+    # ── Dormant subscription costs ─────────────────────────────────────────
+    dormant_subs = await get_dormant_subscriptions(
+        session, config.dormant_threshold_months
+    )
+    dormant_costs = Decimal("0")
+    for sub in dormant_subs:
+        dormant_costs += sub.annual_cost
+
+    # ── Total optimisation ─────────────────────────────────────────────────
+    total_potential_savings = seat_reduction_savings + consolidation_savings + dormant_costs
+
+    # Total annual spend across all active subscriptions
+    all_subs = await repo.get_all_active_subscriptions(session)
+    total_annual_spend = Decimal("0")
+    for sub in all_subs:
+        total_annual_spend += sub.annual_cost
+
+    if total_annual_spend > 0:
+        optimisation_pct = (
+            (total_potential_savings / total_annual_spend) * 100
+        ).quantize(Decimal("0.01"))
+    else:
+        optimisation_pct = Decimal("0")
+
+    # R-CST-05: Benchmark categorisation
+    if optimisation_pct < 5:
+        benchmark = "Well-managed"
+    elif optimisation_pct < 10:
+        benchmark = "Typical for well-managed"
+    elif optimisation_pct < 20:
+        benchmark = "Needs rationalisation"
+    else:
+        benchmark = "Significant opportunity"
+
+    return OptimisationOpportunityRead(
+        total_annual_spend=total_annual_spend,
+        total_potential_savings=total_potential_savings,
+        optimisation_opportunity_pct=optimisation_pct,
+        seat_reduction_savings=seat_reduction_savings,
+        consolidation_savings=consolidation_savings,
+        dormant_subscription_costs=dormant_costs,
+        benchmark_category=benchmark,
+    )
+
+
+# ---------------------------------------------------------------------------
+# FX Rate management (create with audit logging)
+# ---------------------------------------------------------------------------
+
+
+async def create_fx_rate(
+    session: AsyncSession,
+    data: "FxRateCreate",
+    current_user: CurrentUser,
+) -> TenantFxRate:
+    """Create a custom FX rate for the tenant. Audit-logged."""
+    from app.domains.costs.schemas import FxRateCreate
+
+    rate = TenantFxRate(
+        tenant_id=current_user.tenant_id,
+        from_currency=data.from_currency,
+        to_currency=data.to_currency,
+        rate=data.rate,
+        effective_date=data.effective_date,
+        source=data.source,
+    )
+    rate = await repo.create_fx_rate(session, rate)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="fx_rate.create",
+        entity_type="TENANT_FX_RATE",
+        entity_id=rate.fx_rate_id,
+        new_values=model_to_dict(rate),
+    )
+    return rate

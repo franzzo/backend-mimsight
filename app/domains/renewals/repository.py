@@ -1,0 +1,338 @@
+"""Repository layer for RenewalMilestone.
+
+All SQL lives here.
+"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domains.contracts.models import (
+    Contract,
+    Subscription,
+    SubscriptionCostHistory,
+)
+from app.domains.renewals.models import RenewalMilestone
+from app.domains.vendors.models import Vendor, VendorProduct
+from app.shared.enums import AlertStatus, CostChangeReason
+
+MILESTONE_SORT_COLUMNS = {
+    "milestone_date": RenewalMilestone.milestone_date,
+    "milestone_type": RenewalMilestone.milestone_type,
+    "alert_status": RenewalMilestone.alert_status,
+    "created_at": RenewalMilestone.created_at,
+}
+
+
+# ─── Milestone CRUD ─────────────────────────────────────────────────────────
+
+
+async def list_milestones(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    contract_id: UUID | None = None,
+    milestone_type: str | None = None,
+    alert_status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    assigned_to: UUID | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "asc",
+) -> tuple[list[RenewalMilestone], int]:
+    base = select(RenewalMilestone)
+    count_q = select(func.count()).select_from(RenewalMilestone)
+
+    if contract_id:
+        base = base.where(RenewalMilestone.contract_id == contract_id)
+        count_q = count_q.where(RenewalMilestone.contract_id == contract_id)
+
+    if milestone_type:
+        base = base.where(RenewalMilestone.milestone_type == milestone_type)
+        count_q = count_q.where(RenewalMilestone.milestone_type == milestone_type)
+
+    if alert_status:
+        base = base.where(RenewalMilestone.alert_status == alert_status)
+        count_q = count_q.where(RenewalMilestone.alert_status == alert_status)
+
+    if date_from:
+        base = base.where(RenewalMilestone.milestone_date >= date_from)
+        count_q = count_q.where(RenewalMilestone.milestone_date >= date_from)
+
+    if date_to:
+        base = base.where(RenewalMilestone.milestone_date <= date_to)
+        count_q = count_q.where(RenewalMilestone.milestone_date <= date_to)
+
+    if assigned_to:
+        base = base.where(RenewalMilestone.assigned_to == assigned_to)
+        count_q = count_q.where(RenewalMilestone.assigned_to == assigned_to)
+
+    sort_col = MILESTONE_SORT_COLUMNS.get(sort_by) if sort_by else None
+    if sort_col is not None:
+        order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+    else:
+        order = RenewalMilestone.milestone_date.asc()
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(order).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_milestone_by_id(
+    session: AsyncSession, milestone_id: UUID
+) -> RenewalMilestone | None:
+    result = await session.execute(
+        select(RenewalMilestone).where(
+            RenewalMilestone.milestone_id == milestone_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_milestone(
+    session: AsyncSession, milestone: RenewalMilestone
+) -> RenewalMilestone:
+    session.add(milestone)
+    await session.flush()
+    return milestone
+
+
+async def update_milestone(
+    session: AsyncSession, milestone: RenewalMilestone, data: dict
+) -> RenewalMilestone:
+    for key, value in data.items():
+        setattr(milestone, key, value)
+    await session.flush()
+    await session.refresh(milestone)
+    return milestone
+
+
+async def find_existing_milestone(
+    session: AsyncSession,
+    contract_id: UUID,
+    milestone_type: str,
+    milestone_date: date,
+    window_days: int | None = None,
+) -> RenewalMilestone | None:
+    """Check if a milestone already exists for this contract/type/date combo."""
+    q = select(RenewalMilestone).where(
+        RenewalMilestone.contract_id == contract_id,
+        RenewalMilestone.milestone_type == milestone_type,
+        RenewalMilestone.milestone_date == milestone_date,
+    )
+    if window_days is not None:
+        q = q.where(RenewalMilestone.window_days == window_days)
+    result = await session.execute(q)
+    return result.scalar_one_or_none()
+
+
+async def delete_milestones_for_contract(
+    session: AsyncSession, contract_id: UUID
+) -> int:
+    """Delete all milestones for a contract (used before recomputation)."""
+    result = await session.execute(
+        select(RenewalMilestone).where(
+            RenewalMilestone.contract_id == contract_id,
+            RenewalMilestone.alert_status.in_(["PENDING", "SENT"]),
+        )
+    )
+    milestones = list(result.scalars().all())
+    for m in milestones:
+        await session.delete(m)
+    await session.flush()
+    return len(milestones)
+
+
+async def reactivate_expired_snoozed_milestones(session: AsyncSession) -> int:
+    """Transition SNOOZED milestones back to PENDING when snooze_until has passed.
+
+    Returns the number of milestones reactivated.
+    """
+    today = date.today()
+    result = await session.execute(
+        select(RenewalMilestone).where(
+            RenewalMilestone.alert_status == AlertStatus.SNOOZED,
+            RenewalMilestone.snooze_until.isnot(None),
+            RenewalMilestone.snooze_until <= today,
+        )
+    )
+    expired = list(result.scalars().all())
+    for m in expired:
+        m.alert_status = AlertStatus.PENDING
+        m.snooze_until = None
+    if expired:
+        await session.flush()
+    return len(expired)
+
+
+# ─── Contract queries (read-only, for renewal computations) ─────────────────
+
+
+async def get_contracts_approaching_expiry(
+    session: AsyncSession,
+    *,
+    within_days: int,
+) -> list[Contract]:
+    """Return active/expiring contracts whose end_date is within N days from today."""
+    today = date.today()
+    horizon = today + timedelta(days=within_days)
+    result = await session.execute(
+        select(Contract).where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+            Contract.contract_end_date >= today,
+            Contract.contract_end_date <= horizon,
+        ).order_by(Contract.contract_end_date.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_contracts_expiring_within(
+    session: AsyncSession,
+    *,
+    days: int,
+    limit: int = 50,
+    offset: int = 0,
+    sort_by: str | None = None,
+    sort_dir: str = "asc",
+) -> tuple[list[Contract], int]:
+    """Paginated list of contracts expiring within N days."""
+    today = date.today()
+    horizon = today + timedelta(days=days)
+    where_clause = and_(
+        Contract.deleted_at.is_(None),
+        Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+        Contract.contract_end_date >= today,
+        Contract.contract_end_date <= horizon,
+    )
+    base = select(Contract).where(where_clause)
+    count_q = select(func.count()).select_from(Contract).where(where_clause)
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(Contract.contract_end_date.asc()).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_max_contract_value(session: AsyncSession) -> Decimal:
+    """Get the maximum annual_contract_value across all active contracts for the tenant."""
+    result = await session.execute(
+        select(func.max(Contract.annual_contract_value)).where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+        )
+    )
+    val = result.scalar_one_or_none()
+    return val if val is not None else Decimal("1")
+
+
+async def get_total_users_for_contract(
+    session: AsyncSession, contract_id: UUID
+) -> int:
+    """Sum actual_users across active subscriptions under a contract."""
+    result = await session.execute(
+        select(func.coalesce(func.sum(Subscription.actual_users), 0)).where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+    )
+    return result.scalar_one()
+
+
+async def get_subscription_count_for_contract(
+    session: AsyncSession, contract_id: UUID
+) -> int:
+    """Count active subscriptions under a contract."""
+    result = await session.execute(
+        select(func.count()).select_from(Subscription).where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+    )
+    return result.scalar_one()
+
+
+async def count_alternative_products(
+    session: AsyncSession, contract_id: UUID
+) -> int:
+    """Count distinct vendor products in the same category as the contract's products,
+    excluding the contract's own vendor.
+    """
+    # Get the vendor_id and product categories for this contract
+    sub_q = (
+        select(Subscription.product_id)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    cat_q = (
+        select(VendorProduct.product_category)
+        .where(
+            VendorProduct.product_id.in_(sub_q),
+            VendorProduct.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    vendor_q = select(Contract.vendor_id).where(
+        Contract.contract_id == contract_id,
+    )
+
+    result = await session.execute(
+        select(func.count(VendorProduct.product_id.distinct())).where(
+            VendorProduct.product_category.in_(cat_q),
+            VendorProduct.vendor_id != vendor_q.scalar_subquery(),
+            VendorProduct.deleted_at.is_(None),
+            VendorProduct.is_active.is_(True),
+        )
+    )
+    return result.scalar_one()
+
+
+# ─── Escalation tracking queries ────────────────────────────────────────────
+
+
+async def get_escalation_data_for_contract(
+    session: AsyncSession, contract_id: UUID
+) -> tuple[int, Decimal | None, Decimal | None]:
+    """Return (renewal_count, avg_escalation_pct, max_escalation_pct) for a contract.
+
+    Considers cost history entries with change_reason IN (RENEWAL, ESCALATION).
+    """
+    # Get subscription IDs under this contract
+    sub_ids_q = (
+        select(Subscription.subscription_id)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+
+    result = await session.execute(
+        select(
+            func.count(SubscriptionCostHistory.cost_history_id),
+            func.avg(SubscriptionCostHistory.change_percentage),
+            func.max(SubscriptionCostHistory.change_percentage),
+        ).where(
+            SubscriptionCostHistory.subscription_id.in_(sub_ids_q),
+            SubscriptionCostHistory.change_reason.in_(
+                [CostChangeReason.RENEWAL, CostChangeReason.ESCALATION]
+            ),
+            SubscriptionCostHistory.change_percentage.isnot(None),
+        )
+    )
+    row = result.one()
+    count = row[0] or 0
+    avg_pct = Decimal(str(round(row[1], 2))) if row[1] is not None else None
+    max_pct = Decimal(str(round(row[2], 2))) if row[2] is not None else None
+    return count, avg_pct, max_pct

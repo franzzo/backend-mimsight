@@ -239,6 +239,35 @@ class TenantConfiguration(Base):
         Numeric(15, 2), nullable=False, default=Decimal("100000.00"),
     )
 
+    overlap_critical_cost_threshold: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2), nullable=False, default=Decimal("50000.00"),
+    )
+    overlap_medium_threshold: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=40,
+    )
+
+    # Renewal risk score weights (R-REN-03)
+    risk_weight_value: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=Decimal("0.25"),
+    )
+    risk_weight_urgency: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=Decimal("0.25"),
+    )
+    risk_weight_notice: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=Decimal("0.20"),
+    )
+    risk_weight_dependency: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=Decimal("0.15"),
+    )
+    risk_weight_alternative: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=Decimal("0.15"),
+    )
+
+    # Cost analysis (R-CST-03)
+    volume_discount_impact_factor: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=Decimal("0.85"),
+    )
+
     # Notifications (R-NOT-03)
     escalation_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=7,

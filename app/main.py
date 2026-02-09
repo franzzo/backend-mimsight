@@ -19,12 +19,16 @@ from app.domains.tenants.router import (
 )
 from app.domains.ingestion.router import ingestion_router
 from app.domains.vendors.router import product_router, vendor_router
+from app.domains.renewals.router import renewal_router
+from app.domains.overlaps.router import overlap_router
+from app.domains.usage.router import usage_router
+from app.domains.costs.router import router as cost_router
 
 
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Market Intelligence Subscription Management",
-        version="0.3.0",
+        version="0.4.0",
         docs_url="/docs" if settings.app_debug else None,
         redoc_url="/redoc" if settings.app_debug else None,
     )
@@ -81,11 +85,17 @@ def create_app() -> FastAPI:
     # Data ingestion pipeline (tenant-scoped)
     app.include_router(ingestion_router)
 
+    # Phase 5: Business logic engines (tenant-scoped)
+    app.include_router(renewal_router)
+    app.include_router(overlap_router)
+    app.include_router(usage_router)
+    app.include_router(cost_router)
+
     # --- Health check ---------------------------------------------------------
 
     @app.get("/health")
     async def health_check():
-        return {"status": "healthy", "version": "0.3.0"}
+        return {"status": "healthy", "version": "0.4.0"}
 
     return app
 

@@ -1,0 +1,246 @@
+"""Repository layer for UsageRecord.
+
+All SQL lives here.
+"""
+
+import calendar
+from datetime import date, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
+
+from app.domains.contracts.models import Subscription
+from app.domains.usage.models import UsageRecord
+
+USAGE_RECORD_SORT_COLUMNS = {
+    "period_start": UsageRecord.period_start,
+    "period_end": UsageRecord.period_end,
+    "usage_type": UsageRecord.usage_type,
+    "usage_value": UsageRecord.usage_value,
+    "utilisation_pct": UsageRecord.utilisation_pct,
+    "created_at": UsageRecord.created_at,
+}
+
+
+# ─── UsageRecord CRUD ──────────────────────────────────────────────────────
+
+
+async def create_usage_record(
+    session: AsyncSession, record: UsageRecord
+) -> UsageRecord:
+    session.add(record)
+    await session.flush()
+    return record
+
+
+async def list_usage_records_for_subscription(
+    session: AsyncSession,
+    subscription_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    sort_by: str | None = None,
+    sort_dir: str = "asc",
+) -> tuple[list[UsageRecord], int]:
+    base = select(UsageRecord).where(
+        UsageRecord.subscription_id == subscription_id
+    )
+    count_q = (
+        select(func.count())
+        .select_from(UsageRecord)
+        .where(UsageRecord.subscription_id == subscription_id)
+    )
+
+    sort_col = USAGE_RECORD_SORT_COLUMNS.get(sort_by) if sort_by else None
+    if sort_col is not None:
+        order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+    else:
+        order = UsageRecord.period_end.desc()
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(order).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_latest_usage_record(
+    session: AsyncSession, subscription_id: UUID
+) -> UsageRecord | None:
+    """Return the most recent usage record by period_end (when usage occurred)."""
+    result = await session.execute(
+        select(UsageRecord)
+        .where(UsageRecord.subscription_id == subscription_id)
+        .order_by(UsageRecord.period_end.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_all_subscriptions_with_latest_usage(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[tuple[Subscription, UsageRecord | None]]:
+    """Join active subscriptions with their latest usage record.
+
+    Uses a subquery to find the max created_at per subscription_id, then
+    left-joins usage records on that max timestamp.
+    """
+    # Subquery: max created_at per subscription_id
+    latest_sq = (
+        select(
+            UsageRecord.subscription_id,
+            func.max(UsageRecord.created_at).label("max_created_at"),
+        )
+        .group_by(UsageRecord.subscription_id)
+        .subquery("latest_usage")
+    )
+
+    stmt = (
+        select(Subscription, UsageRecord)
+        .outerjoin(
+            latest_sq,
+            Subscription.subscription_id == latest_sq.c.subscription_id,
+        )
+        .outerjoin(
+            UsageRecord,
+            (UsageRecord.subscription_id == latest_sq.c.subscription_id)
+            & (UsageRecord.created_at == latest_sq.c.max_created_at),
+        )
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+    )
+
+    if bu_ids is not None:
+        stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+
+    result = await session.execute(stmt)
+    return list(result.tuples().all())
+
+
+async def get_dormant_subscriptions(
+    session: AsyncSession,
+    dormant_months: int,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[Subscription]:
+    """Return active subscriptions with no usage record in the last N months."""
+    # Use calendar-accurate month subtraction instead of approximate 30-day months
+    today = date.today()
+    year = today.year
+    month = today.month - dormant_months
+    while month <= 0:
+        month += 12
+        year -= 1
+    max_day = calendar.monthrange(year, month)[1]
+    cutoff_date = date(year, month, min(today.day, max_day))
+
+    # Subquery: subscription_ids that DO have a recent usage record.
+    # Use period_end (when usage actually occurred) not created_at (when record was entered).
+    has_recent_usage = (
+        select(UsageRecord.subscription_id)
+        .where(UsageRecord.period_end >= cutoff_date)
+        .distinct()
+        .subquery("has_recent_usage")
+    )
+
+    stmt = (
+        select(Subscription)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            Subscription.subscription_id.not_in(
+                select(has_recent_usage.c.subscription_id)
+            ),
+        )
+    )
+
+    if bu_ids is not None:
+        stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_two_most_recent_usage_records(
+    session: AsyncSession,
+    subscription_id: UUID,
+) -> list[UsageRecord]:
+    """Return the two most recent usage records for a subscription, ordered by period_end desc."""
+    result = await session.execute(
+        select(UsageRecord)
+        .where(UsageRecord.subscription_id == subscription_id)
+        .order_by(UsageRecord.period_end.desc())
+        .limit(2)
+    )
+    return list(result.scalars().all())
+
+
+async def get_subscriptions_with_multiple_usage_records(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[UUID]:
+    """Return subscription IDs that have at least 2 usage records (needed for MoM comparison)."""
+    stmt = (
+        select(UsageRecord.subscription_id)
+        .join(Subscription, UsageRecord.subscription_id == Subscription.subscription_id)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+        .group_by(UsageRecord.subscription_id)
+        .having(func.count(UsageRecord.usage_record_id) >= 2)
+    )
+    if bu_ids is not None:
+        stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_under_utilised_subscriptions(
+    session: AsyncSession,
+    threshold_pct: int,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[tuple[Subscription, UsageRecord]]:
+    """Return subs where the latest usage record's utilisation_pct < threshold."""
+    # Subquery: latest usage per subscription
+    latest_sq = (
+        select(
+            UsageRecord.subscription_id,
+            func.max(UsageRecord.created_at).label("max_created_at"),
+        )
+        .group_by(UsageRecord.subscription_id)
+        .subquery("latest_usage")
+    )
+
+    stmt = (
+        select(Subscription, UsageRecord)
+        .join(
+            latest_sq,
+            Subscription.subscription_id == latest_sq.c.subscription_id,
+        )
+        .join(
+            UsageRecord,
+            (UsageRecord.subscription_id == latest_sq.c.subscription_id)
+            & (UsageRecord.created_at == latest_sq.c.max_created_at),
+        )
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            UsageRecord.utilisation_pct.is_not(None),
+            UsageRecord.utilisation_pct < threshold_pct,
+        )
+    )
+
+    if bu_ids is not None:
+        stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+
+    result = await session.execute(stmt)
+    return list(result.tuples().all())

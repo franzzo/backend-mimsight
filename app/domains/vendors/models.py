@@ -109,7 +109,7 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         Boolean, nullable=False, default=True,
     )
 
-    vendor: Mapped["Vendor"] = relationship(back_populates="products")
+    vendor: Mapped["Vendor"] = relationship(back_populates="products", lazy="selectin")
     commodity_coverages: Mapped[list["ProductCommodityCoverage"]] = relationship(
         back_populates="product",
         lazy="selectin",

@@ -1,0 +1,254 @@
+"""Repository layer for OverlapAnalysis.
+
+All SQL lives here.
+"""
+
+from uuid import UUID
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.domains.contracts.models import Subscription
+from app.domains.overlaps.models import OverlapAnalysis
+from app.domains.vendors.models import VendorProduct
+from app.shared.enums import SubscriptionStatus
+
+OVERLAP_SORT_COLUMNS = {
+    "composite_overlap_score": OverlapAnalysis.composite_overlap_score,
+    "overlap_severity": OverlapAnalysis.overlap_severity,
+    "combined_annual_cost": OverlapAnalysis.combined_annual_cost,
+    "commodity_overlap_pct": OverlapAnalysis.commodity_overlap_pct,
+    "geography_overlap_pct": OverlapAnalysis.geography_overlap_pct,
+    "datatype_overlap_pct": OverlapAnalysis.datatype_overlap_pct,
+    "last_computed_at": OverlapAnalysis.last_computed_at,
+    "created_at": OverlapAnalysis.created_at,
+}
+
+
+# ─── List / Read ───────────────────────────────────────────────────────────
+
+
+async def list_overlaps(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    severity: str | None = None,
+    min_score: float | None = None,
+    vendor_id: UUID | None = None,
+    include_excluded: bool = False,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
+) -> tuple[list[OverlapAnalysis], int]:
+    base = select(OverlapAnalysis)
+    count_q = select(func.count()).select_from(OverlapAnalysis)
+
+    # By default, hide excluded overlaps unless explicitly requested
+    if not include_excluded:
+        base = base.where(OverlapAnalysis.is_excluded.is_(False))
+        count_q = count_q.where(OverlapAnalysis.is_excluded.is_(False))
+
+    if severity:
+        base = base.where(OverlapAnalysis.overlap_severity == severity)
+        count_q = count_q.where(OverlapAnalysis.overlap_severity == severity)
+
+    if min_score is not None:
+        base = base.where(OverlapAnalysis.composite_overlap_score >= min_score)
+        count_q = count_q.where(OverlapAnalysis.composite_overlap_score >= min_score)
+
+    if vendor_id:
+        # Filter overlaps where either product belongs to the given vendor
+        product_ids_q = (
+            select(VendorProduct.product_id)
+            .where(VendorProduct.vendor_id == vendor_id)
+        )
+        vendor_filter = (
+            OverlapAnalysis.product_a_id.in_(product_ids_q)
+            | OverlapAnalysis.product_b_id.in_(product_ids_q)
+        )
+        base = base.where(vendor_filter)
+        count_q = count_q.where(vendor_filter)
+
+    sort_col = OVERLAP_SORT_COLUMNS.get(sort_by) if sort_by else None
+    if sort_col is not None:
+        order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
+    else:
+        order = OverlapAnalysis.composite_overlap_score.desc()
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(order).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_overlap_by_id(
+    session: AsyncSession, overlap_id: UUID
+) -> OverlapAnalysis | None:
+    result = await session.execute(
+        select(OverlapAnalysis).where(
+            OverlapAnalysis.overlap_id == overlap_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+# ─── Write ─────────────────────────────────────────────────────────────────
+
+
+async def create_overlap(
+    session: AsyncSession, overlap: OverlapAnalysis
+) -> OverlapAnalysis:
+    session.add(overlap)
+    await session.flush()
+    return overlap
+
+
+async def bulk_create_overlaps(
+    session: AsyncSession, overlaps: list[OverlapAnalysis]
+) -> int:
+    """Add multiple overlap records in a single flush. Returns the count created."""
+    session.add_all(overlaps)
+    await session.flush()
+    return len(overlaps)
+
+
+async def update_overlap(
+    session: AsyncSession, overlap: OverlapAnalysis, data: dict
+) -> OverlapAnalysis:
+    for key, value in data.items():
+        setattr(overlap, key, value)
+    await session.flush()
+    await session.refresh(overlap)
+    return overlap
+
+
+async def delete_all_non_excluded_overlaps(session: AsyncSession) -> int:
+    """Delete all non-excluded overlap records for the current tenant (RLS-scoped).
+
+    Returns the number of rows deleted.
+    """
+    result = await session.execute(
+        delete(OverlapAnalysis).where(
+            OverlapAnalysis.is_excluded.is_(False),
+        )
+    )
+    await session.flush()
+    return result.rowcount
+
+
+# ─── Subscriptions with coverage (for engine input) ───────────────────────
+
+
+async def get_active_subscriptions_with_coverage(
+    session: AsyncSession,
+) -> list[Subscription]:
+    """Load all active subscriptions with eagerly loaded product and coverage data.
+
+    R-OVL-03: Only active subscriptions within the current tenant (RLS-scoped).
+    """
+    result = await session.execute(
+        select(Subscription)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(
+                [SubscriptionStatus.ACTIVE, SubscriptionStatus.PENDING_RENEWAL]
+            ),
+        )
+        .options(
+            selectinload(Subscription.product).selectinload(
+                VendorProduct.commodity_coverages
+            ),
+            selectinload(Subscription.product).selectinload(
+                VendorProduct.geography_coverages
+            ),
+            selectinload(Subscription.product).selectinload(
+                VendorProduct.datatype_coverages
+            ),
+        )
+    )
+    return list(result.scalars().all())
+
+
+# ─── Excluded pairs ───────────────────────────────────────────────────────
+
+
+async def get_excluded_overlap_pairs(
+    session: AsyncSession,
+) -> set[tuple[UUID, UUID]]:
+    """Return set of canonicalised (sub_a, sub_b) tuples for excluded overlaps."""
+    result = await session.execute(
+        select(
+            OverlapAnalysis.subscription_a_id,
+            OverlapAnalysis.subscription_b_id,
+        ).where(OverlapAnalysis.is_excluded.is_(True))
+    )
+    pairs: set[tuple[UUID, UUID]] = set()
+    for row in result.all():
+        pairs.add(tuple(sorted((row[0], row[1]))))
+    return pairs
+
+
+# ─── Summary / Aggregates ─────────────────────────────────────────────────
+
+
+async def get_overlap_summary(session: AsyncSession) -> dict:
+    """Aggregate overlap statistics for the tenant dashboard.
+
+    Returns counts by severity, total potential savings range,
+    and the number of excluded pairs.
+    """
+    # Severity counts (non-excluded only)
+    severity_q = (
+        select(
+            OverlapAnalysis.overlap_severity,
+            func.count().label("cnt"),
+        )
+        .where(OverlapAnalysis.is_excluded.is_(False))
+        .group_by(OverlapAnalysis.overlap_severity)
+    )
+    severity_result = await session.execute(severity_q)
+    severity_counts = {row[0]: row[1] for row in severity_result.all()}
+
+    # Total potential savings (non-excluded only, where savings exist)
+    savings_q = select(
+        func.coalesce(func.sum(OverlapAnalysis.potential_savings_low), 0),
+        func.coalesce(func.sum(OverlapAnalysis.potential_savings_high), 0),
+    ).where(
+        OverlapAnalysis.is_excluded.is_(False),
+        OverlapAnalysis.potential_savings_low.isnot(None),
+    )
+    savings_result = await session.execute(savings_q)
+    savings_row = savings_result.one()
+
+    # Total overlap count and excluded count
+    total_q = select(func.count()).select_from(OverlapAnalysis)
+    total_count = (await session.execute(total_q)).scalar_one()
+
+    excluded_q = (
+        select(func.count())
+        .select_from(OverlapAnalysis)
+        .where(OverlapAnalysis.is_excluded.is_(True))
+    )
+    excluded_count = (await session.execute(excluded_q)).scalar_one()
+
+    # Average composite score (non-excluded only)
+    avg_q = select(
+        func.coalesce(func.avg(OverlapAnalysis.composite_overlap_score), 0)
+    ).where(OverlapAnalysis.is_excluded.is_(False))
+    avg_score = (await session.execute(avg_q)).scalar_one()
+
+    return {
+        "total_overlaps": total_count - excluded_count,
+        "excluded_count": excluded_count,
+        "severity_counts": {
+            "CRITICAL": severity_counts.get("CRITICAL", 0),
+            "HIGH": severity_counts.get("HIGH", 0),
+            "MEDIUM": severity_counts.get("MEDIUM", 0),
+            "LOW": severity_counts.get("LOW", 0),
+        },
+        "total_potential_savings_low": savings_row[0],
+        "total_potential_savings_high": savings_row[1],
+        "average_composite_score": avg_score,
+    }

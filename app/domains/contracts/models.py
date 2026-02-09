@@ -150,7 +150,7 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         Text, nullable=True,
     )
 
-    contract: Mapped["Contract"] = relationship(back_populates="subscriptions")
+    contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
     product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
     business_unit: Mapped["BusinessUnit"] = relationship(lazy="selectin")  # noqa: F821
     cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(

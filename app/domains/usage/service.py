@@ -1,0 +1,396 @@
+"""Service layer for Usage Engine.
+
+Key business logic:
+- R-USG-01: Utilisation calculation (auto-select method, compute pct)
+- R-USG-02: Under-utilisation detection (threshold, waste cost, dormant)
+- R-USG-03: Confidence level (staleness downgrade)
+"""
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import EntityNotFound
+from app.core.security import CurrentUser
+from app.domains.contracts import repository as contract_repo
+from app.domains.contracts.models import Subscription
+from app.domains.tenants.service import get_configuration
+from app.domains.usage import repository as repo
+from app.domains.usage.models import UsageRecord
+from app.domains.usage.schemas import (
+    DormantSubscriptionRead,
+    UnderUtilisedRead,
+    UsageDeclineAlertRead,
+    UsageRecordCreate,
+    UtilisationSummaryRead,
+)
+from app.shared.audit import model_to_dict, write_audit_log
+from app.shared.enums import (
+    ConfidenceLevel,
+    UsageType,
+    UtilisationMethod,
+)
+
+# ─── Pure helpers ───────────────────────────────────────────────────────────
+
+STALENESS_THRESHOLD_DAYS = 180  # 6 months
+
+
+def determine_utilisation_method(subscription: Subscription) -> UtilisationMethod:
+    """R-USG-01: Auto-select utilisation method.
+
+    - If subscription has licensed_seats -> SEAT_BASED
+    - Else by usage_type: LOGIN_COUNT -> LOGIN_FREQUENCY, API_CALLS -> API_VOLUME
+    - Else QUALITATIVE
+    """
+    if subscription.licensed_seats and subscription.licensed_seats > 0:
+        return UtilisationMethod.SEAT_BASED
+    # Fallback: cannot determine from subscription alone; caller should
+    # use usage_type to refine (see compute_utilisation_pct).
+    return UtilisationMethod.QUALITATIVE
+
+
+def _method_from_usage_type(usage_type: UsageType) -> UtilisationMethod:
+    """Map usage_type to the best utilisation method."""
+    mapping = {
+        UsageType.LOGIN_COUNT: UtilisationMethod.LOGIN_FREQUENCY,
+        UsageType.ACTIVE_USERS: UtilisationMethod.SEAT_BASED,
+        UsageType.API_CALLS: UtilisationMethod.API_VOLUME,
+    }
+    return mapping.get(usage_type, UtilisationMethod.QUALITATIVE)
+
+
+def compute_utilisation_pct(
+    usage_value: Decimal,
+    capacity: Decimal | None,
+    subscription: Subscription,
+) -> Decimal | None:
+    """R-USG-01: Compute utilisation_pct = (usage_value / capacity) * 100.
+
+    If no explicit licensed_capacity, try subscription.licensed_seats as fallback.
+    Returns None if no capacity reference is available.
+    """
+    effective_capacity = capacity
+    if effective_capacity is None or effective_capacity <= 0:
+        if subscription.licensed_seats and subscription.licensed_seats > 0:
+            effective_capacity = Decimal(subscription.licensed_seats)
+    if effective_capacity is None or effective_capacity <= 0:
+        return None
+    pct = (usage_value / effective_capacity) * Decimal("100")
+    # Cap at 999.99 to fit Numeric(5,2)
+    return min(pct, Decimal("999.99")).quantize(Decimal("0.01"))
+
+
+def adjust_confidence_for_staleness(
+    confidence: ConfidenceLevel,
+    latest_date: datetime | None,
+) -> ConfidenceLevel:
+    """R-USG-03: Stale data (>6 months since last usage record) auto-downgrades to LOW."""
+    if latest_date is None:
+        return ConfidenceLevel.LOW
+    now = datetime.now(timezone.utc)
+    if (now - latest_date).days > STALENESS_THRESHOLD_DAYS:
+        return ConfidenceLevel.LOW
+    return confidence
+
+
+# ─── Service functions ──────────────────────────────────────────────────────
+
+
+async def create_usage_record(
+    session: AsyncSession,
+    data: UsageRecordCreate,
+    current_user: CurrentUser,
+) -> UsageRecord:
+    """Create a usage record.
+
+    - Validates subscription exists
+    - Computes utilisation_pct (R-USG-01)
+    - Adjusts confidence for staleness (R-USG-03)
+    - Writes audit log
+    """
+    # Validate subscription exists
+    subscription = await contract_repo.get_subscription_by_id(
+        session, data.subscription_id
+    )
+    if not subscription:
+        raise EntityNotFound("Subscription", data.subscription_id)
+
+    # Compute utilisation_pct
+    utilisation_pct = compute_utilisation_pct(
+        data.usage_value, data.licensed_capacity, subscription
+    )
+
+    # Adjust confidence for staleness: check latest existing record
+    latest = await repo.get_latest_usage_record(session, data.subscription_id)
+    latest_date = latest.created_at if latest else None
+    adjusted_confidence = adjust_confidence_for_staleness(
+        data.confidence_level, latest_date
+    )
+
+    record = UsageRecord(
+        tenant_id=current_user.tenant_id,
+        subscription_id=data.subscription_id,
+        period_start=data.period_start,
+        period_end=data.period_end,
+        usage_type=data.usage_type,
+        usage_value=data.usage_value,
+        licensed_capacity=data.licensed_capacity,
+        utilisation_pct=utilisation_pct,
+        data_source=data.data_source,
+        confidence_level=adjusted_confidence,
+        notes=data.notes,
+    )
+    record = await repo.create_usage_record(session, record)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="usage_record.create",
+        entity_type="USAGE_RECORD",
+        entity_id=record.usage_record_id,
+        new_values=model_to_dict(record),
+    )
+    return record
+
+
+async def list_usage_records(
+    session: AsyncSession,
+    subscription_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    sort_by: str | None = None,
+    sort_dir: str = "asc",
+) -> tuple[list[UsageRecord], int]:
+    """List usage records for a subscription. Validates subscription exists."""
+    subscription = await contract_repo.get_subscription_by_id(
+        session, subscription_id
+    )
+    if not subscription:
+        raise EntityNotFound("Subscription", subscription_id)
+    return await repo.list_usage_records_for_subscription(
+        session,
+        subscription_id,
+        limit=limit,
+        offset=offset,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+
+
+async def get_utilisation_summary(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[UtilisationSummaryRead]:
+    """R-USG-01 + R-USG-03: Utilisation summary across all active subscriptions.
+
+    For each subscription, determine the utilisation method, compute the pct
+    from the latest usage record, and adjust confidence for staleness.
+    """
+    rows = await repo.get_all_subscriptions_with_latest_usage(
+        session, bu_ids=bu_ids
+    )
+
+    summaries: list[UtilisationSummaryRead] = []
+    for sub, usage in rows:
+        # Determine utilisation method
+        method = determine_utilisation_method(sub)
+        # Refine method from usage_type if not SEAT_BASED
+        if method == UtilisationMethod.QUALITATIVE and usage is not None:
+            method = _method_from_usage_type(usage.usage_type)
+
+        # Get utilisation_pct from latest record
+        utilisation_pct = usage.utilisation_pct if usage else None
+
+        # Get latest usage date and confidence
+        latest_date = usage.created_at if usage else None
+        confidence = usage.confidence_level if usage else ConfidenceLevel.LOW
+        confidence = adjust_confidence_for_staleness(confidence, latest_date)
+
+        # Staleness check
+        is_stale = False
+        if latest_date is None:
+            is_stale = True
+        elif (datetime.now(timezone.utc) - latest_date).days > STALENESS_THRESHOLD_DAYS:
+            is_stale = True
+
+        summaries.append(
+            UtilisationSummaryRead(
+                subscription_id=sub.subscription_id,
+                product_name=sub.product.product_name if sub.product else "Unknown",
+                vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
+                business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
+                annual_cost=sub.annual_cost,
+                utilisation_method=method,
+                utilisation_pct=utilisation_pct,
+                confidence_level=confidence,
+                licensed_seats=sub.licensed_seats,
+                actual_users=sub.actual_users,
+                latest_usage_date=latest_date,
+                is_stale=is_stale,
+            )
+        )
+
+    return summaries
+
+
+async def get_under_utilised(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[UnderUtilisedRead]:
+    """R-USG-02: Under-utilisation detection with waste cost calculation.
+
+    Flag subscriptions below under_utilised_threshold_pct.
+    Compute waste_cost = annual_cost * (1 - utilisation_pct / 100).
+    """
+    config = await get_configuration(session, current_user.tenant_id)
+    threshold_pct = config.under_utilised_threshold_pct
+
+    rows = await repo.get_under_utilised_subscriptions(
+        session, threshold_pct, bu_ids=bu_ids
+    )
+
+    results: list[UnderUtilisedRead] = []
+    for sub, usage in rows:
+        utilisation_pct = usage.utilisation_pct or Decimal("0")
+        waste_cost = sub.annual_cost * (
+            Decimal("1") - utilisation_pct / Decimal("100")
+        )
+        waste_cost = waste_cost.quantize(Decimal("0.01"))
+
+        results.append(
+            UnderUtilisedRead(
+                subscription_id=sub.subscription_id,
+                product_name=sub.product.product_name if sub.product else "Unknown",
+                vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
+                business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
+                annual_cost=sub.annual_cost,
+                utilisation_pct=utilisation_pct,
+                waste_cost=waste_cost,
+                confidence_level=usage.confidence_level,
+                licensed_seats=sub.licensed_seats,
+                actual_users=sub.actual_users,
+            )
+        )
+
+    return results
+
+
+async def get_dormant_subscriptions(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[DormantSubscriptionRead]:
+    """R-USG-02: Dormant detection.
+
+    Flag subscriptions with no usage for dormant_threshold_months.
+    For dormant: waste_cost = annual_cost (100% waste).
+    """
+    config = await get_configuration(session, current_user.tenant_id)
+    dormant_months = config.dormant_threshold_months
+
+    dormant_subs = await repo.get_dormant_subscriptions(
+        session, dormant_months, bu_ids=bu_ids
+    )
+
+    results: list[DormantSubscriptionRead] = []
+    for sub in dormant_subs:
+        # Get the last usage record (if any) to report last_usage_date.
+        # Uses period_end (when usage actually occurred), not created_at (when entered).
+        latest = await repo.get_latest_usage_record(session, sub.subscription_id)
+        last_usage_date = latest.period_end if latest else None
+
+        # Calculate months dormant from the last usage period, not entry date
+        if last_usage_date is not None:
+            delta = date.today() - last_usage_date
+            months_dormant = max(delta.days // 30, dormant_months)
+        else:
+            # No usage record ever — dormant since subscription start
+            delta = date.today() - sub.start_date
+            months_dormant = max(delta.days // 30, dormant_months)
+
+        results.append(
+            DormantSubscriptionRead(
+                subscription_id=sub.subscription_id,
+                product_name=sub.product.product_name if sub.product else "Unknown",
+                vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
+                business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
+                annual_cost=sub.annual_cost,
+                months_dormant=months_dormant,
+                last_usage_date=last_usage_date,
+                licensed_seats=sub.licensed_seats,
+            )
+        )
+
+    return results
+
+
+async def get_usage_decline_alerts(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[UsageDeclineAlertRead]:
+    """R-USG-02: Month-over-month usage decline detection.
+
+    Compares the two most recent usage records per subscription.
+    Alerts when: current_usage / prior_usage < (1 - usage_decline_alert_pct / 100).
+    Reads threshold from TenantConfiguration.usage_decline_alert_pct (default 25%).
+    """
+    config = await get_configuration(session, current_user.tenant_id)
+    threshold_pct = config.usage_decline_alert_pct
+
+    sub_ids = await repo.get_subscriptions_with_multiple_usage_records(
+        session, bu_ids=bu_ids
+    )
+
+    results: list[UsageDeclineAlertRead] = []
+    for sub_id in sub_ids:
+        records = await repo.get_two_most_recent_usage_records(session, sub_id)
+        if len(records) < 2:
+            continue
+
+        current_record = records[0]  # most recent
+        prior_record = records[1]    # second most recent
+
+        if prior_record.usage_value <= 0:
+            continue
+
+        decline_ratio = current_record.usage_value / prior_record.usage_value
+        decline_threshold = Decimal("1") - Decimal(threshold_pct) / Decimal("100")
+
+        if decline_ratio < decline_threshold:
+            decline_pct = ((Decimal("1") - decline_ratio) * Decimal("100")).quantize(
+                Decimal("0.01")
+            )
+
+            # Fetch subscription for product/vendor/BU names
+            subscription = await contract_repo.get_subscription_by_id(session, sub_id)
+            if not subscription:
+                continue
+
+            results.append(
+                UsageDeclineAlertRead(
+                    subscription_id=sub_id,
+                    product_name=subscription.product.product_name if subscription.product else "Unknown",
+                    vendor_name=subscription.product.vendor.vendor_name if subscription.product and subscription.product.vendor else "Unknown",
+                    business_unit_name=subscription.business_unit.unit_name if subscription.business_unit else "Unknown",
+                    current_period_end=current_record.period_end,
+                    current_usage_value=current_record.usage_value,
+                    prior_period_end=prior_record.period_end,
+                    prior_usage_value=prior_record.usage_value,
+                    decline_pct=decline_pct,
+                    threshold_pct=threshold_pct,
+                )
+            )
+
+    return results

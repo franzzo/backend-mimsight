@@ -1,0 +1,160 @@
+"""Pydantic v2 schemas for Renewal Milestones, Risk Scores, Escalation Tracking."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.shared.enums import (
+    AlertStatus,
+    ContractStatus,
+    EscalationFlag,
+    MilestoneType,
+    RenewalRiskLevel,
+)
+
+
+# ─── Milestone ──────────────────────────────────────────────────────────────
+
+
+VALID_SNOOZE_DAYS = {7, 14, 30}
+
+
+class MilestoneUpdate(BaseModel):
+    alert_status: AlertStatus | None = None
+    action_notes: str | None = None
+    snooze_days: int | None = Field(
+        None,
+        description="Snooze duration in days. Valid: 7, 14, 30. Only used when alert_status=SNOOZED.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_snooze(self):
+        if self.alert_status == AlertStatus.SNOOZED:
+            if self.snooze_days is None:
+                raise ValueError("snooze_days is required when alert_status is SNOOZED")
+            if self.snooze_days not in VALID_SNOOZE_DAYS:
+                raise ValueError(
+                    f"snooze_days must be one of {sorted(VALID_SNOOZE_DAYS)}, got {self.snooze_days}"
+                )
+        return self
+
+
+class MilestoneRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    milestone_id: UUID
+    tenant_id: UUID
+    contract_id: UUID
+    milestone_type: MilestoneType
+    milestone_date: date
+    window_days: int | None
+    alert_status: AlertStatus
+    assigned_to: UUID | None
+    acknowledged_at: datetime | None
+    acknowledged_by: UUID | None
+    action_notes: str | None
+    snooze_until: date | None
+    created_at: datetime
+
+
+class ContractSummaryRead(BaseModel):
+    """Lightweight contract summary embedded in milestone detail."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    contract_id: UUID
+    vendor_id: UUID
+    contract_reference: str | None
+    contract_status: ContractStatus
+    contract_start_date: date
+    contract_end_date: date
+    annual_contract_value: Decimal
+    currency_code: str
+    auto_renewal: bool
+    notice_period_days: int | None
+    notice_deadline_date: date | None
+    internal_owner_id: UUID | None
+
+
+class MilestoneDetailRead(MilestoneRead):
+    """Milestone with embedded contract summary."""
+
+    contract: ContractSummaryRead
+
+
+# ─── Risk Score ──────────────────────────────────────────────────────────────
+
+
+class RiskScoreRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str
+    contract_end_date: date
+    annual_contract_value: Decimal
+    currency_code: str
+    days_remaining: int
+    auto_renewal: bool
+    notice_period_days: int | None
+    notice_deadline_date: date | None
+
+    # Score breakdown
+    value_score: float = Field(description="Contract value factor (0-100)")
+    urgency_score: float = Field(description="Days-to-expiry factor (0-100)")
+    notice_score: float = Field(description="Auto-renewal notice proximity (0-100)")
+    dependency_score: float = Field(description="Dependent users factor (0-100)")
+    alternative_score: float = Field(description="Alternative availability (0-100)")
+    composite_score: float = Field(description="Weighted composite (0-100)")
+
+    risk_level: RenewalRiskLevel
+
+
+# ─── Upcoming Contracts ─────────────────────────────────────────────────────
+
+
+class UpcomingContractRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str
+    contract_status: ContractStatus
+    contract_end_date: date
+    days_remaining: int
+    annual_contract_value: Decimal
+    currency_code: str
+    auto_renewal: bool
+    notice_period_days: int | None
+    notice_deadline_date: date | None
+    internal_owner_id: UUID | None
+    total_subscriptions: int
+    total_users: int
+
+
+# ─── Escalation Tracking ────────────────────────────────────────────────────
+
+
+class EscalationTrackingRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str
+    annual_contract_value: Decimal
+    currency_code: str
+    contract_end_date: date
+    renewal_count: int
+    avg_escalation_pct: Decimal | None
+    max_escalation_pct: Decimal | None
+    escalation_flag: EscalationFlag
+
+
+# ─── Compute Response ───────────────────────────────────────────────────────
+
+
+class ComputeResponse(BaseModel):
+    milestones_created: int
+    contracts_processed: int

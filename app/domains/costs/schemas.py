@@ -1,0 +1,102 @@
+"""Pydantic v2 schemas for Cost Engine: FX rates, cost summaries, per-user metrics, optimisation."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+# ─── FX Rate ───────────────────────────────────────────────────────────────
+
+
+class FxRateCreate(BaseModel):
+    from_currency: str = Field(..., min_length=3, max_length=3)
+    to_currency: str = Field(..., min_length=3, max_length=3)
+    rate: Decimal = Field(..., gt=Decimal("0"))
+    effective_date: date
+    source: str = Field(default="BUDGET", max_length=50)
+
+
+class FxRateRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    fx_rate_id: UUID
+    tenant_id: UUID
+    from_currency: str
+    to_currency: str
+    rate: Decimal
+    effective_date: date
+    source: str
+    created_at: datetime
+
+
+# ─── Spend Breakdown ───────────────────────────────────────────────────────
+
+
+class SpendSummaryByVendor(BaseModel):
+    vendor_id: UUID
+    vendor_name: str
+    total_annual_cost: Decimal
+    subscription_count: int
+    normalised_cost: Decimal | None = None
+    reporting_currency: str | None = None
+
+
+class SpendSummaryByBU(BaseModel):
+    business_unit_id: UUID
+    unit_name: str
+    total_annual_cost: Decimal
+    subscription_count: int
+
+
+class CostSummaryRead(BaseModel):
+    total_annual_spend: Decimal
+    reporting_currency: str
+    fx_rate_source: str
+    vendor_breakdown: list[SpendSummaryByVendor]
+    bu_breakdown: list[SpendSummaryByBU]
+
+
+# ─── Per-User Cost Metrics (R-CST-02) ─────────────────────────────────────
+
+
+class PerUserCostRead(BaseModel):
+    subscription_id: UUID
+    product_name: str
+    vendor_name: str
+    annual_cost: Decimal
+    licensed_seats: int
+    actual_users: int | None
+    cost_per_licensed_seat: Decimal
+    cost_per_active_user: Decimal | None = None
+    cost_premium_pct: Decimal | None = None
+    premium_flag: str | None = None
+
+
+# ─── Normalised Cost (R-CST-01 per subscription) ──────────────────────────
+
+
+class NormalisedCostRead(BaseModel):
+    subscription_id: UUID
+    product_name: str
+    vendor_name: str
+    original_annual_cost: Decimal
+    original_currency: str
+    normalised_annual_cost: Decimal | None = None
+    reporting_currency: str
+    fx_rate: Decimal | None = None
+    fx_rate_source: str
+
+
+# ─── Optimisation Opportunity (R-CST-05) ──────────────────────────────────
+
+
+class OptimisationOpportunityRead(BaseModel):
+    total_annual_spend: Decimal
+    total_potential_savings: Decimal
+    optimisation_opportunity_pct: Decimal
+    seat_reduction_savings: Decimal
+    consolidation_savings: Decimal
+    dormant_subscription_costs: Decimal
+    benchmark_category: str

@@ -229,9 +229,7 @@ class ImplementationRisk(str, enum.Enum):
 
 class MilestoneType(str, enum.Enum):
     NOTICE_DEADLINE = "NOTICE_DEADLINE"
-    RENEWAL_WINDOW_90 = "RENEWAL_WINDOW_90"
-    RENEWAL_WINDOW_60 = "RENEWAL_WINDOW_60"
-    RENEWAL_WINDOW_30 = "RENEWAL_WINDOW_30"
+    RENEWAL_WINDOW = "RENEWAL_WINDOW"  # Generic: window_days column specifies the interval
     CONTRACT_EXPIRY = "CONTRACT_EXPIRY"
 
 
@@ -286,6 +284,31 @@ class IngestionMode(str, enum.Enum):
     APPEND = "APPEND"
     FULL_REPLACE = "FULL_REPLACE"
     INCREMENTAL_UPDATE = "INCREMENTAL_UPDATE"
+
+
+# ─── Renewal Risk ───────────────────────────────────────────────────────────
+
+class RenewalRiskLevel(str, enum.Enum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class EscalationFlag(str, enum.Enum):
+    NONE = "NONE"
+    ABOVE_MARKET = "ABOVE_MARKET"      # >5% avg annual escalation
+    SIGNIFICANT = "SIGNIFICANT"         # >10% avg annual escalation
+
+
+# ─── Overlap Exclusion ──────────────────────────────────────────────────────
+
+class OverlapExclusionReason(str, enum.Enum):
+    REGULATORY_COMPLIANCE = "REGULATORY_COMPLIANCE"
+    BUSINESS_CONTINUITY = "BUSINESS_CONTINUITY"
+    DIFFERENT_USER_GROUPS = "DIFFERENT_USER_GROUPS"
+    CONTRACTUAL_OBLIGATION = "CONTRACTUAL_OBLIGATION"
+    OTHER = "OTHER"
 
 
 # ─── Tenant Vendor Note ──────────────────────────────────────────────────────

@@ -17,7 +17,6 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound, IngestionError
 from app.core.security import CurrentUser
 from app.domains.contracts.models import Contract, Subscription, SubscriptionCostHistory
-from app.domains.renewals.models import RenewalMilestone
 from app.domains.usage.models import UsageRecord
 from app.domains.vendors.models import TenantVendorNote
 from app.domains.ingestion import repository as repo
@@ -36,14 +35,12 @@ from app.domains.ingestion.validators import (
 )
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import (
-    AlertStatus,
     ConfidenceLevel,
     ContractStatus,
     CostChangeReason,
     DataSource,
     IngestionBatchStatus,
     IngestionMode,
-    MilestoneType,
     SubscriptionStatus,
     TemplateType,
     UsageType,
@@ -555,11 +552,13 @@ async def _load_subscriptions(
         if existing:
             touched_contract_ids.add(existing.contract_id)
 
-    # Recompute renewal milestones for touched contracts
-    for cid in touched_contract_ids:
-        await _recompute_renewal_milestones(session, cid, current_user)
+    # Recompute renewal milestones for touched contracts (delegated to renewal engine)
+    from app.domains.renewals.service import recompute_contract_milestones
 
-    # TODO: Flag for overlap recomputation (Phase 5)
+    for cid in touched_contract_ids:
+        await recompute_contract_milestones(session, cid, current_user)
+
+    # TODO: Trigger overlap recomputation after ingestion (POST /overlaps/compute)
 
     return {
         "contracts_created": contracts_created,
@@ -1068,58 +1067,3 @@ async def _soft_delete_all_subscriptions_and_contracts(
     await session.flush()
 
 
-async def _recompute_renewal_milestones(
-    session: AsyncSession,
-    contract_id: UUID,
-    current_user: CurrentUser,
-) -> None:
-    """Recompute renewal milestones for a contract after ingestion load.
-
-    Deletes existing PENDING milestones and recreates from contract dates.
-    Milestones already ACKNOWLEDGED/ACTIONED are preserved.
-    """
-    contract_result = await session.execute(
-        select(Contract).where(
-            Contract.contract_id == contract_id,
-            Contract.deleted_at.is_(None),
-        )
-    )
-    contract = contract_result.scalars().first()
-    if not contract:
-        return
-
-    # Delete existing PENDING milestones (preserve acknowledged ones)
-    existing_result = await session.execute(
-        select(RenewalMilestone).where(
-            RenewalMilestone.contract_id == contract_id,
-            RenewalMilestone.alert_status == AlertStatus.PENDING,
-        )
-    )
-    for milestone in existing_result.scalars().all():
-        await session.delete(milestone)
-    await session.flush()
-
-    end = contract.contract_end_date
-    milestones_to_create = [
-        (MilestoneType.CONTRACT_EXPIRY, end),
-        (MilestoneType.RENEWAL_WINDOW_30, end - timedelta(days=30)),
-        (MilestoneType.RENEWAL_WINDOW_60, end - timedelta(days=60)),
-        (MilestoneType.RENEWAL_WINDOW_90, end - timedelta(days=90)),
-    ]
-
-    if contract.notice_period_days and contract.notice_period_days > 0:
-        milestones_to_create.append(
-            (MilestoneType.NOTICE_DEADLINE, end - timedelta(days=contract.notice_period_days))
-        )
-
-    for mtype, mdate in milestones_to_create:
-        milestone = RenewalMilestone(
-            tenant_id=current_user.tenant_id,
-            contract_id=contract_id,
-            milestone_type=mtype,
-            milestone_date=mdate,
-            alert_status=AlertStatus.PENDING,
-        )
-        session.add(milestone)
-
-    await session.flush()
