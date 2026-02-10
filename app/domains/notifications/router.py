@@ -36,7 +36,11 @@ async def list_notifications(
     sort_by: str | None = None,
     sort_dir: str = Query("asc", pattern="^(asc|desc)$"),
 ):
-    """List notifications for the current user, unread first."""
+    """List notifications for the current user, unread first.
+
+    BUG-10 fix: Also includes notifications with assigned_to=NULL so that
+    unassigned notifications are visible (not orphaned).
+    """
     items, total = await service.list_notifications(
         session,
         limit=limit,
@@ -45,6 +49,7 @@ async def list_notifications(
         priority=priority,
         entity_type=entity_type,
         assigned_to=current_user.user_id,
+        include_unassigned=True,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )

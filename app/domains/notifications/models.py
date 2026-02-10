@@ -3,20 +3,34 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
-from app.shared.enums import AlertChannel, AlertPriority, NotificationStatus, NotificationType
+from app.shared.enums import AlertChannel, AlertPriority, DigestSchedule, NotificationStatus, NotificationType
 from app.shared.models import TenantScopedMixin, new_uuid, utcnow
 
 
 class Notification(TenantScopedMixin, Base):
     __tablename__ = "notifications"
     __table_args__ = (
-        UniqueConstraint(
+        # BUG-3 fix: use partial unique indexes that EXCLUDE DISMISSED rows,
+        # so a dismissed notification no longer permanently blocks re-creation
+        # of the same alert for the same entity.
+        #
+        # 1) For rows WITH a dedup_key and NOT DISMISSED — standard 4-column uniqueness
+        Index(
+            "uq_notification_dedup_active",
             "tenant_id", "notification_type", "entity_id", "dedup_key",
-            name="uq_notification_dedup",
+            unique=True,
+            postgresql_where="status != 'DISMISSED' AND dedup_key IS NOT NULL",
+        ),
+        # 2) For rows WITHOUT a dedup_key and NOT DISMISSED — prevent duplicates on (tenant, type, entity)
+        Index(
+            "uq_notification_dedup_null_key",
+            "tenant_id", "notification_type", "entity_id",
+            unique=True,
+            postgresql_where="status != 'DISMISSED' AND dedup_key IS NULL",
         ),
     )
 
@@ -49,6 +63,9 @@ class Notification(TenantScopedMixin, Base):
     )
     channel: Mapped[AlertChannel] = mapped_column(
         nullable=False, default=AlertChannel.IN_APP,
+    )
+    digest_schedule: Mapped[DigestSchedule] = mapped_column(
+        nullable=False, default=DigestSchedule.NONE,
     )
     dedup_key: Mapped[str | None] = mapped_column(
         String(255), nullable=True,

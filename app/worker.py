@@ -106,7 +106,8 @@ async def daily_usage_decline_check(ctx: dict) -> dict:
         )
         tenant_ids = [row[0] for row in result.all()]
 
-    total_created = 0
+    total_dormant = 0
+    total_decline = 0
 
     for tenant_id in tenant_ids:
         try:
@@ -115,14 +116,18 @@ async def daily_usage_decline_check(ctx: dict) -> dict:
                 from app.domains.tenants.service import get_configuration
                 from app.domains.notifications.service import (
                     _process_dormant_subscriptions,
+                    _process_usage_decline,
                 )
 
                 config = await get_configuration(session, tenant_id)
-                created = await _process_dormant_subscriptions(
+                total_dormant += await _process_dormant_subscriptions(
+                    session, tenant_id, config
+                )
+                # BUG-7 fix: also run MoM usage decline detection (R-USG-02)
+                total_decline += await _process_usage_decline(
                     session, tenant_id, config
                 )
 
-                total_created += created
                 await session.commit()
             finally:
                 await session.close()
@@ -131,7 +136,9 @@ async def daily_usage_decline_check(ctx: dict) -> dict:
 
     return {
         "tenants_processed": len(tenant_ids),
-        "notifications_created": total_created,
+        "dormant_notifications": total_dormant,
+        "decline_notifications": total_decline,
+        "notifications_created": total_dormant + total_decline,
     }
 
 

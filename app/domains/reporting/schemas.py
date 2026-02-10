@@ -69,6 +69,7 @@ class DashboardRenewalsRead(BaseModel):
     notice_deadlines_60d: int
     notice_deadlines_90d: int
     auto_renewing_requiring_action: int
+    reporting_currency: str  # NEW-13 fix: currency context for value_at_risk
 
 
 # ─── Usage Dashboard ─────────────────────────────────────────────────────────
@@ -94,6 +95,7 @@ class DashboardUsageRead(BaseModel):
     dormant_cost: Decimal
     utilisation_by_vendor: list[UtilisationByVendorItem]
     utilisation_by_bu: list[UtilisationByBUItem]
+    reporting_currency: str  # NEW-12 fix: currency context for cost values
 
 
 # ─── Costs Dashboard ─────────────────────────────────────────────────────────
@@ -143,6 +145,36 @@ class SavingsByTypeItem(BaseModel):
     amount_high: Decimal
 
 
+class IndustryBenchmark(BaseModel):
+    """R-CST-05: Industry benchmark context for optimisation opportunity %."""
+    range_label: str
+    range_min_pct: Decimal
+    range_max_pct: Decimal | None
+    description: str
+
+
+INDUSTRY_BENCHMARKS = [
+    IndustryBenchmark(
+        range_label="5-10%",
+        range_min_pct=Decimal("5"),
+        range_max_pct=Decimal("10"),
+        description="Typical for well-managed portfolios",
+    ),
+    IndustryBenchmark(
+        range_label="10-20%",
+        range_min_pct=Decimal("10"),
+        range_max_pct=Decimal("20"),
+        description="Common for organisations that haven't rationalised recently",
+    ),
+    IndustryBenchmark(
+        range_label="20%+",
+        range_min_pct=Decimal("20"),
+        range_max_pct=None,
+        description="Significant optimisation opportunity — likely fragmented procurement history",
+    ),
+]
+
+
 class DashboardOptimisationRead(BaseModel):
     total_identified_savings_low: Decimal
     total_identified_savings_high: Decimal
@@ -150,6 +182,7 @@ class DashboardOptimisationRead(BaseModel):
     active_scenario_count: int
     scenarios_by_status: dict[str, int]
     optimisation_opportunity_pct: Decimal
+    industry_benchmarks: list[IndustryBenchmark] = [b.model_copy() for b in INDUSTRY_BENCHMARKS]
 
 
 # ─── Executive Summary ───────────────────────────────────────────────────────

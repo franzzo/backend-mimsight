@@ -1,4 +1,9 @@
-"""Routers for dashboards, executive summary, and report export."""
+"""Routers for dashboards, executive summary, and report export.
+
+BUG-1 fix: Dashboard cache keys now include a hash of the user's BU scope
+(via ``cache.compute_bu_scope_hash``) to prevent cross-user data leakage
+within a tenant when users have different business-unit restrictions (R-ACC-02).
+"""
 
 from uuid import UUID
 
@@ -27,6 +32,14 @@ report_router = APIRouter(prefix="/reports", tags=["reports"])
 admin_router = APIRouter(prefix="/admin", tags=["admin"])
 
 
+async def _resolve_bu_scope_hash(
+    session: AsyncSession, current_user: CurrentUser,
+) -> str:
+    """Resolve the user's BU scope and return a cache-safe hash string."""
+    bu_ids = await service._resolve_bu_ids(session, current_user)
+    return cache.compute_bu_scope_hash(bu_ids)
+
+
 # ─── Dashboard Endpoints (read-only, cached) ─────────────────────────────────
 
 
@@ -37,12 +50,13 @@ async def get_dashboard_overview(
 ):
     """FR-02: Aggregated subscription overview — total spend, vendor distribution,
     subscription counts, commodity category breakdown."""
-    cached = await cache.get_cached(current_user.tenant_id, "overview")
-    if cached:
-        return DashboardOverviewRead(**cached)
+    scope_hash = await _resolve_bu_scope_hash(session, current_user)
+    cached_data = await cache.get_cached(current_user.tenant_id, "overview", scope_hash)
+    if cached_data:
+        return DashboardOverviewRead(**cached_data)
     result = await service.get_dashboard_overview(session, current_user)
     await cache.set_cached(
-        current_user.tenant_id, "overview", result.model_dump(mode="json")
+        current_user.tenant_id, "overview", result.model_dump(mode="json"), scope_hash,
     )
     return result
 
@@ -54,12 +68,13 @@ async def get_dashboard_renewals(
 ):
     """Renewal timeline view — contracts expiring by month, risk categories,
     notice deadlines, auto-renewing contracts requiring action."""
-    cached = await cache.get_cached(current_user.tenant_id, "renewals")
-    if cached:
-        return DashboardRenewalsRead(**cached)
+    scope_hash = await _resolve_bu_scope_hash(session, current_user)
+    cached_data = await cache.get_cached(current_user.tenant_id, "renewals", scope_hash)
+    if cached_data:
+        return DashboardRenewalsRead(**cached_data)
     result = await service.get_dashboard_renewals(session, current_user)
     await cache.set_cached(
-        current_user.tenant_id, "renewals", result.model_dump(mode="json")
+        current_user.tenant_id, "renewals", result.model_dump(mode="json"), scope_hash,
     )
     return result
 
@@ -71,12 +86,13 @@ async def get_dashboard_usage(
 ):
     """FR-10: Utilisation summary — overall rate, under-utilised and dormant
     subscriptions, utilisation by vendor and business unit."""
-    cached = await cache.get_cached(current_user.tenant_id, "usage")
-    if cached:
-        return DashboardUsageRead(**cached)
+    scope_hash = await _resolve_bu_scope_hash(session, current_user)
+    cached_data = await cache.get_cached(current_user.tenant_id, "usage", scope_hash)
+    if cached_data:
+        return DashboardUsageRead(**cached_data)
     result = await service.get_dashboard_usage(session, current_user)
     await cache.set_cached(
-        current_user.tenant_id, "usage", result.model_dump(mode="json")
+        current_user.tenant_id, "usage", result.model_dump(mode="json"), scope_hash,
     )
     return result
 
@@ -88,12 +104,13 @@ async def get_dashboard_costs(
 ):
     """FR-11: Cost analysis — spend trends, vendor spend over time,
     average cost per seat, FX impact."""
-    cached = await cache.get_cached(current_user.tenant_id, "costs")
-    if cached:
-        return DashboardCostsRead(**cached)
+    scope_hash = await _resolve_bu_scope_hash(session, current_user)
+    cached_data = await cache.get_cached(current_user.tenant_id, "costs", scope_hash)
+    if cached_data:
+        return DashboardCostsRead(**cached_data)
     result = await service.get_dashboard_costs(session, current_user)
     await cache.set_cached(
-        current_user.tenant_id, "costs", result.model_dump(mode="json")
+        current_user.tenant_id, "costs", result.model_dump(mode="json"), scope_hash,
     )
     return result
 
@@ -105,12 +122,13 @@ async def get_dashboard_optimisation(
 ):
     """Optimisation opportunity summary — identified savings, savings by type,
     active scenarios, optimisation opportunity percentage."""
-    cached = await cache.get_cached(current_user.tenant_id, "optimisation")
-    if cached:
-        return DashboardOptimisationRead(**cached)
+    scope_hash = await _resolve_bu_scope_hash(session, current_user)
+    cached_data = await cache.get_cached(current_user.tenant_id, "optimisation", scope_hash)
+    if cached_data:
+        return DashboardOptimisationRead(**cached_data)
     result = await service.get_dashboard_optimisation(session, current_user)
     await cache.set_cached(
-        current_user.tenant_id, "optimisation", result.model_dump(mode="json")
+        current_user.tenant_id, "optimisation", result.model_dump(mode="json"), scope_hash,
     )
     return result
 
@@ -144,7 +162,10 @@ async def request_report_export(
     export = await service.request_report_export(session, body, current_user)
 
     # Generate synchronously for V1 (arq worker handles this in production)
-    await service.generate_report(session, export.export_id, current_user.tenant_id)
+    # BUG-3 fix: pass current_user for BU scoping in report data
+    await service.generate_report(
+        session, export.export_id, current_user.tenant_id, current_user=current_user,
+    )
 
     await session.commit()
     return export
@@ -156,8 +177,13 @@ async def get_report_export_status(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """Check status of a report export. Returns download_url when complete."""
-    return await service.get_report_export(session, export_id)
+    """Check status of a report export. Returns download_url when complete.
+
+    NEW-10 fix: scopes retrieval to current tenant.
+    """
+    return await service.get_report_export(
+        session, export_id, tenant_id=current_user.tenant_id,
+    )
 
 
 @report_router.get("/download/{export_id}/{filename}")
@@ -167,10 +193,22 @@ async def download_report(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """Download a generated report file."""
-    export = await service.get_report_export(session, export_id)
+    """Download a generated report file.
+
+    NEW-10 fix: scopes retrieval to current tenant.
+    """
+    from fastapi import HTTPException
+    from app.shared.enums import ReportStatus
+
+    export = await service.get_report_export(
+        session, export_id, tenant_id=current_user.tenant_id,
+    )
+    if export.status != ReportStatus.COMPLETED:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Report not available (status: {export.status.value})",
+        )
     if not export.file_path:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Report file not ready")
     return FileResponse(
         path=export.file_path,

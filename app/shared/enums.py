@@ -257,6 +257,20 @@ class AlertChannel(str, enum.Enum):
     BOTH = "BOTH"
 
 
+class DigestSchedule(str, enum.Enum):
+    """Email delivery timing per R-NOT-01.
+
+    IMMEDIATE: sent as soon as notification is created (CRITICAL)
+    DAILY:     batched into daily digest email (HIGH)
+    WEEKLY:    batched into weekly digest email (MEDIUM)
+    NONE:      no email — in-app only (LOW)
+    """
+    IMMEDIATE = "IMMEDIATE"
+    DAILY = "DAILY"
+    WEEKLY = "WEEKLY"
+    NONE = "NONE"
+
+
 class AlertAssigneeStrategy(str, enum.Enum):
     CONTRACT_OWNER = "CONTRACT_OWNER"
     TENANT_ADMIN = "TENANT_ADMIN"
@@ -371,6 +385,13 @@ class ReportFormat(str, enum.Enum):
 
 
 class ReportStatus(str, enum.Enum):
+    """Report export lifecycle states.
+
+    The Phase 7 spec implies PENDING, COMPLETED, FAILED. PROCESSING is an
+    implementation-level intermediate state set when the worker picks up the
+    job but before generation completes. This prevents the same export from
+    being processed concurrently and lets the UI show a "Generating…" status.
+    """
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"
     COMPLETED = "COMPLETED"

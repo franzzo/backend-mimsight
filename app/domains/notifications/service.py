@@ -25,6 +25,7 @@ from app.shared.audit import write_audit_log
 from app.shared.enums import (
     AlertChannel,
     AlertPriority,
+    DigestSchedule,
     NotificationStatus,
     NotificationType,
 )
@@ -52,9 +53,17 @@ def classify_priority(
     """
     # CRITICAL triggers
     if notification_type == NotificationType.NOTICE_DEADLINE_APPROACHING:
-        if days_until_event is not None and days_until_event < 7:
+        if days_until_event is None:
+            # NEW-17 fix: log warning when days_until_event is missing
+            logger.warning(
+                "classify_priority: days_until_event is None for %s — "
+                "defaulting to HIGH (data quality issue)",
+                notification_type.value,
+            )
+            return AlertPriority.HIGH
+        if days_until_event < 7:
             return AlertPriority.CRITICAL
-        if days_until_event is not None and days_until_event <= 30:
+        if days_until_event <= 30:
             return AlertPriority.HIGH
         return AlertPriority.MEDIUM
 
@@ -64,18 +73,34 @@ def classify_priority(
         # already "at risk" regardless of how many days remain.
         if entity_value is not None and entity_value > Decimal("100000"):
             return AlertPriority.CRITICAL
-        if days_until_event is not None and days_until_event < 7:
-            return AlertPriority.CRITICAL
-        if days_until_event is not None and days_until_event <= 30:
+        if days_until_event is None:
+            # NEW-17 fix: log warning when days_until_event is missing
+            logger.warning(
+                "classify_priority: days_until_event is None for %s — "
+                "defaulting to HIGH (data quality issue)",
+                notification_type.value,
+            )
             return AlertPriority.HIGH
-        if days_until_event is not None and days_until_event <= 90:
+        if days_until_event < 7:
+            return AlertPriority.CRITICAL
+        if days_until_event <= 30:
+            return AlertPriority.HIGH
+        if days_until_event <= 90:
             return AlertPriority.MEDIUM
         return AlertPriority.LOW
 
     if notification_type == NotificationType.RENEWAL_WINDOW_APPROACHING:
-        if days_until_event is not None and days_until_event <= 30:
+        if days_until_event is None:
+            # NEW-17 fix: log warning when days_until_event is missing
+            logger.warning(
+                "classify_priority: days_until_event is None for %s — "
+                "defaulting to HIGH (data quality issue)",
+                notification_type.value,
+            )
             return AlertPriority.HIGH
-        if days_until_event is not None and days_until_event <= 90:
+        if days_until_event <= 30:
+            return AlertPriority.HIGH
+        if days_until_event <= 90:
             return AlertPriority.MEDIUM
         return AlertPriority.LOW
 
@@ -103,9 +128,8 @@ def classify_priority(
 
 def _determine_channel(
     priority: AlertPriority,
-    tenant_channel: AlertChannel,
-) -> AlertChannel:
-    """Determine delivery channel based on priority (R-NOT-01 FIXED).
+) -> tuple[AlertChannel, DigestSchedule]:
+    """Determine delivery channel and digest timing based on priority (R-NOT-01).
 
     R-NOT-01 specifies fixed delivery channels per priority — these are
     not tenant-configurable:
@@ -115,12 +139,12 @@ def _determine_channel(
       LOW:      in-app only
     """
     if priority == AlertPriority.CRITICAL:
-        return AlertChannel.BOTH
+        return AlertChannel.BOTH, DigestSchedule.IMMEDIATE
     if priority == AlertPriority.HIGH:
-        return AlertChannel.BOTH
+        return AlertChannel.BOTH, DigestSchedule.DAILY
     if priority == AlertPriority.MEDIUM:
-        return AlertChannel.BOTH
-    return AlertChannel.IN_APP
+        return AlertChannel.BOTH, DigestSchedule.WEEKLY
+    return AlertChannel.IN_APP, DigestSchedule.NONE
 
 
 # ─── R-NOT-02: De-duplicated Notification Creation ───────────────────────────
@@ -138,6 +162,7 @@ async def create_notification_if_not_exists(
     message: str,
     assigned_to: UUID | None,
     channel: AlertChannel,
+    digest_schedule: DigestSchedule = DigestSchedule.NONE,
     dedup_key: str | None,
 ) -> Notification | None:
     """Create a notification, respecting R-NOT-02 de-duplication.
@@ -176,6 +201,7 @@ async def create_notification_if_not_exists(
         message=message,
         assigned_to=assigned_to,
         channel=channel,
+        digest_schedule=digest_schedule,
         dedup_key=dedup_key,
     )
 
@@ -209,7 +235,7 @@ async def run_escalation(
     from app.domains.tenants.models import UserAccount, Role
 
     unactioned = await repo.get_unactioned_critical_high(
-        session, escalation_days=escalation_days
+        session, tenant_id=tenant_id, escalation_days=escalation_days
     )
 
     if not unactioned:
@@ -253,6 +279,7 @@ async def run_escalation(
             ),
             assigned_to=admin_id,
             channel=AlertChannel.BOTH,
+            digest_schedule=DigestSchedule.IMMEDIATE,
             dedup_key=f"esc_{notification.notification_id}",
         )
         escalated += 1
@@ -272,7 +299,8 @@ async def process_notifications(
     1. Reactivate expired snoozed notifications
     2. Check renewal milestones → create notifications
     3. Check dormant subscriptions → create notifications
-    4. Run escalation check (R-NOT-03)
+    4. Check MoM usage declines → create notifications (R-USG-02)
+    5. Run escalation check (R-NOT-03)
     """
     config = await get_configuration(session, current_user.tenant_id)
     tenant_id = current_user.tenant_id
@@ -292,7 +320,12 @@ async def process_notifications(
         session, tenant_id, config
     )
 
-    # 4. Run escalation (R-NOT-03)
+    # 4. Process MoM usage declines → notifications (R-USG-02)
+    notifications_created += await _process_usage_decline(
+        session, tenant_id, config
+    )
+
+    # 5. Run escalation (R-NOT-03)
     escalations = await run_escalation(
         session, tenant_id, config.escalation_days
     )
@@ -374,7 +407,7 @@ async def _process_renewal_milestones(
             entity_value=contract.annual_contract_value if contract else None,
         )
 
-        channel = _determine_channel(priority, config.alert_channel)
+        channel, digest_schedule = _determine_channel(priority)
 
         vendor_name = contract.vendor.vendor_name if contract and contract.vendor else "Unknown"
         notification = await create_notification_if_not_exists(
@@ -394,6 +427,7 @@ async def _process_renewal_milestones(
             ),
             assigned_to=milestone.assigned_to,
             channel=channel,
+            digest_schedule=digest_schedule,
             dedup_key=f"{milestone.milestone_type.value}_{milestone.milestone_date.isoformat()}",
         )
 
@@ -417,7 +451,9 @@ async def _process_dormant_subscriptions(
     from app.domains.usage.models import UsageRecord
     from app.domains.vendors.models import Vendor, VendorProduct
 
-    cutoff = date.today() - timedelta(days=config.dormant_threshold_months * 30)
+    from dateutil.relativedelta import relativedelta
+
+    cutoff = date.today() - relativedelta(months=config.dormant_threshold_months)
 
     has_recent_usage = (
         select(UsageRecord.subscription_id)
@@ -466,8 +502,109 @@ async def _process_dormant_subscriptions(
                 f"Annual cost: {sub.annual_cost} {sub.currency_code}"
             ),
             assigned_to=sub.internal_owner_id or (contract.internal_owner_id if contract else None),
-            channel=_determine_channel(AlertPriority.HIGH, config.alert_channel),
-            dedup_key=f"dormant_{date.today().isoformat()[:7]}",
+            channel=AlertChannel.BOTH,
+            digest_schedule=DigestSchedule.DAILY,
+            dedup_key=f"dormant_{sub.subscription_id}",
+        )
+
+        if notification:
+            created += 1
+
+    return created
+
+
+async def _process_usage_decline(
+    session: AsyncSession,
+    tenant_id: UUID,
+    config,
+) -> int:
+    """R-USG-02: Create notifications for month-over-month usage declines.
+
+    BUG-7 fix: Implements the missing MoM usage decline detection for the
+    notification system.  Compares the two most recent usage records per
+    subscription and creates a USAGE_DECLINE notification when:
+
+        current_usage / prior_usage < (1 - usage_decline_alert_pct / 100)
+
+    De-duplicated via dedup_key = ``decline_{subscription_id}_{current_period_end}``.
+    """
+    from sqlalchemy.orm import selectinload
+    from app.domains.contracts.models import Contract, Subscription
+    from app.domains.usage import repository as usage_repo
+    from app.domains.vendors.models import Vendor, VendorProduct
+
+    threshold_pct = config.usage_decline_alert_pct
+    decline_threshold = Decimal("1") - Decimal(threshold_pct) / Decimal("100")
+
+    sub_ids = await usage_repo.get_subscriptions_with_multiple_usage_records(session)
+
+    created = 0
+    for sub_id in sub_ids:
+        records = await usage_repo.get_two_most_recent_usage_records(session, sub_id)
+        if len(records) < 2:
+            continue
+
+        current_record = records[0]  # most recent
+        prior_record = records[1]    # second most recent
+
+        if prior_record.usage_value <= 0:
+            continue
+
+        decline_ratio = current_record.usage_value / prior_record.usage_value
+        if decline_ratio >= decline_threshold:
+            continue
+
+        decline_pct = ((Decimal("1") - decline_ratio) * Decimal("100")).quantize(
+            Decimal("0.01")
+        )
+
+        # Fetch subscription with eagerly loaded product/vendor/contract
+        result = await session.execute(
+            select(Subscription)
+            .options(
+                selectinload(Subscription.product).selectinload(VendorProduct.vendor),
+                selectinload(Subscription.contract),
+            )
+            .where(
+                Subscription.subscription_id == sub_id,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        subscription = result.scalar_one_or_none()
+        if not subscription:
+            continue
+
+        product_name = (
+            subscription.product.product_name if subscription.product else "Unknown"
+        )
+        vendor_name = (
+            subscription.product.vendor.vendor_name
+            if subscription.product and subscription.product.vendor
+            else "Unknown"
+        )
+
+        priority = classify_priority(NotificationType.USAGE_DECLINE)
+        channel, digest_schedule = _determine_channel(priority)
+        notification = await create_notification_if_not_exists(
+            session,
+            tenant_id=tenant_id,
+            notification_type=NotificationType.USAGE_DECLINE,
+            priority=priority,
+            entity_type="SUBSCRIPTION",
+            entity_id=sub_id,
+            title=f"Usage Decline: {vendor_name} - {product_name}",
+            message=(
+                f"Usage of {product_name} dropped {decline_pct}% month-over-month "
+                f"(from {prior_record.usage_value} to {current_record.usage_value}). "
+                f"Threshold: {threshold_pct}%"
+            ),
+            assigned_to=(
+                subscription.internal_owner_id
+                or (subscription.contract.internal_owner_id if subscription.contract else None)
+            ),
+            channel=channel,
+            digest_schedule=digest_schedule,
+            dedup_key=f"decline_{sub_id}_{current_record.period_end.isoformat()}",
         )
 
         if notification:
@@ -488,6 +625,7 @@ async def list_notifications(
     priority: str | None = None,
     entity_type: str | None = None,
     assigned_to: UUID | None = None,
+    include_unassigned: bool = False,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Notification], int]:
@@ -502,6 +640,7 @@ async def list_notifications(
         priority=priority,
         entity_type=entity_type,
         assigned_to=assigned_to,
+        include_unassigned=include_unassigned,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
@@ -510,9 +649,23 @@ async def list_notifications(
 async def get_unread_count(
     session: AsyncSession, current_user: CurrentUser
 ) -> int:
+    """NEW-15 fix: include unassigned (NULL assigned_to) notifications in count,
+    matching the list endpoint's include_unassigned=True behavior."""
     return await repo.get_unread_count(
-        session, assigned_to=current_user.user_id
+        session, assigned_to=current_user.user_id, include_unassigned=True,
     )
+
+
+_ACKNOWLEDGEABLE_STATES = {
+    NotificationStatus.UNREAD,
+    NotificationStatus.READ,
+    NotificationStatus.SNOOZED,
+}
+
+_SNOOZEABLE_STATES = {
+    NotificationStatus.UNREAD,
+    NotificationStatus.READ,
+}
 
 
 async def acknowledge_notification(
@@ -523,6 +676,17 @@ async def acknowledge_notification(
     notification = await repo.get_notification_by_id(session, notification_id)
     if not notification:
         raise EntityNotFound("Notification", notification_id)
+
+    # NEW-14 fix: validate state transition
+    if notification.status not in _ACKNOWLEDGEABLE_STATES:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot acknowledge notification in state {notification.status.value}. "
+                f"Valid source states: {', '.join(s.value for s in _ACKNOWLEDGEABLE_STATES)}"
+            ),
+        )
 
     notification = await repo.update_notification(session, notification, {
         "status": NotificationStatus.ACKNOWLEDGED,
@@ -553,6 +717,17 @@ async def snooze_notification(
     notification = await repo.get_notification_by_id(session, notification_id)
     if not notification:
         raise EntityNotFound("Notification", notification_id)
+
+    # NEW-14 fix: validate state transition
+    if notification.status not in _SNOOZEABLE_STATES:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot snooze notification in state {notification.status.value}. "
+                f"Valid source states: {', '.join(s.value for s in _SNOOZEABLE_STATES)}"
+            ),
+        )
 
     if until_next_milestone:
         snooze_until = await _resolve_next_milestone_date(
@@ -591,11 +766,16 @@ async def _resolve_next_milestone_date(
 ) -> date:
     """Find the next future milestone date for the entity's contract.
 
-    Falls back to 30 days from today if no future milestone exists.
+    NEW-16 fix: when no milestones exist, attempts to use the contract's
+    end date as a more contextual snooze target instead of an arbitrary
+    30-day fallback. Falls back to 30 days only as a last resort and
+    logs a warning for visibility.
     """
     from app.domains.renewals.models import RenewalMilestone
+    from app.domains.contracts.models import Contract
 
     today = date.today()
+    default_fallback = today + timedelta(days=30)
 
     if entity_type == "CONTRACT":
         contract_id = entity_id
@@ -608,9 +788,19 @@ async def _resolve_next_milestone_date(
         )
         contract_id = result.scalar_one_or_none()
         if contract_id is None:
-            return today + timedelta(days=30)
+            logger.warning(
+                "Snooze 'until next milestone': no contract found for "
+                "subscription %s — falling back to 30 days",
+                entity_id,
+            )
+            return default_fallback
     else:
-        return today + timedelta(days=30)
+        logger.warning(
+            "Snooze 'until next milestone': unsupported entity_type=%s "
+            "for entity %s — falling back to 30 days",
+            entity_type, entity_id,
+        )
+        return default_fallback
 
     result = await session.execute(
         select(RenewalMilestone.milestone_date)
@@ -622,4 +812,27 @@ async def _resolve_next_milestone_date(
         .limit(1)
     )
     next_date = result.scalar_one_or_none()
-    return next_date if next_date is not None else today + timedelta(days=30)
+    if next_date is not None:
+        return next_date
+
+    # No future milestones — try contract end date as fallback
+    contract_result = await session.execute(
+        select(Contract.contract_end_date).where(
+            Contract.contract_id == contract_id,
+        )
+    )
+    end_date = contract_result.scalar_one_or_none()
+    if end_date is not None and end_date > today:
+        logger.info(
+            "Snooze 'until next milestone': no milestones for contract %s — "
+            "using contract end date %s instead",
+            contract_id, end_date,
+        )
+        return end_date
+
+    logger.warning(
+        "Snooze 'until next milestone': no milestones or future end date "
+        "for contract %s — falling back to 30 days",
+        contract_id,
+    )
+    return default_fallback

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.shared.enums import AlertChannel, AlertPriority, NotificationStatus, NotificationType
+from app.shared.enums import AlertChannel, AlertPriority, DigestSchedule, NotificationStatus, NotificationType
 
 
 VALID_SNOOZE_DAYS = {7, 14, 30}
@@ -26,6 +26,7 @@ class NotificationRead(BaseModel):
     assigned_to: UUID | None
     status: NotificationStatus
     channel: AlertChannel
+    digest_schedule: DigestSchedule
     dedup_key: str | None
     snoozed_until: date | None
     is_escalated: bool

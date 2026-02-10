@@ -59,6 +59,12 @@ def upgrade() -> None:
             nullable=False,
             server_default="IN_APP",
         ),
+        sa.Column(
+            "digest_schedule",
+            sa.String(20),
+            nullable=False,
+            server_default="NONE",
+        ),
         sa.Column("dedup_key", sa.String(255), nullable=True),
         sa.Column("snoozed_until", sa.Date(), nullable=True),
         sa.Column(
@@ -89,13 +95,23 @@ def upgrade() -> None:
             sa.ForeignKey("user_accounts.user_id"),
             nullable=True,
         ),
-        sa.UniqueConstraint(
-            "tenant_id",
-            "notification_type",
-            "entity_id",
-            "dedup_key",
-            name="uq_notification_dedup",
-        ),
+    )
+    # BUG-3 fix: partial unique indexes that exclude DISMISSED rows, so a
+    # dismissed notification no longer permanently blocks re-creation.
+    # NEW-C fix: separate partial index for NULL dedup_key rows.
+    op.create_index(
+        "uq_notification_dedup_active",
+        "notifications",
+        ["tenant_id", "notification_type", "entity_id", "dedup_key"],
+        unique=True,
+        postgresql_where=sa.text("status != 'DISMISSED' AND dedup_key IS NOT NULL"),
+    )
+    op.create_index(
+        "uq_notification_dedup_null_key",
+        "notifications",
+        ["tenant_id", "notification_type", "entity_id"],
+        unique=True,
+        postgresql_where=sa.text("status != 'DISMISSED' AND dedup_key IS NULL"),
     )
     op.create_index(
         "ix_notifications_status", "notifications", ["status"]
@@ -184,5 +200,7 @@ def downgrade() -> None:
         "ALTER TABLE notifications DISABLE ROW LEVEL SECURITY"
     )
 
+    op.drop_index("uq_notification_dedup_active", table_name="notifications")
+    op.drop_index("uq_notification_dedup_null_key", table_name="notifications")
     op.drop_table("report_exports")
     op.drop_table("notifications")

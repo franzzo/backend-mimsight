@@ -1,9 +1,13 @@
 """Redis caching utilities for dashboard endpoints.
 
-Tenant-scoped cache keys with configurable TTL.
+Tenant-scoped + BU-scoped cache keys with configurable TTL.
 Invalidation on data mutations.
+
+BUG-1 fix: Cache keys now include a hash of the user's BU scope to prevent
+cross-user data leakage within a tenant (R-ACC-02).
 """
 
+import hashlib
 import json
 import logging
 from typing import Any
@@ -30,15 +34,29 @@ async def get_redis() -> redis.Redis:
     return _redis_pool
 
 
-def _cache_key(tenant_id: UUID, endpoint: str) -> str:
-    return f"dashboard:{tenant_id}:{endpoint}"
+def compute_bu_scope_hash(bu_ids: list[UUID] | None) -> str:
+    """Compute a short hash of the user's BU scope for cache key differentiation.
+
+    Returns 'all' for unrestricted users (bu_ids is None), or a hex digest
+    of the sorted BU IDs for BU-restricted users.
+    """
+    if bu_ids is None:
+        return "all"
+    sorted_ids = sorted(str(uid) for uid in bu_ids)
+    return hashlib.sha256(",".join(sorted_ids).encode()).hexdigest()[:12]
 
 
-async def get_cached(tenant_id: UUID, endpoint: str) -> dict | None:
+def _cache_key(tenant_id: UUID, endpoint: str, bu_scope_hash: str = "all") -> str:
+    return f"dashboard:{tenant_id}:{bu_scope_hash}:{endpoint}"
+
+
+async def get_cached(
+    tenant_id: UUID, endpoint: str, bu_scope_hash: str = "all",
+) -> dict | None:
     """Return cached dashboard data or None on miss/error."""
     try:
         r = await get_redis()
-        data = await r.get(_cache_key(tenant_id, endpoint))
+        data = await r.get(_cache_key(tenant_id, endpoint, bu_scope_hash))
         if data:
             return json.loads(data)
     except Exception:
@@ -46,12 +64,14 @@ async def get_cached(tenant_id: UUID, endpoint: str) -> dict | None:
     return None
 
 
-async def set_cached(tenant_id: UUID, endpoint: str, data: Any) -> None:
+async def set_cached(
+    tenant_id: UUID, endpoint: str, data: Any, bu_scope_hash: str = "all",
+) -> None:
     """Cache dashboard data with TTL. Silently fails on Redis errors."""
     try:
         r = await get_redis()
         await r.setex(
-            _cache_key(tenant_id, endpoint),
+            _cache_key(tenant_id, endpoint, bu_scope_hash),
             CACHE_TTL_SECONDS,
             json.dumps(data, default=str),
         )

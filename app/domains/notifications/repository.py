@@ -32,10 +32,18 @@ async def list_notifications(
     priority: str | None = None,
     entity_type: str | None = None,
     assigned_to: UUID | None = None,
+    include_unassigned: bool = False,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Notification], int]:
-    """Paginated list, unread first, then by created_at desc."""
+    """Paginated list, unread first, then by created_at desc.
+
+    BUG-10 fix: when ``include_unassigned`` is True, notifications where
+    assigned_to IS NULL are also returned (alongside the user's own).
+    This prevents orphaned notifications from being invisible.
+    """
+    from sqlalchemy import or_
+
     base = select(Notification)
     count_q = select(func.count()).select_from(Notification)
 
@@ -52,8 +60,15 @@ async def list_notifications(
         count_q = count_q.where(Notification.entity_type == entity_type)
 
     if assigned_to:
-        base = base.where(Notification.assigned_to == assigned_to)
-        count_q = count_q.where(Notification.assigned_to == assigned_to)
+        if include_unassigned:
+            assignee_filter = or_(
+                Notification.assigned_to == assigned_to,
+                Notification.assigned_to.is_(None),
+            )
+        else:
+            assignee_filter = Notification.assigned_to == assigned_to
+        base = base.where(assignee_filter)
+        count_q = count_q.where(assignee_filter)
 
     # Default ordering: unread first, then by created_at desc
     if sort_by and sort_by in NOTIFICATION_SORT_COLUMNS:
@@ -103,12 +118,23 @@ async def get_unread_count(
     session: AsyncSession,
     *,
     assigned_to: UUID | None = None,
+    include_unassigned: bool = False,
 ) -> int:
+    """NEW-15 fix: when ``include_unassigned`` is True, notifications where
+    assigned_to IS NULL are also counted, matching the list endpoint behavior."""
+    from sqlalchemy import or_
+
     q = select(func.count()).select_from(Notification).where(
         Notification.status == NotificationStatus.UNREAD,
     )
     if assigned_to:
-        q = q.where(Notification.assigned_to == assigned_to)
+        if include_unassigned:
+            q = q.where(or_(
+                Notification.assigned_to == assigned_to,
+                Notification.assigned_to.is_(None),
+            ))
+        else:
+            q = q.where(Notification.assigned_to == assigned_to)
     result = await session.execute(q)
     return result.scalar_one()
 
@@ -171,18 +197,29 @@ async def update_notification(
 async def get_unactioned_critical_high(
     session: AsyncSession,
     *,
+    tenant_id: "UUID",
     escalation_days: int,
 ) -> list[Notification]:
     """Find CRITICAL/HIGH notifications older than escalation_days
-    that are still UNREAD and not yet escalated."""
+    that are still UNREAD or READ (delivered but not actioned) and not yet escalated.
+
+    R-NOT-03: Escalate if alert_status == SENT AND unactioned for escalation_days.
+    Both UNREAD and READ are "unactioned" — only ACKNOWLEDGED counts as actioned.
+
+    NEW-3 fix: explicitly filters by tenant_id to prevent cross-tenant escalation.
+    """
     cutoff = datetime.now(timezone.utc) - timedelta(days=escalation_days)
     result = await session.execute(
         select(Notification).where(
+            Notification.tenant_id == tenant_id,
             Notification.priority.in_([
                 AlertPriority.CRITICAL,
                 AlertPriority.HIGH,
             ]),
-            Notification.status == NotificationStatus.UNREAD,
+            Notification.status.in_([
+                NotificationStatus.UNREAD,
+                NotificationStatus.READ,
+            ]),
             Notification.is_escalated.is_(False),
             Notification.created_at <= cutoff,
         )
