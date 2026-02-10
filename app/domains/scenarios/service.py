@@ -1,0 +1,665 @@
+"""Service layer for OptimisationScenario and ScenarioAction.
+
+Business logic implemented:
+- R-ACC-04: Scenario management permissions (create/edit/delete/approve/clone)
+- R-CST-03: Seat reduction savings with volume-discount awareness
+- R-CST-04: Vendor consolidation savings
+- R-CST-05: Total optimisation opportunity score (delegated to costs engine)
+- Status workflow: DRAFT -> UNDER_REVIEW -> APPROVED -> IMPLEMENTED -> ARCHIVED
+"""
+
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import BusinessRuleViolation, EntityNotFound
+from app.core.permissions import check_scenario_permission
+from app.core.security import CurrentUser
+from app.domains.scenarios import repository as repo
+from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
+from app.domains.scenarios.schemas import (
+    ScenarioActionCreate,
+    ScenarioActionUpdate,
+    ScenarioCreate,
+    ScenarioSuggestion,
+    ScenarioUpdate,
+)
+from app.shared.audit import model_to_dict, write_audit_log
+from app.shared.enums import ScenarioActionType, ScenarioStatus
+
+
+# ─── Status Workflow ───────────────────────────────────────────────────────
+
+VALID_TRANSITIONS: dict[ScenarioStatus, set[ScenarioStatus]] = {
+    ScenarioStatus.DRAFT: {ScenarioStatus.UNDER_REVIEW},
+    ScenarioStatus.UNDER_REVIEW: {ScenarioStatus.APPROVED, ScenarioStatus.DRAFT},
+    ScenarioStatus.APPROVED: {ScenarioStatus.IMPLEMENTED},
+    ScenarioStatus.IMPLEMENTED: {ScenarioStatus.ARCHIVED},
+}
+
+# Statuses that allow action modifications
+_EDITABLE_STATUSES = {ScenarioStatus.DRAFT, ScenarioStatus.UNDER_REVIEW}
+
+_DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR = Decimal("0.85")
+
+
+# ─── Helpers ───────────────────────────────────────────────────────────────
+
+
+def compute_seat_reduction_savings(
+    current_seats: int,
+    proposed_seats: int,
+    per_seat_cost: Decimal,
+    volume_discount_factor: Decimal = _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR,
+) -> tuple[Decimal, bool]:
+    """Compute adjusted seat reduction savings (R-CST-03).
+
+    Returns (adjusted_savings, volume_discount_warning).
+    The warning flag is True when a seat reduction would likely change
+    the volume discount tier.
+    """
+    seat_diff = current_seats - proposed_seats
+    if seat_diff <= 0:
+        return Decimal("0"), False
+
+    simple_savings = Decimal(seat_diff) * per_seat_cost
+    adjusted_savings = (simple_savings * volume_discount_factor).quantize(
+        Decimal("0.01")
+    )
+    # Flag if reduction is more than 20% of current seats — likely tier change
+    volume_discount_warning = seat_diff > (current_seats * Decimal("0.20"))
+    return adjusted_savings, volume_discount_warning
+
+
+async def _recompute_scenario_totals(
+    session: AsyncSession,
+    scenario: OptimisationScenario,
+) -> None:
+    """Recompute scenario cost totals from all actions."""
+    actions = await repo.list_actions_for_scenario(session, scenario.scenario_id)
+
+    current_annual_cost = sum(
+        (a.current_cost for a in actions), Decimal("0")
+    )
+    projected_annual_cost = sum(
+        (a.proposed_cost for a in actions), Decimal("0")
+    )
+    estimated_annual_savings = current_annual_cost - projected_annual_cost
+
+    await repo.update_scenario(session, scenario, {
+        "current_annual_cost": current_annual_cost,
+        "projected_annual_cost": projected_annual_cost,
+        "estimated_annual_savings": estimated_annual_savings,
+    })
+
+
+def _ensure_editable(scenario: OptimisationScenario) -> None:
+    """Raise if the scenario is not in an editable status."""
+    if scenario.scenario_status not in _EDITABLE_STATUSES:
+        raise BusinessRuleViolation(
+            "SCENARIO-NOT-EDITABLE",
+            f"Scenario in status '{scenario.scenario_status.value}' cannot be modified. "
+            f"Only DRAFT or UNDER_REVIEW scenarios allow action changes.",
+        )
+
+
+# ─── Scenario CRUD ─────────────────────────────────────────────────────────
+
+
+async def create_scenario(
+    session: AsyncSession,
+    data: ScenarioCreate,
+    current_user: CurrentUser,
+) -> OptimisationScenario:
+    check_scenario_permission("create", current_user)
+
+    scenario = OptimisationScenario(
+        tenant_id=current_user.tenant_id,
+        scenario_name=data.scenario_name,
+        scenario_description=data.scenario_description,
+        scenario_status=ScenarioStatus.DRAFT,
+        scenario_type=data.scenario_type,
+        created_by=current_user.user_id,
+        current_annual_cost=Decimal("0"),
+        projected_annual_cost=Decimal("0"),
+        estimated_annual_savings=Decimal("0"),
+        savings_confidence=data.savings_confidence,
+        implementation_risk=data.implementation_risk,
+        implementation_notes=data.implementation_notes,
+    )
+    scenario = await repo.create_scenario(session, scenario)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario.create",
+        entity_type="OPTIMISATION_SCENARIO",
+        entity_id=scenario.scenario_id,
+        new_values=model_to_dict(scenario),
+    )
+    return scenario
+
+
+async def get_scenario(
+    session: AsyncSession, scenario_id: UUID
+) -> OptimisationScenario:
+    scenario = await repo.get_scenario_by_id(session, scenario_id)
+    if not scenario:
+        raise EntityNotFound("OptimisationScenario", scenario_id)
+    return scenario
+
+
+async def list_scenarios(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    search: str | None = None,
+    status: str | None = None,
+    scenario_type: str | None = None,
+    creator_id: UUID | None = None,
+    include_archived: bool = False,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
+) -> tuple[list[OptimisationScenario], int]:
+    return await repo.list_scenarios(
+        session,
+        limit=limit,
+        offset=offset,
+        search=search,
+        status=status,
+        scenario_type=scenario_type,
+        creator_id=creator_id,
+        include_archived=include_archived,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+
+
+async def update_scenario(
+    session: AsyncSession,
+    scenario_id: UUID,
+    data: ScenarioUpdate,
+    current_user: CurrentUser,
+) -> OptimisationScenario:
+    scenario = await get_scenario(session, scenario_id)
+    check_scenario_permission("edit", current_user, scenario.created_by)
+
+    old = model_to_dict(scenario)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return scenario
+
+    scenario = await repo.update_scenario(session, scenario, updates)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario.update",
+        entity_type="OPTIMISATION_SCENARIO",
+        entity_id=scenario.scenario_id,
+        old_values=old,
+        new_values=model_to_dict(scenario),
+    )
+    return scenario
+
+
+async def delete_scenario(
+    session: AsyncSession,
+    scenario_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    scenario = await get_scenario(session, scenario_id)
+    check_scenario_permission("delete", current_user, scenario.created_by)
+
+    old = model_to_dict(scenario)
+    await repo.update_scenario(
+        session, scenario, {"scenario_status": ScenarioStatus.ARCHIVED}
+    )
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario.delete",
+        entity_type="OPTIMISATION_SCENARIO",
+        entity_id=scenario.scenario_id,
+        old_values=old,
+    )
+
+
+async def transition_status(
+    session: AsyncSession,
+    scenario_id: UUID,
+    new_status: ScenarioStatus,
+    current_user: CurrentUser,
+) -> OptimisationScenario:
+    scenario = await get_scenario(session, scenario_id)
+
+    allowed = VALID_TRANSITIONS.get(scenario.scenario_status, set())
+    if new_status not in allowed:
+        raise BusinessRuleViolation(
+            "SCENARIO-INVALID-TRANSITION",
+            f"Cannot transition from '{scenario.scenario_status.value}' "
+            f"to '{new_status.value}'. "
+            f"Valid transitions: {', '.join(s.value for s in allowed) or 'none'}",
+        )
+
+    # Only TENANT_ADMIN (or PLATFORM_ADMIN) can approve
+    if new_status == ScenarioStatus.APPROVED:
+        check_scenario_permission("approve", current_user)
+    else:
+        # All other transitions require edit permission (R-ACC-04)
+        check_scenario_permission("edit", current_user, scenario.created_by)
+
+    old = model_to_dict(scenario)
+    scenario = await repo.update_scenario(
+        session, scenario, {"scenario_status": new_status}
+    )
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario.status_transition",
+        entity_type="OPTIMISATION_SCENARIO",
+        entity_id=scenario.scenario_id,
+        old_values=old,
+        new_values=model_to_dict(scenario),
+    )
+    return scenario
+
+
+async def clone_scenario(
+    session: AsyncSession,
+    scenario_id: UUID,
+    current_user: CurrentUser,
+) -> OptimisationScenario:
+    check_scenario_permission("clone", current_user)
+
+    original = await get_scenario(session, scenario_id)
+
+    cloned = OptimisationScenario(
+        tenant_id=current_user.tenant_id,
+        scenario_name=f"Copy of {original.scenario_name}"[:255],
+        scenario_description=original.scenario_description,
+        scenario_status=ScenarioStatus.DRAFT,
+        scenario_type=original.scenario_type,
+        created_by=current_user.user_id,
+        current_annual_cost=original.current_annual_cost,
+        projected_annual_cost=original.projected_annual_cost,
+        estimated_annual_savings=original.estimated_annual_savings,
+        savings_confidence=original.savings_confidence,
+        implementation_risk=original.implementation_risk,
+        implementation_notes=original.implementation_notes,
+    )
+    cloned = await repo.create_scenario(session, cloned)
+
+    # Deep-clone all actions
+    original_actions = await repo.list_actions_for_scenario(
+        session, original.scenario_id
+    )
+    for orig_action in original_actions:
+        cloned_action = ScenarioAction(
+            tenant_id=current_user.tenant_id,
+            scenario_id=cloned.scenario_id,
+            action_type=orig_action.action_type,
+            subscription_id=orig_action.subscription_id,
+            current_cost=orig_action.current_cost,
+            proposed_cost=orig_action.proposed_cost,
+            savings_amount=orig_action.savings_amount,
+            current_seats=orig_action.current_seats,
+            proposed_seats=orig_action.proposed_seats,
+            substitute_product_id=orig_action.substitute_product_id,
+            coverage_gap_notes=orig_action.coverage_gap_notes,
+            affected_users_count=orig_action.affected_users_count,
+            affected_business_unit_id=orig_action.affected_business_unit_id,
+            action_notes=orig_action.action_notes,
+        )
+        await repo.create_action(session, cloned_action)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario.clone",
+        entity_type="OPTIMISATION_SCENARIO",
+        entity_id=cloned.scenario_id,
+        new_values={
+            "cloned_from": str(original.scenario_id),
+            **model_to_dict(cloned),
+        },
+    )
+    return cloned
+
+
+# ─── Action CRUD ───────────────────────────────────────────────────────────
+
+
+async def create_action(
+    session: AsyncSession,
+    scenario_id: UUID,
+    data: ScenarioActionCreate,
+    current_user: CurrentUser,
+) -> ScenarioAction:
+    scenario = await get_scenario(session, scenario_id)
+    check_scenario_permission("edit", current_user, scenario.created_by)
+    _ensure_editable(scenario)
+
+    # Validate subscription FK
+    from app.domains.contracts import repository as contract_repo
+
+    sub = await contract_repo.get_subscription_by_id(session, data.subscription_id)
+    if not sub:
+        raise EntityNotFound("Subscription", data.subscription_id)
+
+    # Validate substitute_product_id FK if provided
+    if data.substitute_product_id is not None:
+        from app.domains.vendors import repository as vendor_repo
+
+        product = await vendor_repo.get_product_by_id(session, data.substitute_product_id)
+        if not product:
+            raise EntityNotFound("VendorProduct", data.substitute_product_id)
+
+    savings_amount = data.current_cost - data.proposed_cost
+
+    action = ScenarioAction(
+        tenant_id=current_user.tenant_id,
+        scenario_id=scenario_id,
+        action_type=data.action_type,
+        subscription_id=data.subscription_id,
+        current_cost=data.current_cost,
+        proposed_cost=data.proposed_cost,
+        savings_amount=savings_amount,
+        current_seats=data.current_seats,
+        proposed_seats=data.proposed_seats,
+        substitute_product_id=data.substitute_product_id,
+        coverage_gap_notes=data.coverage_gap_notes,
+        affected_users_count=data.affected_users_count,
+        affected_business_unit_id=data.affected_business_unit_id,
+        action_notes=data.action_notes,
+    )
+    action = await repo.create_action(session, action)
+
+    await _recompute_scenario_totals(session, scenario)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario_action.create",
+        entity_type="SCENARIO_ACTION",
+        entity_id=action.action_id,
+        new_values=model_to_dict(action),
+    )
+    return action
+
+
+async def get_action(
+    session: AsyncSession, scenario_id: UUID, action_id: UUID
+) -> ScenarioAction:
+    action = await repo.get_action_by_id(session, scenario_id, action_id)
+    if not action:
+        raise EntityNotFound("ScenarioAction", action_id)
+    return action
+
+
+async def list_actions(
+    session: AsyncSession, scenario_id: UUID
+) -> list[ScenarioAction]:
+    # Ensure scenario exists
+    await get_scenario(session, scenario_id)
+    return await repo.list_actions_for_scenario(session, scenario_id)
+
+
+async def update_action(
+    session: AsyncSession,
+    scenario_id: UUID,
+    action_id: UUID,
+    data: ScenarioActionUpdate,
+    current_user: CurrentUser,
+) -> ScenarioAction:
+    scenario = await get_scenario(session, scenario_id)
+    check_scenario_permission("edit", current_user, scenario.created_by)
+    _ensure_editable(scenario)
+
+    action = await get_action(session, scenario_id, action_id)
+    old = model_to_dict(action)
+
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return action
+
+    # Recompute savings_amount if costs changed
+    new_current = updates.get("current_cost", action.current_cost)
+    new_proposed = updates.get("proposed_cost", action.proposed_cost)
+    if "current_cost" in updates or "proposed_cost" in updates:
+        updates["savings_amount"] = new_current - new_proposed
+
+    action = await repo.update_action(session, action, updates)
+
+    await _recompute_scenario_totals(session, scenario)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario_action.update",
+        entity_type="SCENARIO_ACTION",
+        entity_id=action.action_id,
+        old_values=old,
+        new_values=model_to_dict(action),
+    )
+    return action
+
+
+async def delete_action(
+    session: AsyncSession,
+    scenario_id: UUID,
+    action_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    scenario = await get_scenario(session, scenario_id)
+    check_scenario_permission("edit", current_user, scenario.created_by)
+    _ensure_editable(scenario)
+
+    action = await get_action(session, scenario_id, action_id)
+    old = model_to_dict(action)
+
+    await repo.delete_action(session, action)
+
+    await _recompute_scenario_totals(session, scenario)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario_action.delete",
+        entity_type="SCENARIO_ACTION",
+        entity_id=action_id,
+        old_values=old,
+    )
+
+
+# ─── Suggestions ───────────────────────────────────────────────────────────
+
+
+async def get_suggestions(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list[ScenarioSuggestion]:
+    """Auto-suggest scenario actions based on engine data.
+
+    Sources:
+    - Dormant subscriptions (usage engine) -> CANCEL_SUBSCRIPTION
+    - Under-utilised subscriptions (usage engine) -> REDUCE_SEATS
+    - CRITICAL/HIGH overlaps (overlap engine) -> CONSOLIDATE_VENDOR
+    - High cost-premium subscriptions (cost engine) -> REDUCE_SEATS
+    """
+    from app.domains.costs import repository as cost_repo
+    from app.domains.overlaps import repository as overlap_repo
+    from app.domains.tenants.service import get_configuration
+    from app.domains.usage import repository as usage_repo
+
+    config = await get_configuration(session, current_user.tenant_id)
+    suggestions: list[ScenarioSuggestion] = []
+
+    # 1. Dormant subscriptions -> suggest cancellation
+    dormant_subs = await usage_repo.get_dormant_subscriptions(
+        session, config.dormant_threshold_months
+    )
+    for sub in dormant_subs:
+        product_name = sub.product.product_name if sub.product else "Unknown"
+        vendor_name = (
+            sub.contract.vendor.vendor_name
+            if sub.contract and sub.contract.vendor
+            else "Unknown"
+        )
+        suggestions.append(ScenarioSuggestion(
+            action_type=ScenarioActionType.CANCEL_SUBSCRIPTION,
+            subscription_id=sub.subscription_id,
+            product_name=product_name,
+            vendor_name=vendor_name,
+            annual_cost=sub.annual_cost,
+            estimated_savings=sub.annual_cost,
+            reason=f"No usage recorded in last {config.dormant_threshold_months} months",
+        ))
+
+    # 2. Under-utilised subscriptions -> suggest seat reduction
+    under_utilised = await usage_repo.get_under_utilised_subscriptions(
+        session, config.under_utilised_threshold_pct
+    )
+    for sub, usage_record in under_utilised:
+        if not sub.licensed_seats or not sub.per_seat_cost:
+            continue
+        product_name = sub.product.product_name if sub.product else "Unknown"
+        vendor_name = (
+            sub.contract.vendor.vendor_name
+            if sub.contract and sub.contract.vendor
+            else "Unknown"
+        )
+        actual = sub.actual_users or 0
+        adjusted_savings, volume_warning = compute_seat_reduction_savings(
+            current_seats=sub.licensed_seats,
+            proposed_seats=actual,
+            per_seat_cost=sub.per_seat_cost,
+        )
+        excess_seats = sub.licensed_seats - actual
+
+        warning_note = " Volume discount tier may change." if volume_warning else ""
+        suggestions.append(ScenarioSuggestion(
+            action_type=ScenarioActionType.REDUCE_SEATS,
+            subscription_id=sub.subscription_id,
+            product_name=product_name,
+            vendor_name=vendor_name,
+            annual_cost=sub.annual_cost,
+            estimated_savings=adjusted_savings,
+            reason=(
+                f"Utilisation at {usage_record.utilisation_pct}% "
+                f"(threshold: {config.under_utilised_threshold_pct}%). "
+                f"{excess_seats} excess seats.{warning_note}"
+            ),
+        ))
+
+    # 3. CRITICAL/HIGH overlaps -> suggest vendor consolidation
+    for severity in ("CRITICAL", "HIGH"):
+        overlaps, _total = await overlap_repo.list_overlaps(
+            session, severity=severity, limit=100, offset=0
+        )
+        for ov in overlaps:
+            estimated_savings = ov.potential_savings_low or Decimal("0")
+
+            suggestions.append(ScenarioSuggestion(
+                action_type=ScenarioActionType.CONSOLIDATE_VENDOR,
+                subscription_id=ov.subscription_a_id,
+                product_name=f"Overlap pair ({ov.overlap_severity})",
+                vendor_name=f"Score: {ov.composite_overlap_score}%",
+                annual_cost=ov.combined_annual_cost or Decimal("0"),
+                estimated_savings=estimated_savings,
+                reason=(
+                    f"{ov.overlap_severity} overlap "
+                    f"(score: {ov.composite_overlap_score}%)"
+                ),
+                coverage_gap_risk=(
+                    f"Commodity: {ov.commodity_overlap_pct}%, "
+                    f"Geography: {ov.geography_overlap_pct}%, "
+                    f"Datatype: {ov.datatype_overlap_pct}%"
+                ),
+            ))
+
+    # 4. High cost-premium subscriptions -> suggest seat reduction
+    seat_subs = await cost_repo.get_subscriptions_with_seat_data(session)
+    for sub in seat_subs:
+        if not sub.actual_users or sub.actual_users <= 0:
+            continue
+        cost_per_active = (sub.annual_cost / Decimal(sub.actual_users)).quantize(
+            Decimal("0.01")
+        )
+        cost_per_licensed = (sub.annual_cost / Decimal(sub.licensed_seats)).quantize(
+            Decimal("0.01")
+        )
+        if cost_per_licensed > 0:
+            premium_pct = (
+                ((cost_per_active / cost_per_licensed) - 1) * 100
+            ).quantize(Decimal("0.01"))
+        else:
+            continue
+
+        if premium_pct <= 50:
+            continue
+
+        product_name = sub.product.product_name if sub.product else "Unknown"
+        vendor_name = (
+            sub.contract.vendor.vendor_name
+            if sub.contract and sub.contract.vendor
+            else "Unknown"
+        )
+        excess_seats = sub.licensed_seats - sub.actual_users
+        adjusted_savings, volume_warning = compute_seat_reduction_savings(
+            current_seats=sub.licensed_seats,
+            proposed_seats=sub.actual_users,
+            per_seat_cost=cost_per_licensed,
+        )
+
+        warning_note = " Volume discount tier may change." if volume_warning else ""
+        suggestions.append(ScenarioSuggestion(
+            action_type=ScenarioActionType.REDUCE_SEATS,
+            subscription_id=sub.subscription_id,
+            product_name=product_name,
+            vendor_name=vendor_name,
+            annual_cost=sub.annual_cost,
+            estimated_savings=adjusted_savings,
+            reason=f"Cost premium at {premium_pct}% (active vs licensed seat cost).{warning_note}",
+        ))
+
+    # Deduplicate: if same subscription+action_type appears more than once,
+    # keep the entry with the higher estimated_savings (BUG 4 fix).
+    seen: dict[tuple[UUID, ScenarioActionType], int] = {}
+    deduped: list[ScenarioSuggestion] = []
+    for s in suggestions:
+        key = (s.subscription_id, s.action_type)
+        if key in seen:
+            idx = seen[key]
+            if s.estimated_savings > deduped[idx].estimated_savings:
+                deduped[idx] = s
+        else:
+            seen[key] = len(deduped)
+            deduped.append(s)
+
+    return deduped
+
+
+# ─── Opportunity Score (R-CST-05) ─────────────────────────────────────────
+
+
+async def get_opportunity_score(
+    session: AsyncSession,
+    current_user: CurrentUser,
+):
+    """Delegate to the existing cost engine's optimisation opportunity endpoint."""
+    from app.domains.costs.service import get_optimisation_opportunity
+
+    return await get_optimisation_opportunity(session, current_user)

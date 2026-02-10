@@ -23,6 +23,7 @@ from app.domains.renewals.router import renewal_router
 from app.domains.overlaps.router import overlap_router
 from app.domains.usage.router import usage_router
 from app.domains.costs.router import router as cost_router
+from app.domains.scenarios.router import scenario_router
 
 
 def create_app() -> FastAPI:
@@ -90,6 +91,9 @@ def create_app() -> FastAPI:
     app.include_router(overlap_router)
     app.include_router(usage_router)
     app.include_router(cost_router)
+
+    # Phase 6: Scenario modelling (tenant-scoped)
+    app.include_router(scenario_router)
 
     # --- Health check ---------------------------------------------------------
 

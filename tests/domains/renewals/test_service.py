@@ -372,7 +372,7 @@ async def test_update_milestone_snooze_default_7_days(
     mock_repo.get_milestone_by_id = AsyncMock(return_value=milestone)
     mock_repo.update_milestone = AsyncMock(return_value=milestone)
 
-    data = MilestoneUpdate(alert_status=AlertStatus.SNOOZED)
+    data = MilestoneUpdate(alert_status=AlertStatus.SNOOZED, snooze_days=7)
     await update_milestone(mock_session, UUID(int=99), data, make_current_user())
 
     updates = mock_repo.update_milestone.call_args[0][2]

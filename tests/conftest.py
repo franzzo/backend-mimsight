@@ -13,6 +13,10 @@ from app.shared.enums import (
     AlertAssigneeStrategy,
     ContractStatus,
     FxRateSource,
+    SavingsConfidence,
+    ScenarioActionType,
+    ScenarioStatus,
+    ScenarioType,
     SubscriptionStatus,
 )
 
@@ -28,6 +32,8 @@ VENDOR_ID = uuid.UUID(int=20)
 SUBSCRIPTION_ID = uuid.UUID(int=30)
 PRODUCT_ID = uuid.UUID(int=40)
 BU_ID = uuid.UUID(int=50)
+SCENARIO_ID = uuid.UUID(int=60)
+ACTION_ID = uuid.UUID(int=70)
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +188,97 @@ def make_subscription():
             setattr(sub, key, val)
 
         return sub
+
+    return _make
+
+
+@pytest.fixture()
+def make_scenario():
+    """Factory that returns a MagicMock mimicking an OptimisationScenario ORM object."""
+
+    def _make(**overrides):
+        scenario = MagicMock()
+        scenario.scenario_id = SCENARIO_ID
+        scenario.tenant_id = TENANT_ID
+        scenario.scenario_name = "Test Scenario"
+        scenario.scenario_description = "A test optimisation scenario"
+        scenario.scenario_status = ScenarioStatus.DRAFT
+        scenario.scenario_type = ScenarioType.MIXED
+        scenario.created_by = USER_ID
+        scenario.current_annual_cost = Decimal("0")
+        scenario.projected_annual_cost = Decimal("0")
+        scenario.estimated_annual_savings = Decimal("0")
+        scenario.savings_confidence = SavingsConfidence.INDICATIVE
+        scenario.implementation_risk = None
+        scenario.implementation_notes = None
+        scenario.actions = []
+
+        # Provide __table__.columns for model_to_dict compatibility
+        scenario.__table__ = MagicMock()
+        col_names = [
+            "scenario_id", "tenant_id", "scenario_name", "scenario_description",
+            "scenario_status", "scenario_type", "created_by",
+            "current_annual_cost", "projected_annual_cost", "estimated_annual_savings",
+            "savings_confidence", "implementation_risk", "implementation_notes",
+            "created_at", "updated_at",
+        ]
+        cols = []
+        for name in col_names:
+            col = MagicMock()
+            col.name = name
+            cols.append(col)
+        scenario.__table__.columns = cols
+
+        for key, val in overrides.items():
+            setattr(scenario, key, val)
+
+        return scenario
+
+    return _make
+
+
+@pytest.fixture()
+def make_scenario_action():
+    """Factory that returns a MagicMock mimicking a ScenarioAction ORM object."""
+
+    def _make(**overrides):
+        action = MagicMock()
+        action.action_id = ACTION_ID
+        action.scenario_id = SCENARIO_ID
+        action.tenant_id = TENANT_ID
+        action.action_type = ScenarioActionType.REDUCE_SEATS
+        action.subscription_id = SUBSCRIPTION_ID
+        action.current_cost = Decimal("25000.00")
+        action.proposed_cost = Decimal("15000.00")
+        action.savings_amount = Decimal("10000.00")
+        action.current_seats = 50
+        action.proposed_seats = 30
+        action.substitute_product_id = None
+        action.coverage_gap_notes = None
+        action.affected_users_count = None
+        action.affected_business_unit_id = None
+        action.action_notes = None
+
+        # Provide __table__.columns for model_to_dict compatibility
+        action.__table__ = MagicMock()
+        col_names = [
+            "action_id", "scenario_id", "tenant_id", "action_type",
+            "subscription_id", "current_cost", "proposed_cost", "savings_amount",
+            "current_seats", "proposed_seats", "substitute_product_id",
+            "coverage_gap_notes", "affected_users_count",
+            "affected_business_unit_id", "action_notes", "created_at",
+        ]
+        cols = []
+        for name in col_names:
+            col = MagicMock()
+            col.name = name
+            cols.append(col)
+        action.__table__.columns = cols
+
+        for key, val in overrides.items():
+            setattr(action, key, val)
+
+        return action
 
     return _make
 

@@ -267,7 +267,7 @@ async def test_dormant_with_old_usage(
     mock_repo.get_dormant_subscriptions = AsyncMock(return_value=[sub])
 
     last_usage = MagicMock()
-    last_usage.created_at = datetime.now(timezone.utc) - timedelta(days=180)
+    last_usage.period_end = date.today() - timedelta(days=180)
     mock_repo.get_latest_usage_record = AsyncMock(return_value=last_usage)
 
     results = await get_dormant_subscriptions(

@@ -133,31 +133,29 @@ async def test_normalise_cost_custom_incomplete_rates(
 
 
 def _categorise_benchmark(pct: Decimal) -> str:
-    """Replicate the benchmark logic from get_optimisation_opportunity."""
-    if pct < 5:
+    """Replicate the benchmark logic from get_optimisation_opportunity (per spec R-CST-05)."""
+    if pct < 10:
         return "Well-managed"
-    elif pct < 10:
-        return "Typical for well-managed"
     elif pct < 20:
         return "Needs rationalisation"
     else:
-        return "Significant opportunity"
+        return "Fragmented"
 
 
 def test_benchmark_well_managed():
     assert _categorise_benchmark(Decimal("4.99")) == "Well-managed"
 
 
-def test_benchmark_typical():
-    assert _categorise_benchmark(Decimal("5.00")) == "Typical for well-managed"
+def test_benchmark_well_managed_upper_bound():
+    assert _categorise_benchmark(Decimal("9.99")) == "Well-managed"
 
 
 def test_benchmark_needs_rationalisation():
     assert _categorise_benchmark(Decimal("10.00")) == "Needs rationalisation"
 
 
-def test_benchmark_significant_opportunity():
-    assert _categorise_benchmark(Decimal("20.00")) == "Significant opportunity"
+def test_benchmark_fragmented():
+    assert _categorise_benchmark(Decimal("20.00")) == "Fragmented"
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -517,15 +517,13 @@ async def get_optimisation_opportunity(
     else:
         optimisation_pct = Decimal("0")
 
-    # R-CST-05: Benchmark categorisation
-    if optimisation_pct < 5:
+    # R-CST-05: Benchmark categorisation (per spec)
+    if optimisation_pct < 10:
         benchmark = "Well-managed"
-    elif optimisation_pct < 10:
-        benchmark = "Typical for well-managed"
     elif optimisation_pct < 20:
         benchmark = "Needs rationalisation"
     else:
-        benchmark = "Significant opportunity"
+        benchmark = "Fragmented"
 
     return OptimisationOpportunityRead(
         total_annual_spend=total_annual_spend,
