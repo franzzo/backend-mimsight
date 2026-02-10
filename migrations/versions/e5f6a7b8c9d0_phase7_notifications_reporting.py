@@ -1,0 +1,188 @@
+"""phase7_notifications_reporting — notifications table, report_exports table, RLS policies
+
+Revision ID: e5f6a7b8c9d0
+Revises: d4e5f6a7b8c9
+Create Date: 2026-02-10 10:00:00.000000
+
+Phase 7: Dashboard, Reporting & Notifications
+- notifications table with dedup unique constraint and RLS
+- report_exports table with RLS
+"""
+
+from typing import Sequence, Union
+
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
+
+# revision identifiers, used by Alembic
+revision: str = "e5f6a7b8c9d0"
+down_revision: Union[str, None] = "d4e5f6a7b8c9"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+
+def upgrade() -> None:
+    # --- notifications table ---
+    op.create_table(
+        "notifications",
+        sa.Column("notification_id", sa.Uuid(), primary_key=True),
+        sa.Column(
+            "tenant_id",
+            sa.Uuid(),
+            sa.ForeignKey("tenants.tenant_id"),
+            nullable=False,
+            index=True,
+        ),
+        sa.Column("notification_type", sa.String(60), nullable=False),
+        sa.Column("priority", sa.String(10), nullable=False),
+        sa.Column("entity_type", sa.String(60), nullable=False),
+        sa.Column("entity_id", sa.Uuid(), nullable=False),
+        sa.Column("title", sa.String(500), nullable=False),
+        sa.Column("message", sa.Text(), nullable=False),
+        sa.Column(
+            "assigned_to",
+            sa.Uuid(),
+            sa.ForeignKey("user_accounts.user_id"),
+            nullable=True,
+            index=True,
+        ),
+        sa.Column(
+            "status",
+            sa.String(20),
+            nullable=False,
+            server_default="UNREAD",
+        ),
+        sa.Column(
+            "channel",
+            sa.String(10),
+            nullable=False,
+            server_default="IN_APP",
+        ),
+        sa.Column("dedup_key", sa.String(255), nullable=True),
+        sa.Column("snoozed_until", sa.Date(), nullable=True),
+        sa.Column(
+            "is_escalated",
+            sa.Boolean(),
+            nullable=False,
+            server_default="false",
+        ),
+        sa.Column("escalated_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "escalated_to",
+            sa.Uuid(),
+            sa.ForeignKey("user_accounts.user_id"),
+            nullable=True,
+        ),
+        sa.Column("email_sent_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.func.now(),
+        ),
+        sa.Column("read_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("acknowledged_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "acknowledged_by",
+            sa.Uuid(),
+            sa.ForeignKey("user_accounts.user_id"),
+            nullable=True,
+        ),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "notification_type",
+            "entity_id",
+            "dedup_key",
+            name="uq_notification_dedup",
+        ),
+    )
+    op.create_index(
+        "ix_notifications_status", "notifications", ["status"]
+    )
+    op.create_index(
+        "ix_notifications_created_at", "notifications", ["created_at"]
+    )
+    op.create_index(
+        "ix_notifications_entity",
+        "notifications",
+        ["entity_type", "entity_id"],
+    )
+
+    # --- report_exports table ---
+    op.create_table(
+        "report_exports",
+        sa.Column("export_id", sa.Uuid(), primary_key=True),
+        sa.Column(
+            "tenant_id",
+            sa.Uuid(),
+            sa.ForeignKey("tenants.tenant_id"),
+            nullable=False,
+            index=True,
+        ),
+        sa.Column(
+            "requested_by",
+            sa.Uuid(),
+            sa.ForeignKey("user_accounts.user_id"),
+            nullable=False,
+        ),
+        sa.Column("report_type", sa.String(30), nullable=False),
+        sa.Column("report_format", sa.String(10), nullable=False),
+        sa.Column(
+            "status",
+            sa.String(20),
+            nullable=False,
+            server_default="PENDING",
+        ),
+        sa.Column("file_path", sa.String(500), nullable=True),
+        sa.Column("download_url", sa.String(1000), nullable=True),
+        sa.Column("file_size_bytes", sa.BigInteger(), nullable=True),
+        sa.Column("error_message", sa.Text(), nullable=True),
+        sa.Column("parameters", JSONB, nullable=True),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.func.now(),
+        ),
+        sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
+    )
+    op.create_index(
+        "ix_report_exports_status", "report_exports", ["status"]
+    )
+
+    # --- RLS policies ---
+    op.execute(
+        "ALTER TABLE notifications ENABLE ROW LEVEL SECURITY"
+    )
+    op.execute(
+        "CREATE POLICY notifications_tenant_isolation ON notifications "
+        "USING (tenant_id = current_setting('app.current_tenant_id')::uuid)"
+    )
+
+    op.execute(
+        "ALTER TABLE report_exports ENABLE ROW LEVEL SECURITY"
+    )
+    op.execute(
+        "CREATE POLICY report_exports_tenant_isolation ON report_exports "
+        "USING (tenant_id = current_setting('app.current_tenant_id')::uuid)"
+    )
+
+
+def downgrade() -> None:
+    op.execute(
+        "DROP POLICY IF EXISTS report_exports_tenant_isolation ON report_exports"
+    )
+    op.execute(
+        "ALTER TABLE report_exports DISABLE ROW LEVEL SECURITY"
+    )
+    op.execute(
+        "DROP POLICY IF EXISTS notifications_tenant_isolation ON notifications"
+    )
+    op.execute(
+        "ALTER TABLE notifications DISABLE ROW LEVEL SECURITY"
+    )
+
+    op.drop_table("report_exports")
+    op.drop_table("notifications")

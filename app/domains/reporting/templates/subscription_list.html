@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Subscription List</title>
+    <style>
+        body { font-family: Arial, Helvetica, sans-serif; margin: 40px; color: #2c3e50; }
+        h1 { color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; }
+        .meta { font-size: 13px; color: #7f8c8d; margin-bottom: 20px; }
+        .summary { background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 15px; margin-bottom: 20px; font-size: 13px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 11px; }
+        th { background-color: #3498db; color: white; padding: 8px 6px; text-align: left; }
+        td { border-bottom: 1px solid #dee2e6; padding: 6px; }
+        tr:nth-child(even) { background-color: #f8f9fa; }
+        .status-active { color: #27ae60; font-weight: bold; }
+        .status-expiring { color: #e67e22; font-weight: bold; }
+        .footer { margin-top: 40px; padding-top: 15px; border-top: 1px solid #dee2e6; font-size: 11px; color: #adb5bd; }
+    </style>
+</head>
+<body>
+    <h1>Subscription List</h1>
+    <div class="meta">
+        <p>{{ tenant_name }} &mdash; {{ reporting_currency }} &mdash; Generated {{ generated_at }}</p>
+    </div>
+
+    <div class="summary">
+        Total subscriptions: {{ subscriptions|length }}
+    </div>
+
+    <table>
+        <tr>
+            <th>Vendor</th>
+            <th>Product</th>
+            <th>Business Unit</th>
+            <th>Status</th>
+            <th>Annual Cost</th>
+            <th>Currency</th>
+            <th>Seats</th>
+            <th>Users</th>
+            <th>Start</th>
+            <th>End</th>
+        </tr>
+        {% for s in subscriptions %}
+        <tr>
+            <td>{{ s.vendor_name }}</td>
+            <td>{{ s.product_name }}</td>
+            <td>{{ s.business_unit }}</td>
+            <td>
+                <span class="{% if s.status == 'ACTIVE' %}status-active{% elif s.status == 'EXPIRING' %}status-expiring{% endif %}">
+                    {{ s.status }}
+                </span>
+            </td>
+            <td>{{ "{:,.2f}".format(s.annual_cost) }}</td>
+            <td>{{ s.currency }}</td>
+            <td>{{ s.licensed_seats or '-' }}</td>
+            <td>{{ s.actual_users or '-' }}</td>
+            <td>{{ s.start_date }}</td>
+            <td>{{ s.end_date }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+
+    <div class="footer">
+        <p>Market Intelligence Subscription Management Platform</p>
+    </div>
+</body>
+</html>

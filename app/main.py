@@ -24,12 +24,15 @@ from app.domains.overlaps.router import overlap_router
 from app.domains.usage.router import usage_router
 from app.domains.costs.router import router as cost_router
 from app.domains.scenarios.router import scenario_router
+from app.domains.reporting.router import admin_router as admin_jobs_router
+from app.domains.reporting.router import dashboard_router, report_router
+from app.domains.notifications.router import notification_router
 
 
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Market Intelligence Subscription Management",
-        version="0.4.0",
+        version="0.5.0",
         docs_url="/docs" if settings.app_debug else None,
         redoc_url="/redoc" if settings.app_debug else None,
     )
@@ -95,11 +98,29 @@ def create_app() -> FastAPI:
     # Phase 6: Scenario modelling (tenant-scoped)
     app.include_router(scenario_router)
 
+    # Phase 7: Dashboards, Reporting, Notifications (tenant-scoped)
+    app.include_router(dashboard_router)
+    app.include_router(report_router)
+    app.include_router(notification_router)
+    app.include_router(admin_jobs_router)
+
+    # --- Lifecycle events -----------------------------------------------------
+
+    @app.on_event("startup")
+    async def startup_event():
+        from app.core.cache import get_redis
+        await get_redis()
+
+    @app.on_event("shutdown")
+    async def shutdown_event():
+        from app.core.cache import close_redis
+        await close_redis()
+
     # --- Health check ---------------------------------------------------------
 
     @app.get("/health")
     async def health_check():
-        return {"status": "healthy", "version": "0.4.0"}
+        return {"status": "healthy", "version": "0.5.0"}
 
     return app
 

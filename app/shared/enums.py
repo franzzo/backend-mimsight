@@ -331,3 +331,47 @@ class FxRateSource(str, enum.Enum):
 class CostVisibilityLevel(str, enum.Enum):
     SUMMARY_ONLY = "SUMMARY_ONLY"
     FULL = "FULL"
+
+
+# ─── Notifications (Phase 7) ───────────────────────────────────────────────
+
+class NotificationType(str, enum.Enum):
+    NOTICE_DEADLINE_APPROACHING = "NOTICE_DEADLINE_APPROACHING"
+    RENEWAL_WINDOW_APPROACHING = "RENEWAL_WINDOW_APPROACHING"
+    CONTRACT_EXPIRING = "CONTRACT_EXPIRING"
+    DORMANT_SUBSCRIPTION = "DORMANT_SUBSCRIPTION"
+    USAGE_DECLINE = "USAGE_DECLINE"
+    OVERLAP_DETECTED = "OVERLAP_DETECTED"
+    SCENARIO_COMPLETED = "SCENARIO_COMPLETED"
+    CONTRACT_STATUS_CHANGE = "CONTRACT_STATUS_CHANGE"
+    ESCALATION = "ESCALATION"
+
+
+class NotificationStatus(str, enum.Enum):
+    UNREAD = "UNREAD"
+    READ = "READ"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    SNOOZED = "SNOOZED"
+    DISMISSED = "DISMISSED"
+
+
+# ─── Reporting (Phase 7) ───────────────────────────────────────────────────
+
+class ReportType(str, enum.Enum):
+    EXECUTIVE_SUMMARY = "EXECUTIVE_SUMMARY"
+    SUBSCRIPTION_LIST = "SUBSCRIPTION_LIST"
+    RENEWAL_CALENDAR = "RENEWAL_CALENDAR"
+    OVERLAP_ANALYSIS = "OVERLAP_ANALYSIS"
+    COST_BREAKDOWN = "COST_BREAKDOWN"
+
+
+class ReportFormat(str, enum.Enum):
+    CSV = "CSV"
+    PDF = "PDF"
+
+
+class ReportStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"

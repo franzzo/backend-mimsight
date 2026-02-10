@@ -28,6 +28,7 @@ from app.domains.contracts.schemas import (
     SubscriptionCreate,
     SubscriptionUpdate,
 )
+from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import CostChangeReason
 
@@ -116,6 +117,7 @@ async def create_contract(
 
     contract = Contract(**contract_data)
     contract = await repo.create_contract(session, contract)
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -171,6 +173,7 @@ async def update_contract(
         updates["notice_deadline_date"] = _compute_notice_deadline(end_date, notice_days)
 
     contract = await repo.update_contract(session, contract, updates)
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -203,6 +206,7 @@ async def delete_contract(
     old = model_to_dict(contract)
     contract.deleted_at = datetime.now(timezone.utc)
     await session.flush()
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -334,6 +338,7 @@ async def create_subscription(
     )
     await repo.create_cost_history(session, initial_history)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -436,6 +441,7 @@ async def update_subscription(
         updates["per_seat_cost"] = _compute_per_seat_cost(new_cost, new_seats)
 
     sub = await repo.update_subscription(session, sub, updates)
+    await invalidate_dashboard(current_user.tenant_id)
 
     # Create cost history entry if cost changed
     if "annual_cost" in updates and old_cost != new_cost:
@@ -495,6 +501,7 @@ async def delete_subscription(
     old = model_to_dict(sub)
     sub.deleted_at = datetime.now(timezone.utc)
     await session.flush()
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -542,6 +549,7 @@ async def create_cost_history(
         notes=data.notes,
     )
     entry = await repo.create_cost_history(session, entry)
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

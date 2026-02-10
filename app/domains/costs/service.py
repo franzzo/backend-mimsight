@@ -28,6 +28,7 @@ from app.domains.costs.schemas import (
     SpendSummaryByVendor,
 )
 from app.domains.tenants.models import TenantConfiguration
+from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import FxRateSource
 
@@ -562,6 +563,7 @@ async def create_fx_rate(
     )
     rate = await repo.create_fx_rate(session, rate)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

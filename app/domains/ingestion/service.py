@@ -383,6 +383,10 @@ async def load_batch(
     batch.completed_at = datetime.now(timezone.utc)
     await session.flush()
 
+    # Invalidate dashboard cache — ingested data affects all dashboards
+    from app.core.cache import invalidate_dashboard
+    await invalidate_dashboard(current_user.tenant_id)
+
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

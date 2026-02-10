@@ -26,6 +26,7 @@ from app.domains.usage.schemas import (
     UsageRecordCreate,
     UtilisationSummaryRead,
 )
+from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import (
     ConfidenceLevel,
@@ -148,6 +149,7 @@ async def create_usage_record(
     )
     record = await repo.create_usage_record(session, record)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

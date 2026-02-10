@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Overlap Analysis</title>
+    <style>
+        body { font-family: Arial, Helvetica, sans-serif; margin: 40px; color: #2c3e50; }
+        h1 { color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; }
+        .meta { font-size: 13px; color: #7f8c8d; margin-bottom: 20px; }
+        .summary { background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 15px; margin-bottom: 20px; font-size: 13px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 11px; }
+        th { background-color: #3498db; color: white; padding: 8px 6px; text-align: left; }
+        td { border-bottom: 1px solid #dee2e6; padding: 6px; }
+        tr:nth-child(even) { background-color: #f8f9fa; }
+        .severity-critical { color: #e74c3c; font-weight: bold; }
+        .severity-high { color: #e67e22; font-weight: bold; }
+        .severity-medium { color: #f39c12; }
+        .severity-low { color: #27ae60; }
+        .excluded { color: #95a5a6; font-style: italic; }
+        .footer { margin-top: 40px; padding-top: 15px; border-top: 1px solid #dee2e6; font-size: 11px; color: #adb5bd; }
+    </style>
+</head>
+<body>
+    <h1>Overlap Analysis</h1>
+    <div class="meta">
+        <p>{{ tenant_name }} &mdash; {{ reporting_currency }} &mdash; Generated {{ generated_at }}</p>
+    </div>
+
+    <div class="summary">
+        Total overlap pairs: {{ overlaps|length }}
+    </div>
+
+    <table>
+        <tr>
+            <th>Product A</th>
+            <th>Product B</th>
+            <th>Commodity %</th>
+            <th>Geography %</th>
+            <th>Datatype %</th>
+            <th>Composite Score</th>
+            <th>Severity</th>
+            <th>Combined Cost</th>
+            <th>Savings (Low)</th>
+            <th>Savings (High)</th>
+            <th>Excluded</th>
+        </tr>
+        {% for o in overlaps %}
+        <tr class="{% if o.is_excluded %}excluded{% endif %}">
+            <td>{{ o.product_a_name }}</td>
+            <td>{{ o.product_b_name }}</td>
+            <td>{{ o.commodity_pct }}%</td>
+            <td>{{ o.geography_pct }}%</td>
+            <td>{{ o.datatype_pct }}%</td>
+            <td>{{ o.composite_score }}%</td>
+            <td>
+                <span class="severity-{{ o.severity|lower }}">{{ o.severity }}</span>
+            </td>
+            <td>{{ "{:,.2f}".format(o.combined_cost) }}</td>
+            <td>{{ "{:,.2f}".format(o.savings_low) }}</td>
+            <td>{{ "{:,.2f}".format(o.savings_high) }}</td>
+            <td>{{ 'Yes' if o.is_excluded else 'No' }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+
+    <div class="footer">
+        <p>Market Intelligence Subscription Management Platform</p>
+    </div>
+</body>
+</html>

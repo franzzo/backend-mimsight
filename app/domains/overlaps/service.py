@@ -23,6 +23,7 @@ from app.domains.overlaps.engine import (
 from app.domains.overlaps.models import OverlapAnalysis
 from app.domains.overlaps.schemas import OverlapExcludeRequest
 from app.domains.tenants.service import get_configuration
+from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 
 
@@ -121,7 +122,8 @@ async def compute_overlaps(
     if overlap_models:
         created_count = await repo.bulk_create_overlaps(session, overlap_models)
 
-    # 8. Audit log
+    # 8. Invalidate dashboard cache + audit log
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -285,6 +287,7 @@ async def exclude_overlap(
         },
     )
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

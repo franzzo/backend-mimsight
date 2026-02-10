@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = "redis://localhost:6379/0"
 
+    # Report export
+    report_storage_path: str = "/tmp/reports"
+    report_expiry_hours: int = 24
+
     @property
     def async_database_url(self) -> str:
         if self.database_url:

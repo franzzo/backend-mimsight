@@ -27,6 +27,7 @@ from app.domains.scenarios.schemas import (
     ScenarioSuggestion,
     ScenarioUpdate,
 )
+from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import ScenarioActionType, ScenarioStatus
 
@@ -157,6 +158,7 @@ async def create_scenario(
     )
     scenario = await repo.create_scenario(session, scenario)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -276,6 +278,7 @@ async def update_scenario(
 
     scenario = await repo.update_scenario(session, scenario, updates)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -305,6 +308,7 @@ async def delete_scenario(
         session, scenario, {"scenario_status": ScenarioStatus.ARCHIVED}
     )
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -348,6 +352,7 @@ async def transition_status(
         session, scenario, {"scenario_status": new_status}
     )
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -412,6 +417,7 @@ async def clone_scenario(
         )
         await repo.create_action(session, cloned_action)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -480,6 +486,7 @@ async def create_action(
 
     await _recompute_scenario_totals(session, scenario)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -554,6 +561,7 @@ async def update_action(
 
     await _recompute_scenario_totals(session, scenario)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -595,6 +603,7 @@ async def delete_action(
 
     await _recompute_scenario_totals(session, scenario)
 
+    await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

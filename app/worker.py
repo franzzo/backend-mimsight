@@ -1,0 +1,269 @@
+"""arq worker configuration — async Redis-backed task queue.
+
+Run with: arq app.worker.WorkerSettings
+
+Scheduled jobs:
+  - daily_renewal_check (06:00): Scan milestones, create notifications
+  - daily_usage_decline_check (06:30): Detect usage declines
+  - daily_contract_status_update (05:00): ACTIVE -> EXPIRING when within 90 days
+
+On-demand jobs:
+  - generate_report_task: CSV/PDF report generation
+  - recompute_overlaps_task: Triggered by subscription changes
+"""
+
+import logging
+from datetime import date, timedelta
+from uuid import UUID
+
+from arq import cron
+from arq.connections import RedisSettings
+
+from app.core.config import settings
+from app.core.database import async_session_factory, get_tenant_session
+
+logger = logging.getLogger(__name__)
+
+
+# ─── Helper: tenant-scoped session for worker tasks ──────────────────────────
+
+
+async def _get_worker_session(tenant_id: UUID):
+    """Create a tenant-scoped session for use in worker tasks."""
+    session = async_session_factory()
+    await get_tenant_session(tenant_id, session)
+    return session
+
+
+# ─── Daily: Renewal milestone check ─────────────────────────────────────────
+
+
+async def daily_renewal_check(ctx: dict) -> dict:
+    """Scan all tenants and process renewal milestone notifications."""
+    from sqlalchemy import select
+    from app.domains.tenants.models import Tenant
+
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Tenant.tenant_id).where(
+                Tenant.deleted_at.is_(None),
+                Tenant.onboarding_status.in_(["ACTIVE"]),
+            )
+        )
+        tenant_ids = [row[0] for row in result.all()]
+
+    total_created = 0
+    total_escalated = 0
+
+    for tenant_id in tenant_ids:
+        try:
+            session = await _get_worker_session(tenant_id)
+            try:
+                from app.domains.tenants.service import get_configuration
+                from app.domains.notifications.service import (
+                    _process_renewal_milestones,
+                    run_escalation,
+                )
+                from app.domains.notifications import repository as notif_repo
+
+                config = await get_configuration(session, tenant_id)
+
+                await notif_repo.reactivate_expired_snoozed(session)
+                created = await _process_renewal_milestones(session, tenant_id, config)
+                escalated = await run_escalation(
+                    session, tenant_id, config.escalation_days
+                )
+
+                total_created += created
+                total_escalated += escalated
+                await session.commit()
+            finally:
+                await session.close()
+        except Exception:
+            logger.exception("Renewal check failed for tenant %s", tenant_id)
+
+    return {
+        "tenants_processed": len(tenant_ids),
+        "notifications_created": total_created,
+        "escalations_triggered": total_escalated,
+    }
+
+
+# ─── Daily: Usage decline detection ─────────────────────────────────────────
+
+
+async def daily_usage_decline_check(ctx: dict) -> dict:
+    """Scan all tenants for dormant subscriptions and usage declines."""
+    from sqlalchemy import select
+    from app.domains.tenants.models import Tenant
+
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Tenant.tenant_id).where(
+                Tenant.deleted_at.is_(None),
+                Tenant.onboarding_status.in_(["ACTIVE"]),
+            )
+        )
+        tenant_ids = [row[0] for row in result.all()]
+
+    total_created = 0
+
+    for tenant_id in tenant_ids:
+        try:
+            session = await _get_worker_session(tenant_id)
+            try:
+                from app.domains.tenants.service import get_configuration
+                from app.domains.notifications.service import (
+                    _process_dormant_subscriptions,
+                )
+
+                config = await get_configuration(session, tenant_id)
+                created = await _process_dormant_subscriptions(
+                    session, tenant_id, config
+                )
+
+                total_created += created
+                await session.commit()
+            finally:
+                await session.close()
+        except Exception:
+            logger.exception("Usage decline check failed for tenant %s", tenant_id)
+
+    return {
+        "tenants_processed": len(tenant_ids),
+        "notifications_created": total_created,
+    }
+
+
+# ─── Daily: Contract status update ──────────────────────────────────────────
+
+
+async def daily_contract_status_update(ctx: dict) -> dict:
+    """Transition ACTIVE contracts to EXPIRING when within 90 days of end_date."""
+    from sqlalchemy import select, update
+    from app.domains.contracts.models import Contract
+    from app.domains.tenants.models import Tenant
+
+    today = date.today()
+    horizon = today + timedelta(days=90)
+
+    # Fetch all active tenants
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Tenant.tenant_id).where(
+                Tenant.deleted_at.is_(None),
+                Tenant.onboarding_status.in_(["ACTIVE"]),
+            )
+        )
+        tenant_ids = [row[0] for row in result.all()]
+
+    total_updated = 0
+    for tenant_id in tenant_ids:
+        try:
+            session = await _get_worker_session(tenant_id)
+            try:
+                result = await session.execute(
+                    update(Contract)
+                    .where(
+                        Contract.deleted_at.is_(None),
+                        Contract.contract_status == "ACTIVE",
+                        Contract.contract_end_date <= horizon,
+                        Contract.contract_end_date >= today,
+                    )
+                    .values(contract_status="EXPIRING")
+                    .returning(Contract.contract_id)
+                )
+                updated_ids = [row[0] for row in result.all()]
+                total_updated += len(updated_ids)
+                await session.commit()
+            finally:
+                await session.close()
+        except Exception:
+            logger.exception(
+                "Contract status update failed for tenant %s", tenant_id
+            )
+
+    return {
+        "tenants_processed": len(tenant_ids),
+        "contracts_updated_to_expiring": total_updated,
+    }
+
+
+# ─── On-demand: Report generation ───────────────────────────────────────────
+
+
+async def generate_report_task(ctx: dict, export_id: str, tenant_id: str) -> dict:
+    """Generate a report file (CSV or PDF). Enqueued by report export endpoint."""
+    session = await _get_worker_session(UUID(tenant_id))
+    try:
+        from app.domains.reporting.service import generate_report
+        await generate_report(session, UUID(export_id), UUID(tenant_id))
+        await session.commit()
+        return {"export_id": export_id, "status": "completed"}
+    except Exception:
+        logger.exception("Report generation failed: %s", export_id)
+        await session.rollback()
+        return {"export_id": export_id, "status": "failed"}
+    finally:
+        await session.close()
+
+
+# ─── On-demand: Overlap recomputation ────────────────────────────────────────
+
+
+async def recompute_overlaps_task(ctx: dict, tenant_id: str) -> dict:
+    """Trigger full overlap recomputation for a tenant."""
+    session = await _get_worker_session(UUID(tenant_id))
+    try:
+        from app.domains.overlaps.service import compute_overlaps
+
+        # Build a minimal CurrentUser for the service call
+        from app.core.security import CurrentUser
+        user = CurrentUser(
+            user_id=UUID("00000000-0000-0000-0000-000000000000"),
+            tenant_id=UUID(tenant_id),
+            role_name="PLATFORM_ADMIN",
+            email="system@worker",
+        )
+
+        result = await compute_overlaps(session, user)
+        await session.commit()
+        return {"tenant_id": tenant_id, "overlaps_computed": result}
+    except Exception:
+        logger.exception("Overlap recomputation failed: %s", tenant_id)
+        await session.rollback()
+        return {"tenant_id": tenant_id, "status": "failed"}
+    finally:
+        await session.close()
+
+
+# ─── Startup / Shutdown ─────────────────────────────────────────────────────
+
+
+async def startup(ctx: dict) -> None:
+    """Worker startup — log initialization."""
+    logger.info("arq worker started")
+
+
+async def shutdown(ctx: dict) -> None:
+    """Worker shutdown — cleanup."""
+    logger.info("arq worker shutting down")
+
+
+# ─── Worker Settings ─────────────────────────────────────────────────────────
+
+
+class WorkerSettings:
+    """arq worker configuration."""
+
+    functions = [generate_report_task, recompute_overlaps_task]
+    cron_jobs = [
+        cron(daily_contract_status_update, hour=5, minute=0),
+        cron(daily_renewal_check, hour=6, minute=0),
+        cron(daily_usage_decline_check, hour=6, minute=30),
+    ]
+    on_startup = startup
+    on_shutdown = shutdown
+    redis_settings = RedisSettings.from_dsn(settings.redis_url)
+    max_jobs = 10
+    job_timeout = 600  # 10 minutes

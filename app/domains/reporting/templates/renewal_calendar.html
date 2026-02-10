@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Renewal Calendar</title>
+    <style>
+        body { font-family: Arial, Helvetica, sans-serif; margin: 40px; color: #2c3e50; }
+        h1 { color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px; }
+        .meta { font-size: 13px; color: #7f8c8d; margin-bottom: 20px; }
+        .summary { background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 15px; margin-bottom: 20px; font-size: 13px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 12px; }
+        th { background-color: #3498db; color: white; padding: 8px; text-align: left; }
+        td { border-bottom: 1px solid #dee2e6; padding: 8px; }
+        tr:nth-child(even) { background-color: #f8f9fa; }
+        .auto-yes { color: #e74c3c; font-weight: bold; }
+        .footer { margin-top: 40px; padding-top: 15px; border-top: 1px solid #dee2e6; font-size: 11px; color: #adb5bd; }
+    </style>
+</head>
+<body>
+    <h1>Renewal Calendar</h1>
+    <div class="meta">
+        <p>{{ tenant_name }} &mdash; {{ reporting_currency }} &mdash; Generated {{ generated_at }}</p>
+    </div>
+
+    <div class="summary">
+        Total contracts: {{ contracts|length }}
+    </div>
+
+    <table>
+        <tr>
+            <th>Reference</th>
+            <th>Vendor</th>
+            <th>Status</th>
+            <th>End Date</th>
+            <th>Annual Value</th>
+            <th>Currency</th>
+            <th>Auto-Renew</th>
+            <th>Notice (days)</th>
+            <th>Notice Deadline</th>
+        </tr>
+        {% for c in contracts %}
+        <tr>
+            <td>{{ c.reference }}</td>
+            <td>{{ c.vendor_name }}</td>
+            <td>{{ c.status }}</td>
+            <td>{{ c.end_date }}</td>
+            <td>{{ "{:,.2f}".format(c.annual_value) }}</td>
+            <td>{{ c.currency }}</td>
+            <td><span class="{% if c.auto_renewal %}auto-yes{% endif %}">{{ 'Yes' if c.auto_renewal else 'No' }}</span></td>
+            <td>{{ c.notice_days or '-' }}</td>
+            <td>{{ c.notice_deadline or '-' }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+
+    <div class="footer">
+        <p>Market Intelligence Subscription Management Platform</p>
+    </div>
+</body>
+</html>

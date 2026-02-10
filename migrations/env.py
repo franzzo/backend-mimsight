@@ -49,6 +49,8 @@ from app.domains.ingestion.models import (  # noqa: F401
     AuditLog,
     DataIngestionBatch,
 )
+from app.domains.notifications.models import Notification  # noqa: F401
+from app.domains.reporting.models import ReportExport  # noqa: F401
 
 
 config = context.config
