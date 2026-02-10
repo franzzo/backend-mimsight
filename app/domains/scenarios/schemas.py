@@ -117,6 +117,9 @@ class ScenarioDetailRead(ScenarioRead):
     """Scenario with embedded actions."""
 
     actions: list[ScenarioActionRead] = []
+    total_action_count: int | None = None       # all actions regardless of BU filter
+    visible_action_count: int | None = None     # actions visible after BU filter
+    totals_scope: str = "full"                  # "full" or "bu_filtered"
 
 
 # ─── Suggestions & Opportunity ─────────────────────────────────────────────

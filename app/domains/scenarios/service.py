@@ -13,6 +13,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi import HTTPException
+
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.permissions import check_scenario_permission
 from app.core.security import CurrentUser
@@ -104,6 +106,31 @@ def _ensure_editable(scenario: OptimisationScenario) -> None:
         )
 
 
+def _check_scenario_bu_access(
+    scenario: OptimisationScenario,
+    current_user: CurrentUser,
+    bu_ids: list[UUID] | None,
+) -> None:
+    """Raise 403 if BU-restricted user cannot access this scenario.
+
+    Access granted if: user created the scenario OR scenario has at least one
+    action with affected_business_unit_id in the user's BU scope.
+    """
+    if bu_ids is None:
+        return  # unrestricted user
+    if scenario.created_by == current_user.user_id:
+        return  # creator always has access
+    action_bu_ids = {
+        a.affected_business_unit_id for a in scenario.actions
+        if a.affected_business_unit_id is not None
+    }
+    if not action_bu_ids or not action_bu_ids.intersection(set(bu_ids)):
+        raise HTTPException(
+            status_code=403,
+            detail="Business-unit scoping restricts access to this scenario",
+        )
+
+
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────
 
 
@@ -151,6 +178,54 @@ async def get_scenario(
     return scenario
 
 
+async def get_scenario_detail(
+    session: AsyncSession,
+    scenario_id: UUID,
+    *,
+    bu_ids: list[UUID] | None = None,
+    current_user: CurrentUser | None = None,
+) -> OptimisationScenario:
+    """Get scenario for detail endpoint with BU-filtered actions and metadata.
+
+    In-memory mutation of the ORM object is safe because GET endpoints
+    don't call session.commit(). Follows the pattern in contracts/router.py:120.
+    """
+    scenario = await get_scenario(session, scenario_id)
+
+    if bu_ids is not None and current_user is not None:
+        _check_scenario_bu_access(scenario, current_user, bu_ids)
+
+    all_actions = scenario.actions
+    total_action_count = len(all_actions)
+
+    if bu_ids is not None:
+        bu_id_set = set(bu_ids)
+        visible = [
+            a for a in all_actions
+            if a.affected_business_unit_id is None
+            or a.affected_business_unit_id in bu_id_set
+        ]
+        scenario.actions = visible
+        scenario.current_annual_cost = sum(
+            (a.current_cost for a in visible), Decimal("0")
+        )
+        scenario.projected_annual_cost = sum(
+            (a.proposed_cost for a in visible), Decimal("0")
+        )
+        scenario.estimated_annual_savings = (
+            scenario.current_annual_cost - scenario.projected_annual_cost
+        )
+        scenario.total_action_count = total_action_count
+        scenario.visible_action_count = len(visible)
+        scenario.totals_scope = "bu_filtered"
+    else:
+        scenario.total_action_count = total_action_count
+        scenario.visible_action_count = total_action_count
+        scenario.totals_scope = "full"
+
+    return scenario
+
+
 async def list_scenarios(
     session: AsyncSession,
     *,
@@ -161,6 +236,8 @@ async def list_scenarios(
     scenario_type: str | None = None,
     creator_id: UUID | None = None,
     include_archived: bool = False,
+    bu_ids: list[UUID] | None = None,
+    current_user_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "desc",
 ) -> tuple[list[OptimisationScenario], int]:
@@ -173,6 +250,8 @@ async def list_scenarios(
         scenario_type=scenario_type,
         creator_id=creator_id,
         include_archived=include_archived,
+        bu_ids=bu_ids,
+        current_user_id=current_user_id,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
@@ -183,8 +262,11 @@ async def update_scenario(
     scenario_id: UUID,
     data: ScenarioUpdate,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> OptimisationScenario:
     scenario = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
 
     old = model_to_dict(scenario)
@@ -211,8 +293,11 @@ async def delete_scenario(
     session: AsyncSession,
     scenario_id: UUID,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> None:
     scenario = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("delete", current_user, scenario.created_by)
 
     old = model_to_dict(scenario)
@@ -236,8 +321,11 @@ async def transition_status(
     scenario_id: UUID,
     new_status: ScenarioStatus,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> OptimisationScenario:
     scenario = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(scenario, current_user, bu_ids)
 
     allowed = VALID_TRANSITIONS.get(scenario.scenario_status, set())
     if new_status not in allowed:
@@ -277,10 +365,13 @@ async def clone_scenario(
     session: AsyncSession,
     scenario_id: UUID,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> OptimisationScenario:
     check_scenario_permission("clone", current_user)
 
     original = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(original, current_user, bu_ids)
 
     cloned = OptimisationScenario(
         tenant_id=current_user.tenant_id,
@@ -344,8 +435,11 @@ async def create_action(
     scenario_id: UUID,
     data: ScenarioActionCreate,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> ScenarioAction:
     scenario = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
     _ensure_editable(scenario)
 
@@ -408,11 +502,17 @@ async def get_action(
 
 
 async def list_actions(
-    session: AsyncSession, scenario_id: UUID
+    session: AsyncSession,
+    scenario_id: UUID,
+    *,
+    bu_ids: list[UUID] | None = None,
+    current_user: CurrentUser | None = None,
 ) -> list[ScenarioAction]:
     # Ensure scenario exists
-    await get_scenario(session, scenario_id)
-    return await repo.list_actions_for_scenario(session, scenario_id)
+    scenario = await get_scenario(session, scenario_id)
+    if bu_ids is not None and current_user is not None:
+        _check_scenario_bu_access(scenario, current_user, bu_ids)
+    return await repo.list_actions_for_scenario(session, scenario_id, bu_ids=bu_ids)
 
 
 async def update_action(
@@ -421,12 +521,23 @@ async def update_action(
     action_id: UUID,
     data: ScenarioActionUpdate,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> ScenarioAction:
     scenario = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
     _ensure_editable(scenario)
 
     action = await get_action(session, scenario_id, action_id)
+
+    if bu_ids is not None and action.affected_business_unit_id is not None:
+        if action.affected_business_unit_id not in bu_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Business-unit scoping restricts access to this action",
+            )
+
     old = model_to_dict(action)
 
     updates = data.model_dump(exclude_unset=True)
@@ -461,12 +572,23 @@ async def delete_action(
     scenario_id: UUID,
     action_id: UUID,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> None:
     scenario = await get_scenario(session, scenario_id)
+    _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
     _ensure_editable(scenario)
 
     action = await get_action(session, scenario_id, action_id)
+
+    if bu_ids is not None and action.affected_business_unit_id is not None:
+        if action.affected_business_unit_id not in bu_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Business-unit scoping restricts access to this action",
+            )
+
     old = model_to_dict(action)
 
     await repo.delete_action(session, action)
@@ -490,6 +612,8 @@ async def delete_action(
 async def get_suggestions(
     session: AsyncSession,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> list[ScenarioSuggestion]:
     """Auto-suggest scenario actions based on engine data.
 
@@ -509,7 +633,7 @@ async def get_suggestions(
 
     # 1. Dormant subscriptions -> suggest cancellation
     dormant_subs = await usage_repo.get_dormant_subscriptions(
-        session, config.dormant_threshold_months
+        session, config.dormant_threshold_months, bu_ids=bu_ids
     )
     for sub in dormant_subs:
         product_name = sub.product.product_name if sub.product else "Unknown"
@@ -530,7 +654,7 @@ async def get_suggestions(
 
     # 2. Under-utilised subscriptions -> suggest seat reduction
     under_utilised = await usage_repo.get_under_utilised_subscriptions(
-        session, config.under_utilised_threshold_pct
+        session, config.under_utilised_threshold_pct, bu_ids=bu_ids
     )
     for sub, usage_record in under_utilised:
         if not sub.licensed_seats or not sub.per_seat_cost:
@@ -591,7 +715,7 @@ async def get_suggestions(
             ))
 
     # 4. High cost-premium subscriptions -> suggest seat reduction
-    seat_subs = await cost_repo.get_subscriptions_with_seat_data(session)
+    seat_subs = await cost_repo.get_subscriptions_with_seat_data(session, bu_ids=bu_ids)
     for sub in seat_subs:
         if not sub.actual_users or sub.actual_users <= 0:
             continue
@@ -658,6 +782,8 @@ async def get_suggestions(
 async def get_opportunity_score(
     session: AsyncSession,
     current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
 ):
     """Delegate to the existing cost engine's optimisation opportunity endpoint."""
     from app.domains.costs.service import get_optimisation_opportunity

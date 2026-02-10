@@ -35,6 +35,8 @@ async def list_scenarios(
     scenario_type: str | None = None,
     creator_id: UUID | None = None,
     include_archived: bool = False,
+    bu_ids: list[UUID] | None = None,
+    current_user_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "desc",
 ) -> tuple[list[OptimisationScenario], int]:
@@ -49,6 +51,20 @@ async def list_scenarios(
         count_q = count_q.where(
             OptimisationScenario.scenario_status != ScenarioStatus.ARCHIVED,
         )
+
+    # BU scoping: show scenarios the user created OR that have actions in their BU scope
+    if bu_ids is not None:
+        action_bu_subquery = (
+            select(ScenarioAction.scenario_id)
+            .where(ScenarioAction.affected_business_unit_id.in_(bu_ids))
+            .distinct()
+        )
+        bu_or_creator = or_(
+            OptimisationScenario.scenario_id.in_(action_bu_subquery),
+            OptimisationScenario.created_by == current_user_id,
+        )
+        base = base.where(bu_or_creator)
+        count_q = count_q.where(bu_or_creator)
 
     if status:
         base = base.where(OptimisationScenario.scenario_status == status)
@@ -117,13 +133,24 @@ async def update_scenario(
 
 
 async def list_actions_for_scenario(
-    session: AsyncSession, scenario_id: UUID
+    session: AsyncSession,
+    scenario_id: UUID,
+    *,
+    bu_ids: list[UUID] | None = None,
 ) -> list[ScenarioAction]:
-    result = await session.execute(
+    stmt = (
         select(ScenarioAction)
         .where(ScenarioAction.scenario_id == scenario_id)
         .order_by(ScenarioAction.created_at.asc())
     )
+    if bu_ids is not None:
+        stmt = stmt.where(
+            or_(
+                ScenarioAction.affected_business_unit_id.in_(bu_ids),
+                ScenarioAction.affected_business_unit_id.is_(None),
+            )
+        )
+    result = await session.execute(stmt)
     return list(result.scalars().all())
 
 

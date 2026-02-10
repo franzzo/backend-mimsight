@@ -6,9 +6,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_tenant_session
+from app.core.permissions import get_user_business_unit_filter
 from app.core.security import CurrentUser, get_current_user
 from app.domains.costs.schemas import OptimisationOpportunityRead
 from app.domains.scenarios import service
+from app.domains.tenants import repository as tenant_repo
 from app.domains.scenarios.schemas import (
     ScenarioActionCreate,
     ScenarioActionRead,
@@ -25,6 +27,20 @@ from app.shared.schemas import MessageResponse, PaginatedResponse
 scenario_router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 
 
+async def _resolve_bu_ids(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list | None:
+    """Resolve the user's BU scope from their assigned_business_units."""
+    user = await tenant_repo.get_user_by_id(session, current_user.user_id)
+    bu_ids = None
+    if user:
+        bu_ids = get_user_business_unit_filter(
+            current_user, user.assigned_business_units
+        )
+    return bu_ids
+
+
 # ─── Static paths first (before parameterised {scenario_id}) ──────────────
 
 
@@ -34,7 +50,8 @@ async def get_suggestions(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Auto-suggest scenario actions based on overlap, usage, and cost engine data."""
-    return await service.get_suggestions(session, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    return await service.get_suggestions(session, current_user, bu_ids=bu_ids)
 
 
 @scenario_router.get(
@@ -45,7 +62,8 @@ async def get_opportunity_score(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """R-CST-05: Total optimisation opportunity score."""
-    return await service.get_opportunity_score(session, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    return await service.get_opportunity_score(session, current_user, bu_ids=bu_ids)
 
 
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────
@@ -78,6 +96,7 @@ async def list_scenarios(
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
 ):
     """List scenarios for current tenant."""
+    bu_ids = await _resolve_bu_ids(session, current_user)
     items, total = await service.list_scenarios(
         session,
         limit=limit,
@@ -87,6 +106,8 @@ async def list_scenarios(
         scenario_type=scenario_type,
         creator_id=creator_id,
         include_archived=include_archived,
+        bu_ids=bu_ids,
+        current_user_id=current_user.user_id,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
@@ -100,7 +121,10 @@ async def get_scenario(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Get scenario detail with all actions and computed totals."""
-    return await service.get_scenario(session, scenario_id)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    return await service.get_scenario_detail(
+        session, scenario_id, bu_ids=bu_ids, current_user=current_user
+    )
 
 
 @scenario_router.patch("/{scenario_id}", response_model=ScenarioRead)
@@ -111,7 +135,10 @@ async def update_scenario(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Update scenario. Permission: Creator + PROCUREMENT_MANAGER + TENANT_ADMIN."""
-    scenario = await service.update_scenario(session, scenario_id, body, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    scenario = await service.update_scenario(
+        session, scenario_id, body, current_user, bu_ids=bu_ids
+    )
     await session.commit()
     return scenario
 
@@ -123,7 +150,8 @@ async def delete_scenario(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Soft-delete (archive) scenario. Permission: Creator + TENANT_ADMIN."""
-    await service.delete_scenario(session, scenario_id, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    await service.delete_scenario(session, scenario_id, current_user, bu_ids=bu_ids)
     await session.commit()
     return MessageResponse(detail="Scenario archived")
 
@@ -135,7 +163,10 @@ async def clone_scenario(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Deep clone scenario with all actions. Permission: PROCUREMENT_ANALYST+."""
-    cloned = await service.clone_scenario(session, scenario_id, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    cloned = await service.clone_scenario(
+        session, scenario_id, current_user, bu_ids=bu_ids
+    )
     await session.commit()
     return cloned
 
@@ -148,8 +179,9 @@ async def transition_status(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Transition scenario status. Only TENANT_ADMIN can approve."""
+    bu_ids = await _resolve_bu_ids(session, current_user)
     scenario = await service.transition_status(
-        session, scenario_id, body.new_status, current_user
+        session, scenario_id, body.new_status, current_user, bu_ids=bu_ids
     )
     await session.commit()
     return scenario
@@ -170,7 +202,10 @@ async def create_action(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Add an action to a scenario. Auto-recomputes scenario totals."""
-    action = await service.create_action(session, scenario_id, body, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    action = await service.create_action(
+        session, scenario_id, body, current_user, bu_ids=bu_ids
+    )
     await session.commit()
     return action
 
@@ -184,7 +219,10 @@ async def list_actions(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """List all actions for a scenario."""
-    return await service.list_actions(session, scenario_id)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    return await service.list_actions(
+        session, scenario_id, bu_ids=bu_ids, current_user=current_user
+    )
 
 
 @scenario_router.patch(
@@ -198,8 +236,9 @@ async def update_action(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Update a scenario action. Auto-recomputes scenario totals."""
+    bu_ids = await _resolve_bu_ids(session, current_user)
     action = await service.update_action(
-        session, scenario_id, action_id, body, current_user
+        session, scenario_id, action_id, body, current_user, bu_ids=bu_ids
     )
     await session.commit()
     return action
@@ -215,6 +254,9 @@ async def delete_action(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Remove an action from a scenario. Auto-recomputes scenario totals."""
-    await service.delete_action(session, scenario_id, action_id, current_user)
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    await service.delete_action(
+        session, scenario_id, action_id, current_user, bu_ids=bu_ids
+    )
     await session.commit()
     return MessageResponse(detail="Action removed")

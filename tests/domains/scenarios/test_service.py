@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from app.domains.scenarios.service import (
     VALID_TRANSITIONS,
+    _check_scenario_bu_access,
     _recompute_scenario_totals,
     clone_scenario,
     compute_seat_reduction_savings,
@@ -16,6 +17,8 @@ from app.domains.scenarios.service import (
     create_scenario,
     delete_action,
     delete_scenario,
+    get_scenario_detail,
+    list_scenarios,
     transition_status,
     update_action,
     update_scenario,
@@ -722,3 +725,273 @@ class TestScenarioPermissionMatrix:
         with pytest.raises(HTTPException) as exc_info:
             await delete_scenario(mock_session, SCENARIO_ID, user)
         assert exc_info.value.status_code == 403
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# BU Scoping tests
+# ═══════════════════════════════════════════════════════════════════════════
+
+BU_ID = uuid.UUID(int=50)
+BU_ID_2 = uuid.UUID(int=51)
+
+
+class TestBuScoping:
+    """Verify business-unit scoping for scenarios and actions."""
+
+    @patch("app.domains.scenarios.service.repo")
+    async def test_list_scenarios_passes_bu_ids_to_repo(
+        self, mock_repo, mock_session, make_current_user
+    ):
+        """BU-restricted user: bu_ids and current_user_id forwarded to repo."""
+        mock_repo.list_scenarios = AsyncMock(return_value=([], 0))
+
+        user = make_current_user(role_name="PROCUREMENT_ANALYST")
+
+        await list_scenarios(
+            mock_session,
+            bu_ids=[BU_ID],
+            current_user_id=user.user_id,
+        )
+
+        call_kwargs = mock_repo.list_scenarios.call_args[1]
+        assert call_kwargs["bu_ids"] == [BU_ID]
+        assert call_kwargs["current_user_id"] == user.user_id
+
+    @patch("app.domains.scenarios.service.repo")
+    async def test_list_scenarios_unrestricted_passes_none(
+        self, mock_repo, mock_session, make_current_user
+    ):
+        """TENANT_ADMIN: bu_ids=None forwarded (no filtering)."""
+        mock_repo.list_scenarios = AsyncMock(return_value=([], 0))
+
+        user = make_current_user(role_name="TENANT_ADMIN")
+
+        await list_scenarios(
+            mock_session,
+            bu_ids=None,
+            current_user_id=None,
+        )
+
+        call_kwargs = mock_repo.list_scenarios.call_args[1]
+        assert call_kwargs["bu_ids"] is None
+        assert call_kwargs["current_user_id"] is None
+
+    @patch("app.domains.scenarios.service.repo")
+    async def test_detail_filters_actions_by_bu(
+        self, mock_repo, mock_session, make_current_user, make_scenario,
+        make_scenario_action
+    ):
+        """BU-restricted: only matching + null-BU actions visible; totals recomputed."""
+        action_in_bu = make_scenario_action(
+            action_id=uuid.UUID(int=71),
+            affected_business_unit_id=BU_ID,
+            current_cost=Decimal("10000.00"),
+            proposed_cost=Decimal("7000.00"),
+        )
+        action_other_bu = make_scenario_action(
+            action_id=uuid.UUID(int=72),
+            affected_business_unit_id=BU_ID_2,
+            current_cost=Decimal("20000.00"),
+            proposed_cost=Decimal("15000.00"),
+        )
+        action_null_bu = make_scenario_action(
+            action_id=uuid.UUID(int=73),
+            affected_business_unit_id=None,
+            current_cost=Decimal("5000.00"),
+            proposed_cost=Decimal("3000.00"),
+        )
+        scenario = make_scenario(
+            created_by=uuid.UUID(int=999),  # different from test user
+            actions=[action_in_bu, action_other_bu, action_null_bu],
+        )
+        mock_repo.get_scenario_by_id = AsyncMock(return_value=scenario)
+
+        user = make_current_user(role_name="PROCUREMENT_ANALYST")
+
+        result = await get_scenario_detail(
+            mock_session,
+            SCENARIO_ID,
+            bu_ids=[BU_ID],
+            current_user=user,
+        )
+
+        # Only action_in_bu and action_null_bu should be visible
+        assert len(result.actions) == 2
+        visible_ids = {a.action_id for a in result.actions}
+        assert uuid.UUID(int=71) in visible_ids
+        assert uuid.UUID(int=73) in visible_ids
+        assert uuid.UUID(int=72) not in visible_ids
+
+        # Totals recomputed from visible actions only
+        assert result.current_annual_cost == Decimal("15000.00")
+        assert result.projected_annual_cost == Decimal("10000.00")
+        assert result.estimated_annual_savings == Decimal("5000.00")
+
+        assert result.total_action_count == 3
+        assert result.visible_action_count == 2
+        assert result.totals_scope == "bu_filtered"
+
+    @patch("app.domains.scenarios.service.repo")
+    async def test_detail_unrestricted_sees_all(
+        self, mock_repo, mock_session, make_current_user, make_scenario,
+        make_scenario_action
+    ):
+        """TENANT_ADMIN: all actions, totals_scope='full'."""
+        action1 = make_scenario_action(
+            action_id=uuid.UUID(int=71),
+            affected_business_unit_id=BU_ID,
+            current_cost=Decimal("10000.00"),
+            proposed_cost=Decimal("7000.00"),
+        )
+        action2 = make_scenario_action(
+            action_id=uuid.UUID(int=72),
+            affected_business_unit_id=BU_ID_2,
+            current_cost=Decimal("20000.00"),
+            proposed_cost=Decimal("15000.00"),
+        )
+        scenario = make_scenario(actions=[action1, action2])
+        mock_repo.get_scenario_by_id = AsyncMock(return_value=scenario)
+
+        user = make_current_user(role_name="TENANT_ADMIN")
+
+        result = await get_scenario_detail(
+            mock_session,
+            SCENARIO_ID,
+            bu_ids=None,
+            current_user=user,
+        )
+
+        assert len(result.actions) == 2
+        assert result.total_action_count == 2
+        assert result.visible_action_count == 2
+        assert result.totals_scope == "full"
+
+    @patch("app.domains.scenarios.service.repo")
+    async def test_detail_403_no_matching_actions(
+        self, mock_repo, mock_session, make_current_user, make_scenario,
+        make_scenario_action
+    ):
+        """BU-restricted non-creator with no BU-matching actions -> 403."""
+        action = make_scenario_action(
+            affected_business_unit_id=BU_ID_2,  # not in user's BU scope
+        )
+        scenario = make_scenario(
+            created_by=uuid.UUID(int=999),
+            actions=[action],
+        )
+        mock_repo.get_scenario_by_id = AsyncMock(return_value=scenario)
+
+        user = make_current_user(role_name="PROCUREMENT_ANALYST")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_scenario_detail(
+                mock_session,
+                SCENARIO_ID,
+                bu_ids=[BU_ID],
+                current_user=user,
+            )
+        assert exc_info.value.status_code == 403
+
+    @patch("app.domains.scenarios.service.repo")
+    async def test_detail_creator_bypass(
+        self, mock_repo, mock_session, make_current_user, make_scenario,
+        make_scenario_action
+    ):
+        """Creator sees scenario even with no matching actions; actions still BU-filtered."""
+        action_other_bu = make_scenario_action(
+            action_id=uuid.UUID(int=71),
+            affected_business_unit_id=BU_ID_2,
+            current_cost=Decimal("20000.00"),
+            proposed_cost=Decimal("15000.00"),
+        )
+        action_null_bu = make_scenario_action(
+            action_id=uuid.UUID(int=72),
+            affected_business_unit_id=None,
+            current_cost=Decimal("5000.00"),
+            proposed_cost=Decimal("3000.00"),
+        )
+        scenario = make_scenario(
+            created_by=USER_ID,  # same as test user
+            actions=[action_other_bu, action_null_bu],
+        )
+        mock_repo.get_scenario_by_id = AsyncMock(return_value=scenario)
+
+        user = make_current_user(role_name="PROCUREMENT_ANALYST")
+
+        result = await get_scenario_detail(
+            mock_session,
+            SCENARIO_ID,
+            bu_ids=[BU_ID],
+            current_user=user,
+        )
+
+        # Creator can see the scenario, but actions are still BU-filtered
+        # Only the null-BU action is visible (action_other_bu is filtered out)
+        assert len(result.actions) == 1
+        assert result.actions[0].action_id == uuid.UUID(int=72)
+        assert result.total_action_count == 2
+        assert result.visible_action_count == 1
+        assert result.totals_scope == "bu_filtered"
+
+    @patch("app.domains.scenarios.service.write_audit_log", new_callable=AsyncMock)
+    @patch("app.domains.scenarios.service.repo")
+    async def test_mutation_403_for_bu_restricted_no_access(
+        self, mock_repo, mock_audit, mock_session, make_current_user, make_scenario,
+        make_scenario_action
+    ):
+        """BU-restricted non-creator cannot update_scenario outside scope."""
+        action = make_scenario_action(
+            affected_business_unit_id=BU_ID_2,
+        )
+        scenario = make_scenario(
+            created_by=uuid.UUID(int=999),
+            actions=[action],
+        )
+        mock_repo.get_scenario_by_id = AsyncMock(return_value=scenario)
+
+        from app.domains.scenarios.schemas import ScenarioUpdate
+
+        data = ScenarioUpdate(scenario_name="Hacked")
+        user = make_current_user(role_name="TENANT_ADMIN")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await update_scenario(
+                mock_session, SCENARIO_ID, data, user, bu_ids=[BU_ID]
+            )
+        assert exc_info.value.status_code == 403
+
+    @patch("app.domains.scenarios.service.write_audit_log", new_callable=AsyncMock)
+    @patch("app.domains.scenarios.service.repo")
+    async def test_action_mutation_403_outside_bu(
+        self, mock_repo, mock_audit, mock_session, make_current_user, make_scenario,
+        make_scenario_action
+    ):
+        """BU-restricted user cannot update_action whose BU is outside scope."""
+        # Scenario has an action in user's BU (so scenario-level check passes)
+        action_in_bu = make_scenario_action(
+            action_id=uuid.UUID(int=71),
+            affected_business_unit_id=BU_ID,
+        )
+        # The action being updated is in a different BU
+        action_other_bu = make_scenario_action(
+            action_id=ACTION_ID,
+            affected_business_unit_id=BU_ID_2,
+        )
+        scenario = make_scenario(
+            scenario_status=ScenarioStatus.DRAFT,
+            actions=[action_in_bu, action_other_bu],
+        )
+        mock_repo.get_scenario_by_id = AsyncMock(return_value=scenario)
+        mock_repo.get_action_by_id = AsyncMock(return_value=action_other_bu)
+
+        from app.domains.scenarios.schemas import ScenarioActionUpdate
+
+        data = ScenarioActionUpdate(proposed_cost=Decimal("0"))
+        user = make_current_user()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await update_action(
+                mock_session, SCENARIO_ID, ACTION_ID, data, user, bu_ids=[BU_ID]
+            )
+        assert exc_info.value.status_code == 403
+        assert "action" in exc_info.value.detail
