@@ -7,11 +7,14 @@ Business rules implemented:
 - R-CST-05: Total optimisation opportunity (seat + consolidation + dormant)
 """
 
+import logging
 from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 from app.core.security import CurrentUser
 from app.domains.costs import repository as repo
@@ -135,21 +138,35 @@ async def get_cost_summary(
     # Fetch all active subscriptions and normalise each ONCE
     all_subs = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
 
-    # Pre-compute normalised costs to avoid calling normalise_cost() twice per sub
+    # Pre-compute normalised costs to avoid calling normalise_cost() twice per sub.
+    # R-CST-01: Exclude subscriptions that fail FX conversion from the normalised
+    # aggregates — NEVER silently mix unconverted amounts with normalised amounts.
     normalised_costs: dict[UUID, Decimal] = {}
+    unconverted_currencies: set[str] = set()
+    unconverted_count = 0
     for sub in all_subs:
         normalised, _rate, _src = await normalise_cost(
             session, sub.annual_cost, sub.currency_code, reporting_currency, config
         )
-        normalised_costs[sub.subscription_id] = (
-            normalised if normalised is not None else sub.annual_cost
-        )
+        if normalised is not None:
+            normalised_costs[sub.subscription_id] = normalised
+        else:
+            unconverted_count += 1
+            unconverted_currencies.add(sub.currency_code)
+            logger.warning(
+                "FX conversion failed for subscription %s: %s %s -> %s (missing rate). "
+                "Excluded from normalised aggregates.",
+                sub.subscription_id, sub.annual_cost, sub.currency_code,
+                reporting_currency,
+            )
 
-    # Aggregate by vendor
+    # Aggregate by vendor (only successfully normalised subscriptions)
     vendor_agg: dict[UUID, dict] = {}
     total_annual_spend = Decimal("0")
 
     for sub in all_subs:
+        if sub.subscription_id not in normalised_costs:
+            continue
         vendor = sub.contract.vendor if sub.contract else None
         vendor_id = vendor.vendor_id if vendor else None
         vendor_name = vendor.vendor_name if vendor else "Unknown"
@@ -178,9 +195,11 @@ async def get_cost_summary(
         for v in vendor_agg.values()
     ]
 
-    # BU breakdown (reuses pre-computed normalised costs)
+    # BU breakdown (reuses pre-computed normalised costs, skipping unconverted)
     bu_agg: dict[UUID, dict] = {}
     for sub in all_subs:
+        if sub.subscription_id not in normalised_costs:
+            continue
         bu = sub.business_unit
         bu_id = bu.business_unit_id if bu else None
         bu_name = bu.unit_name if bu else "Unknown"
@@ -212,6 +231,8 @@ async def get_cost_summary(
         fx_rate_source=config.fx_rate_source.value,
         vendor_breakdown=vendor_breakdown,
         bu_breakdown=bu_breakdown,
+        unconverted_count=unconverted_count,
+        unconverted_currencies=sorted(unconverted_currencies),
     )
 
 
@@ -344,15 +365,26 @@ async def _normalise_sub_cost(
     sub,
     reporting_currency: str,
     config,
-) -> Decimal:
+    unconverted_currencies: set[str] | None = None,
+) -> tuple[Decimal | None, bool]:
     """Normalise a single subscription's annual_cost to the reporting currency.
 
-    Falls back to the raw amount if conversion fails (missing FX rate).
+    Returns (normalised_amount, success). When conversion fails, logs a warning
+    and returns (None, False) so callers can handle it explicitly rather than
+    silently mixing unconverted amounts (R-CST-01).
     """
     normalised, _rate, _src = await normalise_cost(
         session, sub.annual_cost, sub.currency_code, reporting_currency, config
     )
-    return normalised if normalised is not None else sub.annual_cost
+    if normalised is not None:
+        return normalised, True
+    logger.warning(
+        "FX conversion failed for subscription %s: %s %s -> %s (missing rate)",
+        sub.subscription_id, sub.annual_cost, sub.currency_code, reporting_currency,
+    )
+    if unconverted_currencies is not None:
+        unconverted_currencies.add(sub.currency_code)
+    return None, False
 
 
 async def get_optimisation_opportunity(
@@ -369,7 +401,6 @@ async def get_optimisation_opportunity(
     - consolidation_savings: sum of overlap potential_savings_low from overlap analyses
     - dormant_subscription_costs: annual_cost of subscriptions with no recent usage
     """
-    from app.domains.overlaps.models import OverlapAnalysis
     from app.domains.tenants.service import get_configuration, get_tenant
     from app.domains.usage.repository import get_dormant_subscriptions
 
@@ -400,29 +431,69 @@ async def get_optimisation_opportunity(
             )
             seat_reduction_savings += adjusted_savings
 
-    # ── Consolidation savings (from overlap analysis) ──────────────────────
-    # NOTE: Overlap savings are computed from raw annual_cost sums in the engine.
-    # A full fix would normalise inside the engine, but that's a larger refactor.
-    # For now, use the stored values which are at least internally consistent per pair.
+    # ── Consolidation savings (from overlap analysis) — normalised ──────────
+    # Overlap savings are derived from min(cost_a, cost_b) in the engine, which
+    # may be in different currencies. We normalise each overlap's savings to the
+    # reporting currency before aggregation (R-CST-01 + R-CST-05).
+    from app.domains.contracts.models import Subscription as SubModel
+    from app.domains.overlaps.repository import get_non_excluded_overlaps_with_savings
+
     consolidation_savings = Decimal("0")
-    savings_q = select(
-        func.coalesce(func.sum(OverlapAnalysis.potential_savings_low), 0),
-    ).where(
-        OverlapAnalysis.is_excluded.is_(False),
-        OverlapAnalysis.potential_savings_low.isnot(None),
+    overlap_records = await get_non_excluded_overlaps_with_savings(
+        session, tenant_id=current_user.tenant_id,
     )
-    savings_result = await session.execute(savings_q)
-    consolidation_savings = Decimal(str(savings_result.scalar_one()))
+
+    if overlap_records:
+        # Build a map of subscription_id -> (annual_cost, currency_code)
+        overlap_sub_ids: set[UUID] = set()
+        for ov in overlap_records:
+            overlap_sub_ids.add(ov.subscription_a_id)
+            overlap_sub_ids.add(ov.subscription_b_id)
+
+        sub_currency_q = select(
+            SubModel.subscription_id, SubModel.annual_cost, SubModel.currency_code
+        ).where(SubModel.subscription_id.in_(overlap_sub_ids))
+        sub_rows = (await session.execute(sub_currency_q)).all()
+        sub_info: dict[UUID, tuple[Decimal, str]] = {
+            row[0]: (row[1], row[2]) for row in sub_rows
+        }
+
+        for ov in overlap_records:
+            info_a = sub_info.get(ov.subscription_a_id)
+            info_b = sub_info.get(ov.subscription_b_id)
+            if not info_a or not info_b:
+                continue
+
+            # Savings are based on min(cost_a, cost_b), so the currency is
+            # whichever subscription had the lower cost
+            cost_a, currency_a = info_a
+            cost_b, currency_b = info_b
+            savings_currency = currency_a if cost_a <= cost_b else currency_b
+
+            normalised_savings, _rate, _src = await normalise_cost(
+                session, ov.potential_savings_low, savings_currency,
+                reporting_currency, config,
+            )
+            consolidation_savings += (
+                normalised_savings if normalised_savings is not None
+                else ov.potential_savings_low
+            )
 
     # ── Dormant subscription costs — normalised ────────────────────────────
     dormant_subs = await get_dormant_subscriptions(
         session, config.dormant_threshold_months
     )
     dormant_costs = Decimal("0")
+    unconverted_currencies: set[str] = set()
+    unconverted_count = 0
     for sub in dormant_subs:
-        dormant_costs += await _normalise_sub_cost(
-            session, sub, reporting_currency, config
+        normalised, ok = await _normalise_sub_cost(
+            session, sub, reporting_currency, config, unconverted_currencies,
         )
+        if ok:
+            dormant_costs += normalised
+        else:
+            unconverted_count += 1
 
     # ── Total optimisation ─────────────────────────────────────────────────
     total_potential_savings = seat_reduction_savings + consolidation_savings + dormant_costs
@@ -431,9 +502,13 @@ async def get_optimisation_opportunity(
     all_subs = await repo.get_all_active_subscriptions(session)
     total_annual_spend = Decimal("0")
     for sub in all_subs:
-        total_annual_spend += await _normalise_sub_cost(
-            session, sub, reporting_currency, config
+        normalised, ok = await _normalise_sub_cost(
+            session, sub, reporting_currency, config, unconverted_currencies,
         )
+        if ok:
+            total_annual_spend += normalised
+        else:
+            unconverted_count += 1
 
     if total_annual_spend > 0:
         optimisation_pct = (
@@ -461,6 +536,8 @@ async def get_optimisation_opportunity(
         dormant_subscription_costs=dormant_costs,
         benchmark_category=benchmark,
         reporting_currency=reporting_currency,
+        unconverted_count=unconverted_count,
+        unconverted_currencies=sorted(unconverted_currencies),
     )
 
 

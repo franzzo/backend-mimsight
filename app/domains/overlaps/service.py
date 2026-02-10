@@ -89,8 +89,8 @@ async def compute_overlaps(
     # 4. Get excluded pairs (to skip during computation)
     excluded_pairs = await repo.get_excluded_overlap_pairs(session)
 
-    # 5. Delete stale non-excluded overlaps
-    await repo.delete_all_non_excluded_overlaps(session)
+    # 5. Delete stale non-excluded overlaps (explicit tenant_id for defense-in-depth)
+    await repo.delete_all_non_excluded_overlaps(session, tenant_id=current_user.tenant_id)
 
     # 6. Compute all pairwise overlaps
     results = compute_all_pairs(coverage_sets, weights, excluded_pairs)

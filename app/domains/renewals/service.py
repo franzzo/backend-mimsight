@@ -174,6 +174,51 @@ async def _try_create_milestone(
         return False
 
 
+async def _create_notice_deadline_milestones(
+    session: AsyncSession,
+    contract,
+    config,
+    tenant_id: UUID,
+    assignee: UUID | None,
+    today: date,
+) -> int:
+    """Generate R-REN-02 notice deadline milestones for a single contract.
+
+    Returns the number of milestones created.
+    """
+    if not contract.auto_renewal or not contract.notice_period_days:
+        return 0
+
+    created = 0
+    notice_deadline = contract.contract_end_date - timedelta(
+        days=contract.notice_period_days
+    )
+    for alert_offset in config.notice_deadline_alert_days:
+        alert_date = notice_deadline - timedelta(days=alert_offset)
+        # Create milestones for dates that are today or in the future,
+        # as well as recently past dates (within 7 days) that may not have been created yet
+        if alert_date < today - timedelta(days=7):
+            continue
+        existing_notice = await repo.find_existing_milestone(
+            session,
+            contract.contract_id,
+            MilestoneType.NOTICE_DEADLINE,
+            alert_date,
+        )
+        if not existing_notice:
+            m = RenewalMilestone(
+                tenant_id=tenant_id,
+                contract_id=contract.contract_id,
+                milestone_type=MilestoneType.NOTICE_DEADLINE,
+                milestone_date=alert_date,
+                alert_status=AlertStatus.PENDING,
+                assigned_to=assignee,
+            )
+            if await _try_create_milestone(session, m):
+                created += 1
+    return created
+
+
 async def compute_milestones(
     session: AsyncSession,
     current_user: CurrentUser,
@@ -243,33 +288,33 @@ async def compute_milestones(
                 milestones_created += 1
 
         # R-REN-02: Notice deadline milestones for auto-renewal contracts
-        if contract.auto_renewal and contract.notice_period_days:
-            notice_deadline = contract.contract_end_date - timedelta(
-                days=contract.notice_period_days
-            )
-            for alert_offset in config.notice_deadline_alert_days:
-                alert_date = notice_deadline - timedelta(days=alert_offset)
-                # Create milestones for dates that are today or in the future,
-                # as well as recently past dates (within 7 days) that may not have been created yet
-                if alert_date < today - timedelta(days=7):
-                    continue
-                existing_notice = await repo.find_existing_milestone(
-                    session,
-                    contract.contract_id,
-                    MilestoneType.NOTICE_DEADLINE,
-                    alert_date,
-                )
-                if not existing_notice:
-                    m = RenewalMilestone(
-                        tenant_id=current_user.tenant_id,
-                        contract_id=contract.contract_id,
-                        milestone_type=MilestoneType.NOTICE_DEADLINE,
-                        milestone_date=alert_date,
-                        alert_status=AlertStatus.PENDING,
-                        assigned_to=assignee,
-                    )
-                    if await _try_create_milestone(session, m):
-                        milestones_created += 1
+        # (within the renewal window horizon)
+        milestones_created += await _create_notice_deadline_milestones(
+            session, contract, config, current_user.tenant_id, assignee, today,
+        )
+
+    # R-REN-02 (continued): Fetch auto-renewal contracts whose notice deadlines
+    # fall BEYOND the renewal_window horizon. These contracts are not caught by
+    # the initial query but still need notice deadline alerts.
+    already_fetched_ids = {c.contract_id for c in contracts}
+    max_notice_alert_offset = (
+        max(config.notice_deadline_alert_days)
+        if config.notice_deadline_alert_days
+        else 30
+    )
+    notice_contracts = await repo.get_auto_renewal_contracts_needing_notice_alerts(
+        session,
+        max_notice_alert_offset=max_notice_alert_offset,
+        already_fetched_ids=already_fetched_ids,
+    )
+
+    for contract in notice_contracts:
+        assignee = _resolve_assignee(contract, config)
+        milestones_created += await _create_notice_deadline_milestones(
+            session, contract, config, current_user.tenant_id, assignee, today,
+        )
+
+    total_contracts = len(contracts) + len(notice_contracts)
 
     await write_audit_log(
         session,
@@ -279,14 +324,14 @@ async def compute_milestones(
         entity_type="RENEWAL_MILESTONE",
         entity_id=current_user.tenant_id,  # tenant-level operation
         new_values={
-            "contracts_processed": len(contracts),
+            "contracts_processed": total_contracts,
             "milestones_created": milestones_created,
         },
     )
 
     return ComputeResponse(
         milestones_created=milestones_created,
-        contracts_processed=len(contracts),
+        contracts_processed=total_contracts,
     )
 
 

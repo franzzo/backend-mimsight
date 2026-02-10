@@ -438,7 +438,9 @@ async def test_try_create_milestone_integrity_error(mock_repo, mock_session):
     milestone = MagicMock()
     result = await _try_create_milestone(mock_session, milestone)
     assert result is False
-    mock_session.rollback.assert_awaited_once()
+    # begin_nested() savepoint handles rollback internally via __aexit__;
+    # no explicit session.rollback() is called by the implementation.
+    mock_repo.create_milestone.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
@@ -454,6 +456,7 @@ async def test_compute_milestones_no_contracts(
 ):
     mock_get_config.return_value = make_config()
     mock_repo.get_contracts_approaching_expiry = AsyncMock(return_value=[])
+    mock_repo.get_auto_renewal_contracts_needing_notice_alerts = AsyncMock(return_value=[])
 
     result = await compute_milestones(mock_session, make_current_user())
     assert result.milestones_created == 0
@@ -472,6 +475,7 @@ async def test_compute_milestones_skips_past_dates(
 
     contract = make_contract(contract_end_date=date.today() + timedelta(days=10))
     mock_repo.get_contracts_approaching_expiry = AsyncMock(return_value=[contract])
+    mock_repo.get_auto_renewal_contracts_needing_notice_alerts = AsyncMock(return_value=[])
     mock_repo.find_existing_milestone = AsyncMock(return_value=None)
     mock_repo.create_milestone = AsyncMock()
 
@@ -501,6 +505,7 @@ async def test_compute_milestones_creates_notice_deadline(
         notice_period_days=30,
     )
     mock_repo.get_contracts_approaching_expiry = AsyncMock(return_value=[contract])
+    mock_repo.get_auto_renewal_contracts_needing_notice_alerts = AsyncMock(return_value=[])
     mock_repo.find_existing_milestone = AsyncMock(return_value=None)
     mock_repo.create_milestone = AsyncMock()
 

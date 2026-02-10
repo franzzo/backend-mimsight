@@ -193,6 +193,54 @@ async def get_contracts_approaching_expiry(
     return list(result.scalars().all())
 
 
+async def get_auto_renewal_contracts_needing_notice_alerts(
+    session: AsyncSession,
+    *,
+    max_notice_alert_offset: int,
+    already_fetched_ids: set,
+) -> list[Contract]:
+    """Return auto-renewal contracts whose notice deadline alerts fall within the future.
+
+    R-REN-02: Notice deadline alerts have a separate horizon from R-REN-01 renewal
+    window alerts. A contract expiring in 150 days with a 60-day notice period has a
+    notice deadline in 90 days — its first alert (at offset 30) is due in 60 days.
+
+    This query fetches active/expiring auto-renewal contracts with notice_period_days
+    set, where contract_end_date >= today, EXCLUDING contracts already fetched by
+    get_contracts_approaching_expiry (to avoid duplicate processing).
+    """
+    today = date.today()
+    q = (
+        select(Contract)
+        .where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+            Contract.contract_end_date >= today,
+            Contract.auto_renewal.is_(True),
+            Contract.notice_period_days.isnot(None),
+            Contract.notice_period_days > 0,
+        )
+        .order_by(Contract.contract_end_date.asc())
+    )
+
+    if already_fetched_ids:
+        q = q.where(Contract.contract_id.notin_(already_fetched_ids))
+
+    result = await session.execute(q)
+    contracts = list(result.scalars().all())
+
+    # Filter in Python: only include contracts where at least one notice alert date
+    # is today or in the future (within 7-day grace window for recently past alerts)
+    grace = today - timedelta(days=7)
+    filtered = []
+    for c in contracts:
+        notice_deadline = c.contract_end_date - timedelta(days=c.notice_period_days)
+        earliest_alert = notice_deadline - timedelta(days=max_notice_alert_offset)
+        if earliest_alert >= grace:
+            filtered.append(c)
+    return filtered
+
+
 async def get_contracts_expiring_within(
     session: AsyncSession,
     *,

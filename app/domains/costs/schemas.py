@@ -56,6 +56,9 @@ class CostSummaryRead(BaseModel):
     fx_rate_source: str
     vendor_breakdown: list[SpendSummaryByVendor]
     bu_breakdown: list[SpendSummaryByBU]
+    # R-CST-01: Track subscriptions that could not be normalised (missing FX rate)
+    unconverted_count: int = 0
+    unconverted_currencies: list[str] = []
 
 
 # ─── Per-User Cost Metrics (R-CST-02) ─────────────────────────────────────
@@ -101,3 +104,6 @@ class OptimisationOpportunityRead(BaseModel):
     dormant_subscription_costs: Decimal
     benchmark_category: str
     reporting_currency: str
+    # R-CST-01: Track subscriptions that could not be normalised (missing FX rate)
+    unconverted_count: int = 0
+    unconverted_currencies: list[str] = []

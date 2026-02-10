@@ -124,16 +124,21 @@ async def update_overlap(
     return overlap
 
 
-async def delete_all_non_excluded_overlaps(session: AsyncSession) -> int:
-    """Delete all non-excluded overlap records for the current tenant (RLS-scoped).
+async def delete_all_non_excluded_overlaps(
+    session: AsyncSession,
+    tenant_id: "UUID | None" = None,
+) -> int:
+    """Delete all non-excluded overlap records for the tenant.
 
+    Defense-in-depth: explicit tenant_id filter alongside RLS (R-ACC-01).
     Returns the number of rows deleted.
     """
-    result = await session.execute(
-        delete(OverlapAnalysis).where(
-            OverlapAnalysis.is_excluded.is_(False),
-        )
+    q = delete(OverlapAnalysis).where(
+        OverlapAnalysis.is_excluded.is_(False),
     )
+    if tenant_id is not None:
+        q = q.where(OverlapAnalysis.tenant_id == tenant_id)
+    result = await session.execute(q)
     await session.flush()
     return result.rowcount
 
@@ -188,6 +193,31 @@ async def get_excluded_overlap_pairs(
     for row in result.all():
         pairs.add(tuple(sorted((row[0], row[1]))))
     return pairs
+
+
+# ─── Overlaps with savings (for currency-normalised aggregation) ──────────
+
+
+async def get_non_excluded_overlaps_with_savings(
+    session: AsyncSession,
+    tenant_id: "UUID | None" = None,
+) -> list[OverlapAnalysis]:
+    """Return non-excluded overlap records that have potential savings.
+
+    Used by the cost engine to normalise savings to reporting currency
+    before aggregation (R-CST-01 + R-CST-05).
+    """
+    q = (
+        select(OverlapAnalysis)
+        .where(
+            OverlapAnalysis.is_excluded.is_(False),
+            OverlapAnalysis.potential_savings_low.isnot(None),
+        )
+    )
+    if tenant_id is not None:
+        q = q.where(OverlapAnalysis.tenant_id == tenant_id)
+    result = await session.execute(q)
+    return list(result.scalars().all())
 
 
 # ─── Summary / Aggregates ─────────────────────────────────────────────────

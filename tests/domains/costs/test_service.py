@@ -180,7 +180,16 @@ async def test_get_optimisation_opportunity_seat_savings(
         annual_cost=Decimal("5000.00"),
     )
 
+    # Mock tenant with reporting_currency
+    tenant_mock = MagicMock()
+    tenant_mock.reporting_currency = "USD"
+
     with (
+        patch(
+            "app.domains.tenants.service.get_tenant",
+            new_callable=AsyncMock,
+            return_value=tenant_mock,
+        ),
         patch(
             "app.domains.tenants.service.get_configuration",
             new_callable=AsyncMock,
@@ -191,14 +200,14 @@ async def test_get_optimisation_opportunity_seat_savings(
             new_callable=AsyncMock,
             return_value=[],
         ),
+        patch(
+            "app.domains.overlaps.repository.get_non_excluded_overlaps_with_savings",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
     ):
         mock_repo.get_subscriptions_with_seat_data = AsyncMock(return_value=[sub])
         mock_repo.get_all_active_subscriptions = AsyncMock(return_value=[sub])
-
-        # Mock consolidation savings query
-        savings_scalar = MagicMock()
-        savings_scalar.scalar_one.return_value = 0
-        mock_session.execute = AsyncMock(return_value=savings_scalar)
 
         result = await get_optimisation_opportunity(
             mock_session, make_current_user()
@@ -208,3 +217,5 @@ async def test_get_optimisation_opportunity_seat_savings(
     assert result.seat_reduction_savings == Decimal("1700.00")
     assert result.consolidation_savings == Decimal("0")
     assert result.dormant_subscription_costs == Decimal("0")
+    assert result.reporting_currency == "USD"
+    assert result.unconverted_count == 0

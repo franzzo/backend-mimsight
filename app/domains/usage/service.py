@@ -127,12 +127,11 @@ async def create_usage_record(
         data.usage_value, data.licensed_capacity, subscription
     )
 
-    # Adjust confidence for staleness: check latest existing record
-    latest = await repo.get_latest_usage_record(session, data.subscription_id)
-    latest_date = latest.created_at if latest else None
-    adjusted_confidence = adjust_confidence_for_staleness(
-        data.confidence_level, latest_date
-    )
+    # R-USG-03: Store the user-submitted confidence level as-is during creation.
+    # Staleness adjustment is applied on the READ path (get_utilisation_summary)
+    # where it correctly uses period_end to determine data freshness.
+    # Applying staleness during writes would incorrectly override user input
+    # (e.g. the first record would always get NONE since no prior record exists).
 
     record = UsageRecord(
         tenant_id=current_user.tenant_id,
@@ -144,7 +143,7 @@ async def create_usage_record(
         licensed_capacity=data.licensed_capacity,
         utilisation_pct=utilisation_pct,
         data_source=data.data_source,
-        confidence_level=adjusted_confidence,
+        confidence_level=data.confidence_level,
         notes=data.notes,
     )
     record = await repo.create_usage_record(session, record)
