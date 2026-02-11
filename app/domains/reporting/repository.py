@@ -147,6 +147,7 @@ async def get_vendor_count(
     """
     q = (
         select(func.count(Contract.vendor_id.distinct()))
+        .select_from(Subscription)
         .join(Contract, Subscription.contract_id == Contract.contract_id)
         .where(
             Subscription.deleted_at.is_(None),
@@ -422,6 +423,12 @@ async def get_contracts_expiring_by_month(
     today = date.today()
     horizon = today + relativedelta(months=months)
 
+    # Use a SQL literal for the date format so that SELECT, GROUP BY, and
+    # ORDER BY reference the same expression (avoids asyncpg bind-parameter
+    # mismatch where $1 != $10 at prepare time).
+    date_fmt = text("'YYYY-MM'")
+    month_expr = func.to_char(Contract.contract_end_date, date_fmt)
+
     if reporting_currency:
         fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
         value_expr = func.coalesce(
@@ -429,7 +436,7 @@ async def get_contracts_expiring_by_month(
         )
         q = (
             select(
-                func.to_char(Contract.contract_end_date, "YYYY-MM").label("month"),
+                month_expr.label("month"),
                 func.count(Contract.contract_id.distinct()).label("cnt"),
                 value_expr.label("value"),
             )
@@ -444,7 +451,7 @@ async def get_contracts_expiring_by_month(
     else:
         q = (
             select(
-                func.to_char(Contract.contract_end_date, "YYYY-MM").label("month"),
+                month_expr.label("month"),
                 func.count(Contract.contract_id.distinct()).label("cnt"),
                 func.coalesce(func.sum(Contract.annual_contract_value), 0).label("value"),
             )
@@ -465,10 +472,7 @@ async def get_contracts_expiring_by_month(
                 Subscription.deleted_at.is_(None),
             )
         ))
-    q = (
-        q.group_by(func.to_char(Contract.contract_end_date, "YYYY-MM"))
-        .order_by(func.to_char(Contract.contract_end_date, "YYYY-MM"))
-    )
+    q = q.group_by(month_expr).order_by(month_expr)
     result = await session.execute(q)
     return list(result.all())
 
@@ -914,11 +918,18 @@ async def get_quarterly_spend_trend(
     BUG-2 fix: when reporting_currency is provided, costs are FX-normalised
     using the subscription's currency_code and the latest TenantFxRate.
     """
+    # Define date_trunc expression ONCE and reuse across SELECT / GROUP BY /
+    # ORDER BY.  Using text() for the literal prevents asyncpg from creating
+    # separate bind parameters ($1 vs $10) that PostgreSQL cannot prove equal
+    # at prepare-time — the same pattern used in get_contracts_expiring_by_month.
+    quarter_trunc = func.date_trunc(text("'quarter'"), SubscriptionCostHistory.period_start)
+    quarter_label = func.to_char(quarter_trunc, text("'YYYY-\"Q\"Q'"))
+
     base_filters = [
         Subscription.deleted_at.is_(None),
         SubscriptionCostHistory.period_start >= func.date_trunc(
-            "quarter",
-            func.current_date() - text(f"INTERVAL '{quarters} quarters'"),
+            text("'quarter'"),
+            func.current_date() - text(f"INTERVAL '{quarters * 3} months'"),
         ),
     ]
     if reporting_currency:
@@ -928,10 +939,7 @@ async def get_quarterly_spend_trend(
         )
         q = (
             select(
-                func.to_char(
-                    func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-                    "YYYY-\"Q\"Q",
-                ).label("quarter"),
+                quarter_label.label("quarter"),
                 cost_expr.label("spend"),
             )
             .join(
@@ -944,10 +952,7 @@ async def get_quarterly_spend_trend(
     else:
         q = (
             select(
-                func.to_char(
-                    func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-                    "YYYY-\"Q\"Q",
-                ).label("quarter"),
+                quarter_label.label("quarter"),
                 func.coalesce(func.sum(SubscriptionCostHistory.annual_cost), 0).label("spend"),
             )
             .join(
@@ -958,14 +963,7 @@ async def get_quarterly_spend_trend(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
-    q = (
-        q.group_by(
-            func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-        )
-        .order_by(
-            func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-        )
-    )
+    q = q.group_by(quarter_trunc).order_by(quarter_trunc)
     result = await session.execute(q)
     return list(result.all())
 
@@ -980,12 +978,16 @@ async def get_vendor_spend_by_quarter(
     NEW-7/NEW-8 fix: filters out soft-deleted subscriptions and contracts.
     BUG-2 fix: when reporting_currency is provided, costs are FX-normalised.
     """
+    # Single expression objects — see get_quarterly_spend_trend docstring.
+    quarter_trunc = func.date_trunc(text("'quarter'"), SubscriptionCostHistory.period_start)
+    quarter_label = func.to_char(quarter_trunc, text("'YYYY-\"Q\"Q'"))
+
     base_filters = [
         Subscription.deleted_at.is_(None),
         Contract.deleted_at.is_(None),
         SubscriptionCostHistory.period_start >= func.date_trunc(
-            "quarter",
-            func.current_date() - text(f"INTERVAL '{quarters} quarters'"),
+            text("'quarter'"),
+            func.current_date() - text(f"INTERVAL '{quarters * 3} months'"),
         ),
     ]
     if reporting_currency:
@@ -996,10 +998,7 @@ async def get_vendor_spend_by_quarter(
         q = (
             select(
                 Vendor.vendor_name,
-                func.to_char(
-                    func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-                    "YYYY-\"Q\"Q",
-                ).label("quarter"),
+                quarter_label.label("quarter"),
                 cost_expr.label("spend"),
             )
             .join(
@@ -1015,10 +1014,7 @@ async def get_vendor_spend_by_quarter(
         q = (
             select(
                 Vendor.vendor_name,
-                func.to_char(
-                    func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-                    "YYYY-\"Q\"Q",
-                ).label("quarter"),
+                quarter_label.label("quarter"),
                 func.coalesce(func.sum(SubscriptionCostHistory.annual_cost), 0).label("spend"),
             )
             .join(
@@ -1032,14 +1028,8 @@ async def get_vendor_spend_by_quarter(
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
     q = (
-        q.group_by(
-            Vendor.vendor_name,
-            func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-        )
-        .order_by(
-            Vendor.vendor_name,
-            func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-        )
+        q.group_by(Vendor.vendor_name, quarter_trunc)
+        .order_by(Vendor.vendor_name, quarter_trunc)
     )
     result = await session.execute(q)
     return list(result.all())
@@ -1108,12 +1098,13 @@ async def get_cost_escalation_trend(
 
     NEW-7 fix: filters out soft-deleted subscriptions.
     """
+    # Single expression objects — see get_quarterly_spend_trend docstring.
+    quarter_trunc = func.date_trunc(text("'quarter'"), SubscriptionCostHistory.period_start)
+    quarter_label = func.to_char(quarter_trunc, text("'YYYY-\"Q\"Q'"))
+
     q = (
         select(
-            func.to_char(
-                func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-                "YYYY-\"Q\"Q",
-            ).label("quarter"),
+            quarter_label.label("quarter"),
             func.coalesce(func.avg(SubscriptionCostHistory.change_percentage), 0).label("avg_pct"),
         )
         .join(
@@ -1124,21 +1115,14 @@ async def get_cost_escalation_trend(
             Subscription.deleted_at.is_(None),
             SubscriptionCostHistory.change_percentage.isnot(None),
             SubscriptionCostHistory.period_start >= func.date_trunc(
-                "quarter",
-                func.current_date() - text(f"INTERVAL '{quarters} quarters'"),
+                text("'quarter'"),
+                func.current_date() - text(f"INTERVAL '{quarters * 3} months'"),
             ),
         )
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
-    q = (
-        q.group_by(
-            func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-        )
-        .order_by(
-            func.date_trunc("quarter", SubscriptionCostHistory.period_start),
-        )
-    )
+    q = q.group_by(quarter_trunc).order_by(quarter_trunc)
     result = await session.execute(q)
     return list(result.all())
 
