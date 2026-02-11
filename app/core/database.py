@@ -50,8 +50,11 @@ async def get_tenant_session(
 
     Uses SET LOCAL so the setting is scoped to the current transaction only.
     """
+    # SET LOCAL does not support bind parameters in PostgreSQL; the value
+    # must be a literal.  Re-parse through UUID() as defence-in-depth so
+    # only a canonical hex-and-hyphens string can ever reach the query.
+    validated_tid = str(UUID(str(tenant_id)))
     await session.execute(
-        text("SET LOCAL app.current_tenant_id = :tid"),
-        {"tid": str(tenant_id)},
+        text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
     )
     return session
