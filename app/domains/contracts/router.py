@@ -161,6 +161,7 @@ async def list_subscriptions(
     business_unit_id: UUID | None = None,
     status: str | None = None,
     product_id: UUID | None = None,
+    contract_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = Query("asc", pattern="^(asc|desc)$"),
 ):
@@ -181,6 +182,7 @@ async def list_subscriptions(
         business_unit_id=business_unit_id,
         status=status,
         product_id=product_id,
+        contract_id=contract_id,
         bu_ids=bu_ids,
         sort_by=sort_by,
         sort_dir=sort_dir,

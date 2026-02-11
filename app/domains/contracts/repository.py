@@ -147,6 +147,7 @@ async def list_subscriptions(
     business_unit_id: UUID | None = None,
     status: str | None = None,
     product_id: UUID | None = None,
+    contract_id: UUID | None = None,
     bu_ids: list[UUID] | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
@@ -155,6 +156,10 @@ async def list_subscriptions(
     count_q = select(func.count()).select_from(Subscription).where(
         Subscription.deleted_at.is_(None)
     )
+
+    if contract_id:
+        base = base.where(Subscription.contract_id == contract_id)
+        count_q = count_q.where(Subscription.contract_id == contract_id)
 
     if bu_ids is not None:
         base = base.where(Subscription.business_unit_id.in_(bu_ids))
