@@ -4,7 +4,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
+
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 from app.shared.enums import (
     ConfidenceLevel,
@@ -35,9 +37,7 @@ class UsageRecordCreate(BaseModel):
         return self
 
 
-class UsageRecordRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class UsageRecordRead(ReadBaseModel):
     usage_record_id: UUID
     tenant_id: UUID
     subscription_id: UUID
@@ -56,9 +56,7 @@ class UsageRecordRead(BaseModel):
 # ─── Utilisation Summary ────────────────────────────────────────────────────
 
 
-class UtilisationSummaryRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class UtilisationSummaryRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
@@ -76,9 +74,7 @@ class UtilisationSummaryRead(BaseModel):
 # ─── Under-Utilised ────────────────────────────────────────────────────────
 
 
-class UnderUtilisedRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class UnderUtilisedRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
@@ -94,9 +90,7 @@ class UnderUtilisedRead(BaseModel):
 # ─── Dormant Subscription ──────────────────────────────────────────────────
 
 
-class DormantSubscriptionRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class DormantSubscriptionRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
@@ -111,7 +105,7 @@ class DormantSubscriptionRead(BaseModel):
 # ─── MoM Usage Decline ───────────────────────────────────────────────────
 
 
-class UsageDeclineAlertRead(BaseModel):
+class UsageDeclineAlertRead(ApiResponseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str

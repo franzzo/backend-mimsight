@@ -4,7 +4,9 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
+
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 from app.shared.enums import (
     ImplementationRisk,
@@ -39,9 +41,7 @@ class ScenarioStatusUpdate(BaseModel):
     new_status: ScenarioStatus
 
 
-class ScenarioRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class ScenarioRead(ReadBaseModel):
     scenario_id: UUID
     tenant_id: UUID
     scenario_name: str
@@ -89,9 +89,7 @@ class ScenarioActionUpdate(BaseModel):
     action_notes: str | None = None
 
 
-class ScenarioActionRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class ScenarioActionRead(ReadBaseModel):
     action_id: UUID
     scenario_id: UUID
     tenant_id: UUID
@@ -125,7 +123,7 @@ class ScenarioDetailRead(ScenarioRead):
 # ─── Suggestions & Opportunity ─────────────────────────────────────────────
 
 
-class ScenarioSuggestion(BaseModel):
+class ScenarioSuggestion(ApiResponseModel):
     action_type: ScenarioActionType
     subscription_id: UUID
     product_name: str

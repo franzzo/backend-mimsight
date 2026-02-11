@@ -4,7 +4,9 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
+
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 from app.shared.enums import OverlapExclusionReason, OverlapSeverity
 
@@ -12,9 +14,7 @@ from app.shared.enums import OverlapExclusionReason, OverlapSeverity
 # ─── Read Schemas ──────────────────────────────────────────────────────────
 
 
-class OverlapRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class OverlapRead(ReadBaseModel):
     overlap_id: UUID
     tenant_id: UUID
     product_a_id: UUID
@@ -85,7 +85,7 @@ class OverlapComputeResult(BaseModel):
     excluded_pairs_skipped: int
 
 
-class OverlapSummaryRead(BaseModel):
+class OverlapSummaryRead(ApiResponseModel):
     """Aggregate overlap statistics for the tenant dashboard."""
 
     total_overlaps: int

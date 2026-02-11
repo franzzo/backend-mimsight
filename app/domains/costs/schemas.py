@@ -4,7 +4,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
+
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 
 # ─── FX Rate ───────────────────────────────────────────────────────────────
@@ -18,9 +20,7 @@ class FxRateCreate(BaseModel):
     source: str = Field(default="BUDGET", max_length=50)
 
 
-class FxRateRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class FxRateRead(ReadBaseModel):
     fx_rate_id: UUID
     tenant_id: UUID
     from_currency: str
@@ -34,7 +34,7 @@ class FxRateRead(BaseModel):
 # ─── Spend Breakdown ───────────────────────────────────────────────────────
 
 
-class SpendSummaryByVendor(BaseModel):
+class SpendSummaryByVendor(ApiResponseModel):
     vendor_id: UUID
     vendor_name: str
     total_annual_cost: Decimal
@@ -43,14 +43,14 @@ class SpendSummaryByVendor(BaseModel):
     reporting_currency: str | None = None
 
 
-class SpendSummaryByBU(BaseModel):
+class SpendSummaryByBU(ApiResponseModel):
     business_unit_id: UUID
     unit_name: str
     total_annual_cost: Decimal
     subscription_count: int
 
 
-class CostSummaryRead(BaseModel):
+class CostSummaryRead(ApiResponseModel):
     total_annual_spend: Decimal
     reporting_currency: str
     fx_rate_source: str
@@ -64,7 +64,7 @@ class CostSummaryRead(BaseModel):
 # ─── Per-User Cost Metrics (R-CST-02) ─────────────────────────────────────
 
 
-class PerUserCostRead(BaseModel):
+class PerUserCostRead(ApiResponseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
@@ -80,7 +80,7 @@ class PerUserCostRead(BaseModel):
 # ─── Normalised Cost (R-CST-01 per subscription) ──────────────────────────
 
 
-class NormalisedCostRead(BaseModel):
+class NormalisedCostRead(ApiResponseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
@@ -95,7 +95,7 @@ class NormalisedCostRead(BaseModel):
 # ─── Optimisation Opportunity (R-CST-05) ──────────────────────────────────
 
 
-class OptimisationOpportunityRead(BaseModel):
+class OptimisationOpportunityRead(ApiResponseModel):
     total_annual_spend: Decimal
     total_potential_savings: Decimal
     optimisation_opportunity_pct: Decimal

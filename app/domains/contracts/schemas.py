@@ -4,7 +4,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
+
+from app.shared.schemas import ReadBaseModel
 
 from app.shared.enums import (
     ContractStatus,
@@ -73,9 +75,7 @@ class ContractUpdate(BaseModel):
         return self
 
 
-class ContractRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class ContractRead(ReadBaseModel):
     contract_id: UUID
     tenant_id: UUID
     vendor_id: UUID
@@ -148,9 +148,7 @@ class SubscriptionUpdate(BaseModel):
         return self
 
 
-class SubscriptionRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class SubscriptionRead(ReadBaseModel):
     subscription_id: UUID
     tenant_id: UUID
     contract_id: UUID
@@ -191,9 +189,7 @@ class CostHistoryCreate(BaseModel):
         return self
 
 
-class CostHistoryRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class CostHistoryRead(ReadBaseModel):
     cost_history_id: UUID
     tenant_id: UUID
     subscription_id: UUID

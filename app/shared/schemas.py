@@ -1,11 +1,32 @@
 """Shared Pydantic v2 schemas: pagination, generic response wrappers."""
 
+from decimal import Decimal
 from typing import Generic, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 T = TypeVar("T")
+
+
+class ApiResponseModel(BaseModel):
+    """Base for manually-constructed response schemas (non-ORM).
+
+    Serializes Decimal fields as JSON floats instead of strings so that
+    frontend consumers receive proper numeric values.
+    """
+
+    model_config = ConfigDict(json_encoders={Decimal: float})
+
+
+class ReadBaseModel(BaseModel):
+    """Base for ORM-backed Read schemas.
+
+    Combines ``from_attributes`` (ORM mode) with ``json_encoders``
+    so Decimal fields serialise as JSON numbers, not strings.
+    """
+
+    model_config = ConfigDict(from_attributes=True, json_encoders={Decimal: float})
 
 
 class PaginatedResponse(BaseModel, Generic[T]):

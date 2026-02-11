@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.shared.schemas import ReadBaseModel
+
 from app.shared.enums import (
     AlertStatus,
     ContractStatus,
@@ -59,10 +61,8 @@ class MilestoneRead(BaseModel):
     created_at: datetime
 
 
-class ContractSummaryRead(BaseModel):
+class ContractSummaryRead(ReadBaseModel):
     """Lightweight contract summary embedded in milestone detail."""
-
-    model_config = ConfigDict(from_attributes=True)
 
     contract_id: UUID
     vendor_id: UUID
@@ -87,9 +87,7 @@ class MilestoneDetailRead(MilestoneRead):
 # ─── Risk Score ──────────────────────────────────────────────────────────────
 
 
-class RiskScoreRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class RiskScoreRead(ReadBaseModel):
     contract_id: UUID
     contract_reference: str | None
     vendor_name: str
@@ -115,9 +113,7 @@ class RiskScoreRead(BaseModel):
 # ─── Upcoming Contracts ─────────────────────────────────────────────────────
 
 
-class UpcomingContractRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class UpcomingContractRead(ReadBaseModel):
     contract_id: UUID
     contract_reference: str | None
     vendor_name: str
@@ -137,9 +133,7 @@ class UpcomingContractRead(BaseModel):
 # ─── Escalation Tracking ────────────────────────────────────────────────────
 
 
-class EscalationTrackingRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class EscalationTrackingRead(ReadBaseModel):
     contract_id: UUID
     contract_reference: str | None
     vendor_name: str

@@ -4,39 +4,40 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from app.shared.enums import ReportFormat, ReportStatus, ReportType
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 
 # ─── Overview Dashboard ──────────────────────────────────────────────────────
 
 
-class SpendByVendorItem(BaseModel):
+class SpendByVendorItem(ApiResponseModel):
     vendor_id: UUID | None = None
     vendor_name: str
     total_annual_cost: Decimal
     subscription_count: int
 
 
-class SpendByBUItem(BaseModel):
+class SpendByBUItem(ApiResponseModel):
     business_unit_id: UUID
     unit_name: str
     total_annual_cost: Decimal
 
 
-class SpendByCategoryItem(BaseModel):
+class SpendByCategoryItem(ApiResponseModel):
     category_name: str
     total_annual_cost: Decimal
     subscription_count: int
 
 
-class SubscriptionCountByStatus(BaseModel):
+class SubscriptionCountByStatus(ApiResponseModel):
     status: str
     count: int
 
 
-class DashboardOverviewRead(BaseModel):
+class DashboardOverviewRead(ApiResponseModel):
     total_active_subscriptions: int
     total_annual_spend: Decimal
     reporting_currency: str
@@ -51,18 +52,18 @@ class DashboardOverviewRead(BaseModel):
 # ─── Renewals Dashboard ──────────────────────────────────────────────────────
 
 
-class ExpiryByMonthItem(BaseModel):
+class ExpiryByMonthItem(ApiResponseModel):
     month: str
     contract_count: int
     total_value_at_risk: Decimal
 
 
-class RiskCategoryCount(BaseModel):
+class RiskCategoryCount(ApiResponseModel):
     risk_level: str
     count: int
 
 
-class DashboardRenewalsRead(BaseModel):
+class DashboardRenewalsRead(ApiResponseModel):
     expiring_by_month: list[ExpiryByMonthItem]
     risk_category_counts: list[RiskCategoryCount]
     notice_deadlines_30d: int
@@ -75,19 +76,19 @@ class DashboardRenewalsRead(BaseModel):
 # ─── Usage Dashboard ─────────────────────────────────────────────────────────
 
 
-class UtilisationByVendorItem(BaseModel):
+class UtilisationByVendorItem(ApiResponseModel):
     vendor_name: str
     avg_utilisation_pct: Decimal
     subscription_count: int
 
 
-class UtilisationByBUItem(BaseModel):
+class UtilisationByBUItem(ApiResponseModel):
     unit_name: str
     avg_utilisation_pct: Decimal
     subscription_count: int
 
 
-class DashboardUsageRead(BaseModel):
+class DashboardUsageRead(ApiResponseModel):
     overall_utilisation_rate: Decimal
     under_utilised_count: int
     under_utilised_waste_cost: Decimal
@@ -101,33 +102,33 @@ class DashboardUsageRead(BaseModel):
 # ─── Costs Dashboard ─────────────────────────────────────────────────────────
 
 
-class QuarterlySpendItem(BaseModel):
+class QuarterlySpendItem(ApiResponseModel):
     quarter: str
     total_spend: Decimal
 
 
-class VendorSpendTrendItem(BaseModel):
+class VendorSpendTrendItem(ApiResponseModel):
     vendor_name: str
     quarterly_spend: list[QuarterlySpendItem]
 
 
-class VendorAvgSeatCostItem(BaseModel):
+class VendorAvgSeatCostItem(ApiResponseModel):
     vendor_name: str
     avg_cost_per_seat: Decimal
 
 
-class CostEscalationItem(BaseModel):
+class CostEscalationItem(ApiResponseModel):
     quarter: str
     avg_change_pct: Decimal
 
 
-class FxImpactSummary(BaseModel):
+class FxImpactSummary(ApiResponseModel):
     total_original_cost: Decimal
     total_normalised_cost: Decimal
     fx_impact_amount: Decimal
 
 
-class DashboardCostsRead(BaseModel):
+class DashboardCostsRead(ApiResponseModel):
     total_spend_trend: list[QuarterlySpendItem]
     spend_by_vendor_trend: list[VendorSpendTrendItem]
     avg_cost_per_seat_by_vendor: list[VendorAvgSeatCostItem]
@@ -139,13 +140,13 @@ class DashboardCostsRead(BaseModel):
 # ─── Optimisation Dashboard ──────────────────────────────────────────────────
 
 
-class SavingsByTypeItem(BaseModel):
+class SavingsByTypeItem(ApiResponseModel):
     saving_type: str
     amount_low: Decimal
     amount_high: Decimal
 
 
-class IndustryBenchmark(BaseModel):
+class IndustryBenchmark(ApiResponseModel):
     """R-CST-05: Industry benchmark context for optimisation opportunity %."""
     range_label: str
     range_min_pct: Decimal
@@ -175,7 +176,7 @@ INDUSTRY_BENCHMARKS = [
 ]
 
 
-class DashboardOptimisationRead(BaseModel):
+class DashboardOptimisationRead(ApiResponseModel):
     total_identified_savings_low: Decimal
     total_identified_savings_high: Decimal
     savings_by_type: list[SavingsByTypeItem]
@@ -188,7 +189,7 @@ class DashboardOptimisationRead(BaseModel):
 # ─── Executive Summary ───────────────────────────────────────────────────────
 
 
-class ExecutiveSummaryRead(BaseModel):
+class ExecutiveSummaryRead(ApiResponseModel):
     total_annual_spend: Decimal
     reporting_currency: str
     vendor_count: int
@@ -209,9 +210,7 @@ class ReportExportRequest(BaseModel):
     format: ReportFormat
 
 
-class ReportExportRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class ReportExportRead(ReadBaseModel):
     export_id: UUID
     report_type: ReportType
     report_format: ReportFormat
