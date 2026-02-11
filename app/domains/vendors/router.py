@@ -44,10 +44,12 @@ async def list_vendors(
     offset: int = Query(0, ge=0),
     search: str | None = None,
     vendor_type: str | None = None,
+    commodity_id: UUID | None = None,
 ):
-    """List all active vendors (shared data)."""
+    """List all active vendors (shared data). Optionally filter by commodity coverage."""
     items, total = await service.list_vendors(
-        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type
+        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type,
+        commodity_id=commodity_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -147,6 +149,7 @@ async def list_products(
     vendor_id: UUID | None = None,
     product_category: str | None = None,
     commodity_id: UUID | None = None,
+    geography_id: UUID | None = None,
 ):
     items, total = await service.list_products(
         session,
@@ -156,6 +159,7 @@ async def list_products(
         vendor_id=vendor_id,
         product_category=product_category,
         commodity_id=commodity_id,
+        geography_id=geography_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

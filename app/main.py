@@ -27,6 +27,7 @@ from app.domains.scenarios.router import scenario_router
 from app.domains.reporting.router import admin_router as admin_jobs_router
 from app.domains.reporting.router import dashboard_router, report_router
 from app.domains.notifications.router import notification_router
+from app.shared.reference_router import router as reference_router
 
 
 def create_app() -> FastAPI:
@@ -77,6 +78,9 @@ def create_app() -> FastAPI:
     app.include_router(admin_tenant_router)
     app.include_router(bu_router)
     app.include_router(user_router)
+
+    # Reference data (shared, read-only)
+    app.include_router(reference_router)
 
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)

@@ -42,6 +42,7 @@ async def list_vendors(
     offset: int = 0,
     search: str | None = None,
     vendor_type: str | None = None,
+    commodity_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Vendor], int]:
@@ -62,6 +63,27 @@ async def list_vendors(
     if vendor_type:
         base = base.where(Vendor.vendor_type == vendor_type)
         count_q = count_q.where(Vendor.vendor_type == vendor_type)
+
+    if commodity_id:
+        # Filter vendors whose products cover the given commodity
+        commodity_vendor_ids = (
+            select(VendorProduct.vendor_id)
+            .join(
+                ProductCommodityCoverage,
+                and_(
+                    VendorProduct.product_id == ProductCommodityCoverage.product_id,
+                    ProductCommodityCoverage.deleted_at.is_(None),
+                ),
+            )
+            .where(
+                ProductCommodityCoverage.commodity_id == commodity_id,
+                VendorProduct.deleted_at.is_(None),
+                VendorProduct.is_active.is_(True),
+            )
+            .distinct()
+        )
+        base = base.where(Vendor.vendor_id.in_(commodity_vendor_ids))
+        count_q = count_q.where(Vendor.vendor_id.in_(commodity_vendor_ids))
 
     sort_col = VENDOR_SORT_COLUMNS.get(sort_by) if sort_by else None
     if sort_col is not None:
@@ -109,6 +131,7 @@ async def list_products(
     vendor_id: UUID | None = None,
     product_category: str | None = None,
     commodity_id: UUID | None = None,
+    geography_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[VendorProduct], int]:
@@ -138,6 +161,18 @@ async def list_products(
         count_q = count_q.join(
             ProductCommodityCoverage, cov_join,
         ).where(ProductCommodityCoverage.commodity_id == commodity_id)
+
+    if geography_id:
+        geo_join = and_(
+            VendorProduct.product_id == ProductGeographyCoverage.product_id,
+            ProductGeographyCoverage.deleted_at.is_(None),
+        )
+        base = base.join(
+            ProductGeographyCoverage, geo_join,
+        ).where(ProductGeographyCoverage.geography_id == geography_id)
+        count_q = count_q.join(
+            ProductGeographyCoverage, geo_join,
+        ).where(ProductGeographyCoverage.geography_id == geography_id)
 
     if search:
         pattern = f"%{search}%"

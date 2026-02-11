@@ -40,9 +40,11 @@ async def list_vendors(
     offset: int = 0,
     search: str | None = None,
     vendor_type: str | None = None,
+    commodity_id: UUID | None = None,
 ) -> tuple[list[Vendor], int]:
     return await repo.list_vendors(
-        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type
+        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type,
+        commodity_id=commodity_id,
     )
 
 
@@ -109,6 +111,7 @@ async def list_products(
     vendor_id: UUID | None = None,
     product_category: str | None = None,
     commodity_id: UUID | None = None,
+    geography_id: UUID | None = None,
 ) -> tuple[list[VendorProduct], int]:
     return await repo.list_products(
         session,
@@ -118,6 +121,7 @@ async def list_products(
         vendor_id=vendor_id,
         product_category=product_category,
         commodity_id=commodity_id,
+        geography_id=geography_id,
     )
 
 
