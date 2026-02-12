@@ -212,8 +212,8 @@ async def get_or_detect_duplicates(
     if not batch.validated_data:
         return []
 
-    duplicates: list[dict] = []
-
+    # Batch query optimization: collect all criteria first, then query once
+    criteria_list: list[dict] = []
     for row in batch.validated_data:
         required_keys = (
             "vendor_id", "product_id", "business_unit_id",
@@ -222,44 +222,75 @@ async def get_or_detect_duplicates(
         if not all(k in row for k in required_keys):
             continue
 
-        vendor_id = UUID(row["vendor_id"])
-        product_id = UUID(row["product_id"])
-        bu_id = UUID(row["business_unit_id"])
-        row_start = date.fromisoformat(row["contract_start_date"])
-        row_end = date.fromisoformat(row["contract_end_date"])
+        criteria_list.append({
+            "row_number": row["row_number"],
+            "vendor_id": UUID(row["vendor_id"]),
+            "product_id": UUID(row["product_id"]),
+            "bu_id": UUID(row["business_unit_id"]),
+            "row_start": date.fromisoformat(row["contract_start_date"]),
+            "row_end": date.fromisoformat(row["contract_end_date"]),
+            "vendor_name": row.get("vendor_name", ""),
+            "product_name": row.get("product_name", ""),
+            "business_unit_name": row.get("business_unit_name", ""),
+        })
 
-        # Find existing active subscription with overlapping criteria
+    # Fetch all potentially overlapping subscriptions in a single query
+    duplicates: list[dict] = []
+    if criteria_list:
+        product_ids = {c["product_id"] for c in criteria_list}
+        bu_ids_set = {c["bu_id"] for c in criteria_list}
+        vendor_ids = {c["vendor_id"] for c in criteria_list}
+
+        from sqlalchemy.orm import selectinload
+
         result = await session.execute(
-            select(Subscription).where(
+            select(Subscription)
+            .where(
                 Subscription.deleted_at.is_(None),
                 Subscription.subscription_status == SubscriptionStatus.ACTIVE,
-                Subscription.product_id == product_id,
-                Subscription.business_unit_id == bu_id,
-                # Date overlap: existing.start < new.end AND existing.end > new.start
-                Subscription.start_date < row_end,
-                Subscription.end_date > row_start,
-            ).join(
+                Subscription.product_id.in_(product_ids),
+                Subscription.business_unit_id.in_(bu_ids_set),
+            )
+            .join(
                 Contract,
                 and_(
                     Subscription.contract_id == Contract.contract_id,
-                    Contract.vendor_id == vendor_id,
+                    Contract.vendor_id.in_(vendor_ids),
                     Contract.deleted_at.is_(None),
                 ),
             )
+            # Eager load contract to avoid N+1 when accessing sub.contract.vendor_id
+            .options(selectinload(Subscription.contract))
         )
-        existing = result.scalars().first()
+        existing_subs = result.scalars().all()
 
-        if existing:
-            duplicates.append({
-                "row_number": row["row_number"],
-                "existing_subscription_id": str(existing.subscription_id),
-                "vendor_name": row.get("vendor_name", ""),
-                "product_name": row.get("product_name", ""),
-                "business_unit_name": row.get("business_unit_name", ""),
-                "overlap_start": max(existing.start_date, row_start).isoformat(),
-                "overlap_end": min(existing.end_date, row_end).isoformat(),
-                "resolution": None,
-            })
+        # Build lookup map: (vendor_id, product_id, bu_id) -> [subscriptions]
+        sub_lookup: dict[tuple[UUID, UUID, UUID], list[Subscription]] = {}
+        for sub in existing_subs:
+            key = (sub.contract.vendor_id, sub.product_id, sub.business_unit_id)
+            if key not in sub_lookup:
+                sub_lookup[key] = []
+            sub_lookup[key].append(sub)
+
+        # Check for overlaps in memory
+        for criteria in criteria_list:
+            key = (criteria["vendor_id"], criteria["product_id"], criteria["bu_id"])
+            candidates = sub_lookup.get(key, [])
+
+            for existing in candidates:
+                # Date overlap: existing.start < new.end AND existing.end > new.start
+                if existing.start_date < criteria["row_end"] and existing.end_date > criteria["row_start"]:
+                    duplicates.append({
+                        "row_number": criteria["row_number"],
+                        "existing_subscription_id": str(existing.subscription_id),
+                        "vendor_name": criteria["vendor_name"],
+                        "product_name": criteria["product_name"],
+                        "business_unit_name": criteria["business_unit_name"],
+                        "overlap_start": max(existing.start_date, criteria["row_start"]).isoformat(),
+                        "overlap_end": min(existing.end_date, criteria["row_end"]).isoformat(),
+                        "resolution": None,
+                    })
+                    break  # Only need first match per row
 
     batch.duplicate_data = duplicates if duplicates else None
     await session.flush()
@@ -1027,47 +1058,65 @@ async def _soft_delete_all_subscriptions_and_contracts(
     """Soft-delete all subscriptions and their contracts for FULL_REPLACE.
 
     Contracts are soft-deleted alongside subscriptions to prevent orphans.
+    Uses batch processing to avoid loading all records into memory at once.
     """
     now = datetime.now(timezone.utc)
+    batch_size = 500  # Process in batches to prevent memory issues
 
-    # Soft-delete all active subscriptions
-    result = await session.execute(
-        select(Subscription).where(Subscription.deleted_at.is_(None))
-    )
-    subs = list(result.scalars().all())
-
-    for sub in subs:
-        old = model_to_dict(sub)
-        sub.deleted_at = now
-        await write_audit_log(
-            session,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
-            action="subscription.delete",
-            entity_type="SUBSCRIPTION",
-            entity_id=sub.subscription_id,
-            old_values=old,
+    # Soft-delete all active subscriptions in batches
+    # Note: Always use offset=0 because after soft-delete, previous batch is excluded
+    while True:
+        result = await session.execute(
+            select(Subscription)
+            .where(Subscription.deleted_at.is_(None))
+            .limit(batch_size)
         )
+        subs = list(result.scalars().all())
 
-    # Soft-delete all active contracts (prevents orphans)
-    result = await session.execute(
-        select(Contract).where(Contract.deleted_at.is_(None))
-    )
-    contracts = list(result.scalars().all())
+        if not subs:
+            break
 
-    for contract in contracts:
-        old = model_to_dict(contract)
-        contract.deleted_at = now
-        await write_audit_log(
-            session,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
-            action="contract.delete",
-            entity_type="CONTRACT",
-            entity_id=contract.contract_id,
-            old_values=old,
+        for sub in subs:
+            old = model_to_dict(sub)
+            sub.deleted_at = now
+            await write_audit_log(
+                session,
+                tenant_id=current_user.tenant_id,
+                user_id=current_user.user_id,
+                action="subscription.delete",
+                entity_type="SUBSCRIPTION",
+                entity_id=sub.subscription_id,
+                old_values=old,
+            )
+
+        await session.flush()
+
+    # Soft-delete all active contracts in batches (prevents orphans)
+    # Note: Always use offset=0 because after soft-delete, previous batch is excluded
+    while True:
+        result = await session.execute(
+            select(Contract)
+            .where(Contract.deleted_at.is_(None))
+            .limit(batch_size)
         )
+        contracts = list(result.scalars().all())
 
-    await session.flush()
+        if not contracts:
+            break
+
+        for contract in contracts:
+            old = model_to_dict(contract)
+            contract.deleted_at = now
+            await write_audit_log(
+                session,
+                tenant_id=current_user.tenant_id,
+                user_id=current_user.user_id,
+                action="contract.delete",
+                entity_type="CONTRACT",
+                entity_id=contract.contract_id,
+                old_values=old,
+            )
+
+        await session.flush()
 
 

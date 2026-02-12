@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import (
     Contract,
@@ -100,8 +101,12 @@ async def list_contracts(
         order = Contract.contract_end_date.asc()
 
     total = (await session.execute(count_q)).scalar_one()
+    # Add eager loading for vendor relationship to prevent N+1 queries
     result = await session.execute(
-        base.order_by(order).limit(limit).offset(offset)
+        base.options(selectinload(Contract.vendor))
+        .order_by(order)
+        .limit(limit)
+        .offset(offset)
     )
     return list(result.scalars().all()), total
 

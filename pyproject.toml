@@ -21,6 +21,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.46",
     "uvicorn[standard]>=0.40.0",
     "weasyprint>=62.0",
+    "aiofiles>=25.1.0",
 ]
 
 [dependency-groups]

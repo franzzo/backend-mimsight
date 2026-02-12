@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.shared.enums import ScenarioStatus

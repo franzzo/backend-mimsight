@@ -9,9 +9,9 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
-from app.domains.contracts.models import Subscription
+from app.domains.contracts.models import Contract, Subscription
 from app.domains.usage.models import UsageRecord
 
 USAGE_RECORD_SORT_COLUMNS = {
@@ -161,6 +161,11 @@ async def get_dormant_subscriptions(
                 select(has_recent_usage.c.subscription_id)
             ),
         )
+        # Eager load relationships to prevent N+1 queries
+        .options(
+            selectinload(Subscription.product),
+            selectinload(Subscription.contract).selectinload(Contract.vendor),
+        )
     )
 
     if bu_ids is not None:
@@ -239,6 +244,11 @@ async def get_under_utilised_subscriptions(
             Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
             UsageRecord.utilisation_pct.is_not(None),
             UsageRecord.utilisation_pct < threshold_pct,
+        )
+        # Eager load relationships to prevent N+1 queries
+        .options(
+            selectinload(Subscription.product),
+            selectinload(Subscription.contract).selectinload(Contract.vendor),
         )
     )
 

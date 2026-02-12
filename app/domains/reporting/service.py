@@ -7,6 +7,7 @@ scope and forwards it to all repository queries so that
 BUSINESS_UNIT_VIEWER users only see data for their assigned BUs.
 """
 
+import asyncio
 import csv
 import io
 import logging
@@ -17,6 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
+import aiofiles
 from jinja2 import Environment, FileSystemLoader
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -589,6 +591,7 @@ async def generate_report(
             "status": ReportStatus.FAILED,
             "error_message": str(e),
         })
+        raise  # Re-raise to ensure caller is aware of failure
 
 
 async def get_report_export(
@@ -662,15 +665,20 @@ async def _csv_subscription_list(
     result = await session.execute(q)
     rows = result.all()
 
-    with open(file_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow([
-            "subscription_id", "vendor", "product", "business_unit",
-            "status", "annual_cost", "currency", "licensed_seats",
-            "actual_users", "start_date", "end_date",
-        ])
-        for row in rows:
-            writer.writerow([str(v) if v is not None else "" for v in row])
+    # Use StringIO to build CSV in memory, then write async
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "subscription_id", "vendor", "product", "business_unit",
+        "status", "annual_cost", "currency", "licensed_seats",
+        "actual_users", "start_date", "end_date",
+    ])
+    for row in rows:
+        writer.writerow([str(v) if v is not None else "" for v in row])
+
+    # Write async to prevent blocking event loop
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
 
 
 async def _csv_renewal_calendar(
@@ -712,15 +720,20 @@ async def _csv_renewal_calendar(
     result = await session.execute(q)
     rows = result.all()
 
-    with open(file_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow([
-            "contract_id", "reference", "vendor", "status", "end_date",
-            "annual_value", "currency", "auto_renewal", "notice_days",
-            "notice_deadline",
-        ])
-        for row in rows:
-            writer.writerow([str(v) if v is not None else "" for v in row])
+    # Use StringIO to build CSV in memory, then write async
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "contract_id", "reference", "vendor", "status", "end_date",
+        "annual_value", "currency", "auto_renewal", "notice_days",
+        "notice_deadline",
+    ])
+    for row in rows:
+        writer.writerow([str(v) if v is not None else "" for v in row])
+
+    # Write async to prevent blocking event loop
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
 
 
 async def _csv_overlap_analysis(session: AsyncSession, file_path: Path) -> None:
@@ -754,15 +767,20 @@ async def _csv_overlap_analysis(session: AsyncSession, file_path: Path) -> None:
     result = await session.execute(q)
     rows = result.all()
 
-    with open(file_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow([
-            "overlap_id", "product_a", "product_b", "commodity_pct",
-            "geography_pct", "datatype_pct", "composite_score", "severity",
-            "combined_cost", "savings_low", "savings_high", "excluded",
-        ])
-        for row in rows:
-            writer.writerow([str(v) if v is not None else "" for v in row])
+    # Use StringIO to build CSV in memory, then write async
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "overlap_id", "product_a", "product_b", "commodity_pct",
+        "geography_pct", "datatype_pct", "composite_score", "severity",
+        "combined_cost", "savings_low", "savings_high", "excluded",
+    ])
+    for row in rows:
+        writer.writerow([str(v) if v is not None else "" for v in row])
+
+    # Write async to prevent blocking event loop
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
 
 
 async def _csv_cost_breakdown(
@@ -779,13 +797,18 @@ async def _csv_cost_breakdown(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tenant_id,
     )
 
-    with open(file_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["section", "name", "total_annual_cost", "count"])
-        for r in vendor_rows:
-            writer.writerow(["vendor", r[1], str(r[2]), r[3]])
-        for r in bu_rows:
-            writer.writerow(["business_unit", r[1], str(r[2]), ""])
+    # Use StringIO to build CSV in memory, then write async
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["section", "name", "total_annual_cost", "count"])
+    for r in vendor_rows:
+        writer.writerow(["vendor", r[1], str(r[2]), r[3]])
+    for r in bu_rows:
+        writer.writerow(["business_unit", r[1], str(r[2]), ""])
+
+    # Write async to prevent blocking event loop
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
 
 
 async def _csv_executive_summary(
@@ -818,17 +841,22 @@ async def _csv_executive_summary(
     total_savings_low = overlap_low + dormant_savings + seat_reduction_savings
     total_savings_high = overlap_high + dormant_savings + seat_reduction_savings
 
-    with open(file_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["metric", "value"])
-        writer.writerow(["reporting_currency", rc])
-        writer.writerow(["total_annual_spend", str(total_spend)])
-        writer.writerow(["vendor_count", vendor_count])
-        writer.writerow(["active_subscriptions", active_count])
-        writer.writerow(["renewal_risk_value_90d", str(risk_value)])
-        writer.writerow(["contracts_expiring_90d", contracts_90d])
-        writer.writerow(["potential_savings_low", str(total_savings_low)])
-        writer.writerow(["potential_savings_high", str(total_savings_high)])
+    # Use StringIO to build CSV in memory, then write async
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["metric", "value"])
+    writer.writerow(["reporting_currency", rc])
+    writer.writerow(["total_annual_spend", str(total_spend)])
+    writer.writerow(["vendor_count", vendor_count])
+    writer.writerow(["active_subscriptions", active_count])
+    writer.writerow(["renewal_risk_value_90d", str(risk_value)])
+    writer.writerow(["contracts_expiring_90d", contracts_90d])
+    writer.writerow(["potential_savings_low", str(total_savings_low)])
+    writer.writerow(["potential_savings_high", str(total_savings_high)])
+
+    # Write async to prevent blocking event loop
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
 
 
 # ─── PDF Generation ──────────────────────────────────────────────────────────
@@ -867,7 +895,8 @@ async def _generate_pdf(
     else:
         html_content = _build_fallback_html(report_type, context)
 
-    HTML(string=html_content).write_pdf(str(file_path))
+    # Run CPU-intensive PDF generation in thread pool to prevent blocking event loop
+    await asyncio.to_thread(HTML(string=html_content).write_pdf, str(file_path))
 
 
 async def _build_pdf_context(
