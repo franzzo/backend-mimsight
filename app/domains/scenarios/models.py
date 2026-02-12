@@ -123,4 +123,5 @@ class ScenarioAction(TenantScopedMixin, Base):
 
     scenario: Mapped["OptimisationScenario"] = relationship(
         back_populates="actions",
+        lazy="selectin",
     )

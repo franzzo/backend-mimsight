@@ -121,7 +121,10 @@ class BusinessUnit(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         Boolean, nullable=False, default=True,
     )
 
-    tenant: Mapped["Tenant"] = relationship(back_populates="business_units")
+    tenant: Mapped["Tenant"] = relationship(
+        back_populates="business_units",
+        lazy="selectin",
+    )
     parent: Mapped["BusinessUnit | None"] = relationship(
         remote_side="BusinessUnit.business_unit_id",
         lazy="selectin",
@@ -179,6 +182,7 @@ class UserAccount(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     tenant: Mapped["Tenant"] = relationship(
         back_populates="users",
         foreign_keys="[UserAccount.tenant_id]",
+        lazy="selectin",
     )
     role: Mapped["Role"] = relationship(lazy="selectin")
 
@@ -286,4 +290,7 @@ class TenantConfiguration(Base):
         nullable=False, default=IngestionMode.APPEND,
     )
 
-    tenant: Mapped["Tenant"] = relationship(back_populates="configuration")
+    tenant: Mapped["Tenant"] = relationship(
+        back_populates="configuration",
+        lazy="selectin",
+    )

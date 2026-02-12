@@ -197,4 +197,5 @@ class SubscriptionCostHistory(TenantScopedMixin, Base):
 
     subscription: Mapped["Subscription"] = relationship(
         back_populates="cost_history",
+        lazy="selectin",
     )

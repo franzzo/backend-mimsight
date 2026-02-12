@@ -57,6 +57,7 @@ class Commodity(Base):
 
     category: Mapped["CommodityCategory"] = relationship(
         back_populates="commodities",
+        lazy="selectin",
     )
 
 
@@ -98,6 +99,7 @@ class Geography(Base):
 
     region: Mapped["GeographyRegion"] = relationship(
         back_populates="geographies",
+        lazy="selectin",
     )
 
 

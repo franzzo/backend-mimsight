@@ -59,4 +59,5 @@ class RenewalMilestone(TenantScopedMixin, Base):
 
     contract: Mapped["Contract"] = relationship(  # noqa: F821
         back_populates="renewal_milestones",
+        lazy="selectin",
     )

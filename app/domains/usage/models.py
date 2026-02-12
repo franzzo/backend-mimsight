@@ -57,4 +57,5 @@ class UsageRecord(TenantScopedMixin, Base):
 
     subscription: Mapped["Subscription"] = relationship(  # noqa: F821
         back_populates="usage_records",
+        lazy="selectin",
     )

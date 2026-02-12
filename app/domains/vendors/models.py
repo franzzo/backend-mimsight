@@ -150,6 +150,7 @@ class ProductCommodityCoverage(SoftDeleteMixin, Base):
 
     product: Mapped["VendorProduct"] = relationship(
         back_populates="commodity_coverages",
+        lazy="selectin",
     )
 
 
@@ -171,6 +172,7 @@ class ProductGeographyCoverage(SoftDeleteMixin, Base):
 
     product: Mapped["VendorProduct"] = relationship(
         back_populates="geography_coverages",
+        lazy="selectin",
     )
 
 
@@ -189,6 +191,7 @@ class ProductDatatypeCoverage(SoftDeleteMixin, Base):
 
     product: Mapped["VendorProduct"] = relationship(
         back_populates="datatype_coverages",
+        lazy="selectin",
     )
 
 
