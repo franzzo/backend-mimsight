@@ -188,7 +188,7 @@ async def get_overlap_detail(
     """Return overlap with product/vendor names and coverage breakdown."""
     from sqlalchemy import select as sa_select
 
-    from app.domains.overlaps.schemas import CoverageBreakdown, OverlapDetailRead
+    from app.domains.overlaps.schemas import CoverageBreakdown, OverlapDetailRead, OverlapRead
     from app.domains.vendors.models import VendorProduct
 
     overlap = await get_overlap(session, overlap_id)
@@ -251,7 +251,7 @@ async def get_overlap_detail(
         )
 
         # Fetch names for frontend compatibility (flat arrays of strings)
-        from app.shared.models import Commodity, DataType, Geography
+        from app.shared.reference_data import Commodity, DataType, Geography
 
         if shared_commodity_ids:
             comm_result = await session.execute(
@@ -271,26 +271,26 @@ async def get_overlap_detail(
 
         if shared_datatype_ids:
             dt_result = await session.execute(
-                sa_select(DataType.data_type_name)
+                sa_select(DataType.type_name)
                 .where(DataType.data_type_id.in_(shared_datatype_ids))
-                .order_by(DataType.data_type_name)
+                .order_by(DataType.type_name)
             )
             shared_data_types = [row[0] for row in dt_result.all()]
 
-    return OverlapDetailRead.model_validate(
-        overlap,
-        from_attributes=True,
-        update={
-            "product_a_name": product_a.product_name if product_a else None,
-            "product_b_name": product_b.product_name if product_b else None,
-            "vendor_a_name": product_a.vendor.vendor_name if product_a and product_a.vendor else None,
-            "vendor_b_name": product_b.vendor.vendor_name if product_b and product_b.vendor else None,
-            "shared_commodities": shared_commodities,
-            "shared_geographies": shared_geographies,
-            "shared_data_types": shared_data_types,
-            "coverage_breakdown": coverage_breakdown,
-        },
-    )
+    # Build response dict from ORM model + calculated fields
+    overlap_dict = OverlapRead.model_validate(overlap, from_attributes=True).model_dump()
+    overlap_dict.update({
+        "product_a_name": product_a.product_name if product_a else None,
+        "product_b_name": product_b.product_name if product_b else None,
+        "vendor_a_name": product_a.vendor.vendor_name if product_a and product_a.vendor else None,
+        "vendor_b_name": product_b.vendor.vendor_name if product_b and product_b.vendor else None,
+        "shared_commodities": shared_commodities,
+        "shared_geographies": shared_geographies,
+        "shared_data_types": shared_data_types,
+        "coverage_breakdown": coverage_breakdown.model_dump() if coverage_breakdown else None,
+    })
+
+    return OverlapDetailRead(**overlap_dict)
 
 
 # ─── Exclude (R-OVL-04) ───────────────────────────────────────────────────
