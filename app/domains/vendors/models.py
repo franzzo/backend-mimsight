@@ -5,6 +5,7 @@ from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -126,6 +127,26 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         primaryjoin="and_(VendorProduct.product_id == ProductDatatypeCoverage.product_id, ProductDatatypeCoverage.deleted_at == None)",
     )
 
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name for API responses."""
+        return self.vendor.vendor_name if self.vendor else None
+
+    @hybrid_property
+    def commodity_coverage_count(self) -> int:
+        """Count of commodity coverages."""
+        return len(self.commodity_coverages) if self.commodity_coverages else 0
+
+    @hybrid_property
+    def geography_coverage_count(self) -> int:
+        """Count of geography coverages."""
+        return len(self.geography_coverages) if self.geography_coverages else 0
+
+    @hybrid_property
+    def datatype_coverage_count(self) -> int:
+        """Count of datatype coverages."""
+        return len(self.datatype_coverages) if self.datatype_coverages else 0
+
 
 # ─── Coverage Mappings (foundation for overlap detection) ────────────────────
 
@@ -152,6 +173,19 @@ class ProductCommodityCoverage(SoftDeleteMixin, Base):
         back_populates="commodity_coverages",
         lazy="selectin",
     )
+    commodity: Mapped["Commodity"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def commodity_name(self) -> str | None:
+        """Denormalized commodity name."""
+        return self.commodity.commodity_name if self.commodity else None
+
+    @hybrid_property
+    def category_name(self) -> str | None:
+        """Denormalized category name via commodity relationship."""
+        if self.commodity and self.commodity.category:
+            return self.commodity.category.category_name
+        return None
 
 
 class ProductGeographyCoverage(SoftDeleteMixin, Base):
@@ -174,6 +208,19 @@ class ProductGeographyCoverage(SoftDeleteMixin, Base):
         back_populates="geography_coverages",
         lazy="selectin",
     )
+    geography: Mapped["Geography"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def geography_name(self) -> str | None:
+        """Denormalized geography name."""
+        return self.geography.geography_name if self.geography else None
+
+    @hybrid_property
+    def region_name(self) -> str | None:
+        """Denormalized region name via geography relationship."""
+        if self.geography and self.geography.region:
+            return self.geography.region.region_name
+        return None
 
 
 class ProductDatatypeCoverage(SoftDeleteMixin, Base):
@@ -193,6 +240,12 @@ class ProductDatatypeCoverage(SoftDeleteMixin, Base):
         back_populates="datatype_coverages",
         lazy="selectin",
     )
+    data_type: Mapped["DataType"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def data_type_name(self) -> str | None:
+        """Denormalized data type name."""
+        return self.data_type.type_name if self.data_type else None
 
 
 # ─── TenantVendorNote ─────────────────────────────────────────────────────────
@@ -209,3 +262,10 @@ class TenantVendorNote(TenantScopedMixin, Base):
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("user_accounts.user_id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    creator: Mapped["UserAccount"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def created_by_name(self) -> str | None:
+        """Denormalized creator name."""
+        return self.creator.full_name if self.creator else None

@@ -24,9 +24,14 @@ class ReadBaseModel(BaseModel):
 
     Combines ``from_attributes`` (ORM mode) with ``json_encoders``
     so Decimal fields serialise as JSON numbers, not strings.
+    Also enables ``use_enum_values`` so enums serialize as clean string values.
     """
 
-    model_config = ConfigDict(from_attributes=True, json_encoders={Decimal: float})
+    model_config = ConfigDict(
+        from_attributes=True,
+        use_enum_values=True,  # Serialize enums as values, not "EnumClass.VALUE"
+        json_encoders={Decimal: float}
+    )
 
 
 class PaginatedResponse(BaseModel, Generic[T]):

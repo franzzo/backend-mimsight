@@ -9,7 +9,7 @@ from app.core.database import get_async_session
 from app.core.dependencies import get_current_tenant_session
 from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
-from app.domains.vendors import service
+from app.domains.vendors import repository, service
 from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
     CommodityCoverageRead,
@@ -60,9 +60,18 @@ async def get_vendor(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Vendor detail including products."""
+    """Vendor detail including products and tenant-specific enrichments."""
     vendor = await service.get_vendor(session, vendor_id)
-    return vendor
+    enrichment = await repository.get_vendor_enrichment(
+        session, vendor_id, current_user.tenant_id
+    )
+    # Construct VendorDetailRead with enrichment fields
+    return VendorDetailRead(
+        **vendor.__dict__,
+        product_count=enrichment["product_count"],
+        tenant_spend=enrichment["tenant_spend"],
+        tenant_subscription_count=enrichment["tenant_subscription_count"],
+    )
 
 
 @vendor_router.post("", response_model=VendorRead, status_code=201)

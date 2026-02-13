@@ -260,6 +260,7 @@ async def get_per_user_costs(
             if sub.contract and sub.contract.vendor
             else "Unknown"
         )
+        business_unit_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
         cost_per_licensed_seat = (sub.annual_cost / Decimal(sub.licensed_seats)).quantize(
             Decimal("0.01")
@@ -287,7 +288,9 @@ async def get_per_user_costs(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
                 vendor_name=vendor_name,
+                business_unit_name=business_unit_name,
                 annual_cost=sub.annual_cost,
+                currency_code=sub.currency_code,
                 licensed_seats=sub.licensed_seats,
                 actual_users=sub.actual_users,
                 cost_per_licensed_seat=cost_per_licensed_seat,
@@ -319,7 +322,10 @@ async def get_normalised_costs(
     reporting_currency = tenant.reporting_currency
 
     subscriptions = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
-    results: list[NormalisedCostRead] = []
+
+    # First pass: normalise all costs and calculate total
+    normalised_items = []
+    total_normalised = Decimal("0")
 
     for sub in subscriptions:
         product_name = sub.product.product_name if sub.product else "Unknown"
@@ -328,6 +334,7 @@ async def get_normalised_costs(
             if sub.contract and sub.contract.vendor
             else "Unknown"
         )
+        business_unit_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
         normalised_cost, fx_rate, rate_source = await normalise_cost(
             session,
@@ -337,17 +344,40 @@ async def get_normalised_costs(
             config,
         )
 
+        normalised_items.append({
+            "subscription_id": sub.subscription_id,
+            "product_name": product_name,
+            "vendor_name": vendor_name,
+            "business_unit_name": business_unit_name,
+            "original_cost": sub.annual_cost,
+            "original_currency": sub.currency_code,
+            "normalised_cost": normalised_cost,
+            "reporting_currency": reporting_currency,
+            "fx_rate": fx_rate,
+        })
+        total_normalised += normalised_cost
+
+    # Second pass: calculate percentages and build response
+    results: list[NormalisedCostRead] = []
+    for item in normalised_items:
+        pct_of_total = (
+            (item["normalised_cost"] / total_normalised * 100).quantize(Decimal("0.01"))
+            if total_normalised > 0
+            else Decimal("0")
+        )
+
         results.append(
             NormalisedCostRead(
-                subscription_id=sub.subscription_id,
-                product_name=product_name,
-                vendor_name=vendor_name,
-                original_annual_cost=sub.annual_cost,
-                original_currency=sub.currency_code,
-                normalised_annual_cost=normalised_cost,
-                reporting_currency=reporting_currency,
-                fx_rate=fx_rate,
-                fx_rate_source=rate_source,
+                subscription_id=item["subscription_id"],
+                product_name=item["product_name"],
+                vendor_name=item["vendor_name"],
+                business_unit_name=item["business_unit_name"],
+                original_cost=item["original_cost"],
+                original_currency=item["original_currency"],
+                normalised_cost=item["normalised_cost"],
+                reporting_currency=item["reporting_currency"],
+                fx_rate=item["fx_rate"],
+                pct_of_total=pct_of_total,
             )
         )
 

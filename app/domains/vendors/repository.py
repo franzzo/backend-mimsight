@@ -379,3 +379,60 @@ async def create_vendor_note(
     session.add(note)
     await session.flush()
     return note
+
+
+# ─── Vendor Detail Enrichment ──────────────────────────────────────────────
+
+
+async def get_vendor_enrichment(
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID
+) -> dict:
+    """Calculate tenant-specific enrichment fields for VendorDetailRead.
+
+    Returns:
+        dict with keys: product_count, tenant_spend, tenant_subscription_count
+    """
+    from app.domains.contracts.models import Subscription
+
+    # Product count: count of active products for this vendor
+    product_count_query = (
+        select(func.count(VendorProduct.product_id))
+        .where(
+            VendorProduct.vendor_id == vendor_id,
+            VendorProduct.deleted_at.is_(None),
+            VendorProduct.is_active.is_(True),
+        )
+    )
+    product_count = (await session.execute(product_count_query)).scalar_one()
+
+    # Tenant spend: sum of annual costs from active subscriptions for this vendor's products
+    tenant_spend_query = (
+        select(func.coalesce(func.sum(Subscription.annual_cost), 0))
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .where(
+            VendorProduct.vendor_id == vendor_id,
+            Subscription.tenant_id == tenant_id,
+            Subscription.deleted_at.is_(None),
+            VendorProduct.deleted_at.is_(None),
+        )
+    )
+    tenant_spend = (await session.execute(tenant_spend_query)).scalar_one()
+
+    # Tenant subscription count: count of active subscriptions for this vendor's products
+    subscription_count_query = (
+        select(func.count(Subscription.subscription_id))
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .where(
+            VendorProduct.vendor_id == vendor_id,
+            Subscription.tenant_id == tenant_id,
+            Subscription.deleted_at.is_(None),
+            VendorProduct.deleted_at.is_(None),
+        )
+    )
+    subscription_count = (await session.execute(subscription_count_query)).scalar_one()
+
+    return {
+        "product_count": product_count,
+        "tenant_spend": tenant_spend if tenant_spend > 0 else None,
+        "tenant_subscription_count": subscription_count if subscription_count > 0 else None,
+    }

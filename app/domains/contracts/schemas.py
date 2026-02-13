@@ -79,6 +79,7 @@ class ContractRead(ReadBaseModel):
     contract_id: UUID
     tenant_id: UUID
     vendor_id: UUID
+    vendor_name: str | None
     contract_reference: str | None
     contract_status: ContractStatus
     contract_start_date: date
@@ -153,7 +154,10 @@ class SubscriptionRead(ReadBaseModel):
     tenant_id: UUID
     contract_id: UUID
     product_id: UUID
+    vendor_name: str | None
+    product_name: str | None
     business_unit_id: UUID
+    business_unit_name: str | None
     subscription_status: SubscriptionStatus
     licensed_seats: int | None
     actual_users: int | None
@@ -207,12 +211,17 @@ class CostHistoryRead(ReadBaseModel):
 
 
 class SubscriptionDetailRead(SubscriptionRead):
-    """Subscription with embedded cost history."""
+    """Subscription with contract details and cost history."""
 
+    contract_reference: str | None
+    contract_end_date: date
+    auto_renewal: bool
     cost_history: list[CostHistoryRead] = []
 
 
 class ContractDetailRead(ContractRead):
     """Contract with embedded subscriptions."""
 
+    subscription_count: int
+    total_subscription_cost: Decimal
     subscriptions: list[SubscriptionRead] = []

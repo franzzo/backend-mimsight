@@ -1,6 +1,7 @@
 """Pydantic v2 schemas for Vendor, VendorProduct, ProductCoverage, TenantVendorNote."""
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,6 +16,7 @@ from app.shared.enums import (
     VendorNoteType,
     VendorType,
 )
+from app.shared.schemas import ReadBaseModel
 
 
 # ─── Vendor ──────────────────────────────────────────────────────────────────
@@ -49,8 +51,7 @@ class VendorUpdate(BaseModel):
     is_active: bool | None = None
 
 
-class VendorRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class VendorRead(ReadBaseModel):
 
     vendor_id: UUID
     vendor_name: str
@@ -98,11 +99,11 @@ class ProductUpdate(BaseModel):
     is_active: bool | None = None
 
 
-class ProductRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class ProductRead(ReadBaseModel):
 
     product_id: UUID
     vendor_id: UUID
+    vendor_name: str | None
     product_name: str
     product_code: str | None
     product_category: ProductCategory
@@ -118,8 +119,11 @@ class ProductRead(BaseModel):
 
 
 class VendorDetailRead(VendorRead):
-    """Vendor with embedded products."""
+    """Vendor with embedded products and tenant-specific enrichments."""
 
+    product_count: int
+    tenant_spend: Decimal | None
+    tenant_subscription_count: int | None
     products: list[ProductRead] = []
 
 
@@ -132,12 +136,13 @@ class CommodityCoverageCreate(BaseModel):
     notes: str | None = None
 
 
-class CommodityCoverageRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class CommodityCoverageRead(ReadBaseModel):
 
     id: UUID
     product_id: UUID
     commodity_id: UUID
+    commodity_name: str | None
+    category_name: str | None
     coverage_depth: CommodityCoverageDepth
     notes: str | None
 
@@ -147,12 +152,13 @@ class GeographyCoverageCreate(BaseModel):
     coverage_depth: GeographyCoverageDepth = GeographyCoverageDepth.STANDARD
 
 
-class GeographyCoverageRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class GeographyCoverageRead(ReadBaseModel):
 
     id: UUID
     product_id: UUID
     geography_id: UUID
+    geography_name: str | None
+    region_name: str | None
     coverage_depth: GeographyCoverageDepth
 
 
@@ -160,15 +166,15 @@ class DatatypeCoverageCreate(BaseModel):
     data_type_id: UUID
 
 
-class DatatypeCoverageRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class DatatypeCoverageRead(ReadBaseModel):
 
     id: UUID
     product_id: UUID
     data_type_id: UUID
+    data_type_name: str | None
 
 
-class ProductCoverageRead(BaseModel):
+class ProductCoverageRead(ReadBaseModel):
     commodity_coverages: list[CommodityCoverageRead] = []
     geography_coverages: list[GeographyCoverageRead] = []
     datatype_coverages: list[DatatypeCoverageRead] = []
@@ -177,6 +183,9 @@ class ProductCoverageRead(BaseModel):
 class ProductDetailRead(ProductRead):
     """Product with embedded coverage."""
 
+    commodity_coverage_count: int
+    geography_coverage_count: int
+    datatype_coverage_count: int
     commodity_coverages: list[CommodityCoverageRead] = []
     geography_coverages: list[GeographyCoverageRead] = []
     datatype_coverages: list[DatatypeCoverageRead] = []
@@ -190,8 +199,7 @@ class TenantVendorNoteCreate(BaseModel):
     note_content: str = Field(..., min_length=1)
 
 
-class TenantVendorNoteRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class TenantVendorNoteRead(ReadBaseModel):
 
     note_id: UUID
     tenant_id: UUID
@@ -199,5 +207,6 @@ class TenantVendorNoteRead(BaseModel):
     note_type: VendorNoteType
     note_content: str
     created_by: UUID
+    created_by_name: str | None
     created_at: datetime
     updated_at: datetime

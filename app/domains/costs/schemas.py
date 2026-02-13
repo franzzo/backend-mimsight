@@ -68,7 +68,9 @@ class PerUserCostRead(ApiResponseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
+    business_unit_name: str
     annual_cost: Decimal
+    currency_code: str
     licensed_seats: int
     actual_users: int | None
     cost_per_licensed_seat: Decimal
@@ -84,12 +86,13 @@ class NormalisedCostRead(ApiResponseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
-    original_annual_cost: Decimal
+    business_unit_name: str
+    original_cost: Decimal
     original_currency: str
-    normalised_annual_cost: Decimal | None = None
+    normalised_cost: Decimal
     reporting_currency: str
-    fx_rate: Decimal | None = None
-    fx_rate_source: str
+    fx_rate: Decimal
+    pct_of_total: Decimal
 
 
 # ─── Optimisation Opportunity (R-CST-05) ──────────────────────────────────

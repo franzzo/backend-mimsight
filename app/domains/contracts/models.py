@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     Uuid,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -97,6 +98,23 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         back_populates="contract", lazy="selectin",
     )
 
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name."""
+        return self.vendor.vendor_name if self.vendor else None
+
+    @hybrid_property
+    def subscription_count(self) -> int:
+        """Count of subscriptions under this contract."""
+        return len(self.subscriptions) if self.subscriptions else 0
+
+    @hybrid_property
+    def total_subscription_cost(self) -> Decimal:
+        """Total annual cost of all subscriptions under this contract."""
+        if not self.subscriptions:
+            return Decimal("0")
+        return sum(sub.annual_cost for sub in self.subscriptions)
+
 
 class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "subscriptions"
@@ -159,6 +177,38 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     usage_records: Mapped[list["UsageRecord"]] = relationship(  # noqa: F821
         back_populates="subscription", lazy="selectin",
     )
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via product relationship."""
+        if self.product and self.product.vendor:
+            return self.product.vendor.vendor_name
+        return None
+
+    @hybrid_property
+    def product_name(self) -> str | None:
+        """Denormalized product name."""
+        return self.product.product_name if self.product else None
+
+    @hybrid_property
+    def business_unit_name(self) -> str | None:
+        """Denormalized business unit name."""
+        return self.business_unit.unit_name if self.business_unit else None
+
+    @hybrid_property
+    def contract_reference(self) -> str | None:
+        """Denormalized contract reference via contract relationship."""
+        return self.contract.contract_reference if self.contract else None
+
+    @hybrid_property
+    def contract_end_date(self) -> date | None:
+        """Denormalized contract end date via contract relationship."""
+        return self.contract.contract_end_date if self.contract else None
+
+    @hybrid_property
+    def auto_renewal(self) -> bool | None:
+        """Denormalized auto renewal flag via contract relationship."""
+        return self.contract.auto_renewal if self.contract else None
 
 
 class SubscriptionCostHistory(TenantScopedMixin, Base):
