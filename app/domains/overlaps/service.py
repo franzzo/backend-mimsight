@@ -210,6 +210,10 @@ async def get_overlap_detail(
 
     # Build coverage breakdown from eagerly-loaded coverage relations
     coverage_breakdown = None
+    shared_commodities: list[str] = []
+    shared_geographies: list[str] = []
+    shared_data_types: list[str] = []
+
     if product_a and product_b:
         a_commodity_ids = frozenset(
             c.commodity_id for c in (product_a.commodity_coverages or [])
@@ -230,10 +234,14 @@ async def get_overlap_detail(
             c.data_type_id for c in (product_b.datatype_coverages or [])
         )
 
+        shared_commodity_ids = sorted(a_commodity_ids & b_commodity_ids)
+        shared_geography_ids = sorted(a_geography_ids & b_geography_ids)
+        shared_datatype_ids = sorted(a_datatype_ids & b_datatype_ids)
+
         coverage_breakdown = CoverageBreakdown(
-            shared_commodity_ids=sorted(a_commodity_ids & b_commodity_ids),
-            shared_geography_ids=sorted(a_geography_ids & b_geography_ids),
-            shared_datatype_ids=sorted(a_datatype_ids & b_datatype_ids),
+            shared_commodity_ids=shared_commodity_ids,
+            shared_geography_ids=shared_geography_ids,
+            shared_datatype_ids=shared_datatype_ids,
             product_a_commodity_count=len(a_commodity_ids),
             product_a_geography_count=len(a_geography_ids),
             product_a_datatype_count=len(a_datatype_ids),
@@ -241,6 +249,33 @@ async def get_overlap_detail(
             product_b_geography_count=len(b_geography_ids),
             product_b_datatype_count=len(b_datatype_ids),
         )
+
+        # Fetch names for frontend compatibility (flat arrays of strings)
+        from app.shared.models import Commodity, DataType, Geography
+
+        if shared_commodity_ids:
+            comm_result = await session.execute(
+                sa_select(Commodity.commodity_name)
+                .where(Commodity.commodity_id.in_(shared_commodity_ids))
+                .order_by(Commodity.commodity_name)
+            )
+            shared_commodities = [row[0] for row in comm_result.all()]
+
+        if shared_geography_ids:
+            geo_result = await session.execute(
+                sa_select(Geography.geography_name)
+                .where(Geography.geography_id.in_(shared_geography_ids))
+                .order_by(Geography.geography_name)
+            )
+            shared_geographies = [row[0] for row in geo_result.all()]
+
+        if shared_datatype_ids:
+            dt_result = await session.execute(
+                sa_select(DataType.data_type_name)
+                .where(DataType.data_type_id.in_(shared_datatype_ids))
+                .order_by(DataType.data_type_name)
+            )
+            shared_data_types = [row[0] for row in dt_result.all()]
 
     return OverlapDetailRead.model_validate(
         overlap,
@@ -250,6 +285,9 @@ async def get_overlap_detail(
             "product_b_name": product_b.product_name if product_b else None,
             "vendor_a_name": product_a.vendor.vendor_name if product_a and product_a.vendor else None,
             "vendor_b_name": product_b.vendor.vendor_name if product_b and product_b.vendor else None,
+            "shared_commodities": shared_commodities,
+            "shared_geographies": shared_geographies,
+            "shared_data_types": shared_data_types,
             "coverage_breakdown": coverage_breakdown,
         },
     )

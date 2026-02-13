@@ -60,6 +60,11 @@ class OverlapDetailRead(OverlapRead):
     product_b_name: str | None = None
     vendor_a_name: str | None = None
     vendor_b_name: str | None = None
+    # Flat shared coverage arrays (frontend compatibility - names not IDs)
+    shared_commodities: list[str] = []
+    shared_geographies: list[str] = []
+    shared_data_types: list[str] = []
+    # Detailed breakdown (backend native format - includes IDs and counts)
     coverage_breakdown: CoverageBreakdown | None = None
 
 
