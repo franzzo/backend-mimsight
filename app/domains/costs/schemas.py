@@ -54,6 +54,14 @@ class CostSummaryRead(ApiResponseModel):
     total_annual_spend: Decimal
     reporting_currency: str
     fx_rate_source: str
+    # Flat summary fields (frontend compatibility)
+    vendor_count: int
+    subscription_count: int
+    average_cost_per_subscription: Decimal
+    average_cost_per_vendor: Decimal
+    average_cost_per_seat: Decimal | None = None
+    optimisation_opportunity_pct: Decimal
+    # Detailed breakdowns (backend native format)
     vendor_breakdown: list[SpendSummaryByVendor]
     bu_breakdown: list[SpendSummaryByBU]
     # R-CST-01: Track subscriptions that could not be normalised (missing FX rate)

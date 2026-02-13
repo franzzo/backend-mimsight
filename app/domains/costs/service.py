@@ -226,10 +226,50 @@ async def get_cost_summary(
         for b in bu_agg.values()
     ]
 
+    # Calculate flat summary fields for frontend compatibility
+    vendor_count = len(vendor_agg)
+    subscription_count = len(normalised_costs)  # Only successfully normalised subscriptions
+
+    average_cost_per_subscription = (
+        (total_annual_spend / subscription_count).quantize(Decimal("0.01"))
+        if subscription_count > 0
+        else Decimal("0")
+    )
+
+    average_cost_per_vendor = (
+        (total_annual_spend / vendor_count).quantize(Decimal("0.01"))
+        if vendor_count > 0
+        else Decimal("0")
+    )
+
+    # Calculate average cost per seat (only for subscriptions with licensed_seats)
+    total_seats = 0
+    total_cost_with_seats = Decimal("0")
+    for sub in all_subs:
+        if sub.subscription_id in normalised_costs and sub.licensed_seats is not None and sub.licensed_seats > 0:
+            total_seats += sub.licensed_seats
+            total_cost_with_seats += normalised_costs[sub.subscription_id]
+
+    average_cost_per_seat = (
+        (total_cost_with_seats / total_seats).quantize(Decimal("0.01"))
+        if total_seats > 0
+        else None
+    )
+
+    # Get optimisation opportunity percentage
+    optimisation_result = await get_optimisation_opportunity(session, current_user)
+    optimisation_opportunity_pct = optimisation_result.optimisation_opportunity_pct
+
     return CostSummaryRead(
         total_annual_spend=total_annual_spend,
         reporting_currency=reporting_currency,
         fx_rate_source=config.fx_rate_source.value,
+        vendor_count=vendor_count,
+        subscription_count=subscription_count,
+        average_cost_per_subscription=average_cost_per_subscription,
+        average_cost_per_vendor=average_cost_per_vendor,
+        average_cost_per_seat=average_cost_per_seat,
+        optimisation_opportunity_pct=optimisation_opportunity_pct,
         vendor_breakdown=vendor_breakdown,
         bu_breakdown=bu_breakdown,
         unconverted_count=unconverted_count,
