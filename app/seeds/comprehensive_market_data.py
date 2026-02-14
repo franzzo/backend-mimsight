@@ -40,7 +40,7 @@ from app.shared.enums import (
     VendorType, ProductCategory, UpdateFrequency, PricingModel,
     ContractStatus, SubscriptionStatus, PaymentFrequency,
     UsageType, DataSource, ConfidenceLevel,
-    CostAllocationMethod
+    CostAllocationMethod, CostChangeReason
 )
 
 
@@ -778,6 +778,70 @@ class ComprehensiveDataSeeder:
 
         logger.info("Created %d usage records", usage_count)
 
+    async def seed_cost_history_data(self, session: AsyncSession):
+        """Add quarterly cost history for trend analysis"""
+        logger.info("Seeding subscription cost history...")
+
+        subscriptions_result = await session.execute(
+            select(Subscription).where(Subscription.tenant_id == self.tenant_id)
+        )
+        subscriptions = subscriptions_result.scalars().all()
+
+        cost_history_count = 0
+        for subscription in subscriptions:
+            # Create quarterly cost history for past 4 quarters (1 year)
+            # This enables the "Spend Trend" chart to display data
+            for quarter_offset in range(4):
+                # Calculate quarter boundaries
+                # quarter_offset=0 is current quarter, 1 is previous quarter, etc.
+                months_back = 3 * quarter_offset
+                quarter_end = date.today() - timedelta(days=30 * months_back)
+                quarter_start = quarter_end - timedelta(days=90)
+
+                # Simulate realistic cost variations:
+                # - Small price increases over time (escalation clauses)
+                # - Random fluctuations for seat changes or scope adjustments
+                import random
+                from decimal import Decimal
+
+                # Older quarters have slightly lower costs (3-5% annual escalation)
+                escalation_factor = Decimal(str(1.0 - (quarter_offset * 0.01)))  # 1% per quarter decline going back
+
+                # Add small random variation (±3%)
+                random_variation = Decimal(str(1.0 + random.uniform(-0.03, 0.03)))
+
+                quarterly_cost = subscription.annual_cost * escalation_factor * random_variation
+
+                # Determine change reason based on quarter
+                if quarter_offset == 3:
+                    # Oldest quarter = initial cost
+                    change_reason = CostChangeReason.NEW
+                elif quarter_offset == 2:
+                    # Mid-year renewal/renegotiation
+                    change_reason = CostChangeReason.RENEWAL
+                else:
+                    # Recent quarters = escalation or scope changes
+                    change_reason = random.choice([
+                        CostChangeReason.ESCALATION,
+                        CostChangeReason.SCOPE_CHANGE,
+                    ])
+
+                cost_history = SubscriptionCostHistory(
+                    cost_history_id=uuid.uuid4(),
+                    tenant_id=self.tenant_id,
+                    subscription_id=subscription.subscription_id,
+                    period_start=quarter_start,
+                    period_end=quarter_end,
+                    annual_cost=quarterly_cost,
+                    currency_code=subscription.currency_code,
+                    change_reason=change_reason,
+                )
+                session.add(cost_history)
+                cost_history_count += 1
+
+        logger.info("Created %d cost history records across %d quarters",
+                   cost_history_count, 4)
+
     async def run_all(self):
         """Execute all seeding operations"""
         logger.info("=" * 70)
@@ -791,6 +855,7 @@ class ComprehensiveDataSeeder:
                 await self.seed_tenant_and_business_units(session)
                 await self.seed_users(session)
                 await self.seed_contracts_and_subscriptions(session)
+                await self.seed_cost_history_data(session)
                 await self.seed_usage_data(session)
 
                 await session.commit()
@@ -806,6 +871,8 @@ class ComprehensiveDataSeeder:
                 logger.info("  Users: %d", len(self.mappings['users']))
                 logger.info("  Contracts: %d", len(self.mappings['contracts']))
                 logger.info("  Subscriptions: %d", len(self.mappings['subscriptions']))
+                logger.info("  Cost History Records: ~%d (4 quarters per subscription)",
+                           len(self.mappings['subscriptions']) * 4)
                 logger.info("Database now contains realistic commodity trading data")
                 logger.info("=" * 70)
 
