@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import settings
 from app.core.database import Base
+from app.core.logging_config import get_logger, setup_logging
 from app.domains.tenants.models import Role
 from app.shared.reference_data import (
     Commodity,
@@ -17,6 +18,8 @@ from app.shared.reference_data import (
     Geography,
     GeographyRegion,
 )
+
+logger = get_logger(__name__)
 
 
 # ─── Commodity Categories & Commodities ──────────────────────────────────────
@@ -282,7 +285,7 @@ SYSTEM_ROLES: list[tuple[str, str]] = [
 async def _seed_commodities(session: AsyncSession) -> None:
     existing = (await session.execute(select(CommodityCategory.category_code))).scalars().all()
     if existing:
-        print(f"  Commodity categories already seeded ({len(existing)} found), skipping.")
+        logger.info("Commodity categories already seeded (%d found), skipping", len(existing))
         return
 
     for (cat_code, cat_name), commodities in COMMODITY_DATA.items():
@@ -303,13 +306,13 @@ async def _seed_commodities(session: AsyncSession) -> None:
             ))
     await session.flush()
     total_comm = sum(len(v) for v in COMMODITY_DATA.values())
-    print(f"  Seeded {len(COMMODITY_DATA)} commodity categories, {total_comm} commodities.")
+    logger.info("Seeded %d commodity categories, %d commodities", len(COMMODITY_DATA), total_comm)
 
 
 async def _seed_geographies(session: AsyncSession) -> None:
     existing = (await session.execute(select(GeographyRegion.region_code))).scalars().all()
     if existing:
-        print(f"  Geography regions already seeded ({len(existing)} found), skipping.")
+        logger.info("Geography regions already seeded (%d found), skipping", len(existing))
         return
 
     for (reg_code, reg_name), sub_regions in GEOGRAPHY_DATA.items():
@@ -328,13 +331,13 @@ async def _seed_geographies(session: AsyncSession) -> None:
             ))
     await session.flush()
     total_geo = sum(len(v) for v in GEOGRAPHY_DATA.values())
-    print(f"  Seeded {len(GEOGRAPHY_DATA)} geography regions, {total_geo} sub-regions.")
+    logger.info("Seeded %d geography regions, %d sub-regions", len(GEOGRAPHY_DATA), total_geo)
 
 
 async def _seed_data_types(session: AsyncSession) -> None:
     existing = (await session.execute(select(DataType.type_code))).scalars().all()
     if existing:
-        print(f"  Data types already seeded ({len(existing)} found), skipping.")
+        logger.info("Data types already seeded (%d found), skipping", len(existing))
         return
 
     for code, name, description in DATA_TYPES:
@@ -345,13 +348,13 @@ async def _seed_data_types(session: AsyncSession) -> None:
             type_description=description,
         ))
     await session.flush()
-    print(f"  Seeded {len(DATA_TYPES)} data types.")
+    logger.info("Seeded %d data types", len(DATA_TYPES))
 
 
 async def _seed_roles(session: AsyncSession) -> None:
     existing = (await session.execute(select(Role.role_name))).scalars().all()
     if existing:
-        print(f"  Roles already seeded ({len(existing)} found), skipping.")
+        logger.info("Roles already seeded (%d found), skipping", len(existing))
         return
 
     for name, description in SYSTEM_ROLES:
@@ -362,15 +365,16 @@ async def _seed_roles(session: AsyncSession) -> None:
             is_system_role=True,
         ))
     await session.flush()
-    print(f"  Seeded {len(SYSTEM_ROLES)} system roles.")
+    logger.info("Seeded %d system roles", len(SYSTEM_ROLES))
 
 
 async def seed_all() -> None:
     """Run all seed functions."""
+    setup_logging()
     engine = create_async_engine(settings.async_database_url)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    print("Seeding reference data...")
+    logger.info("Seeding reference data...")
     async with factory() as session:
         async with session.begin():
             await _seed_commodities(session)
@@ -378,7 +382,7 @@ async def seed_all() -> None:
             await _seed_data_types(session)
             await _seed_roles(session)
     await engine.dispose()
-    print("Seeding complete.")
+    logger.info("Seeding complete")
 
 
 if __name__ == "__main__":

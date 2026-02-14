@@ -12,7 +12,6 @@ On-demand jobs:
   - recompute_overlaps_task: Triggered by subscription changes
 """
 
-import logging
 from datetime import date, timedelta
 from uuid import UUID
 
@@ -21,8 +20,9 @@ from arq.connections import RedisSettings
 
 from app.core.config import settings
 from app.core.database import async_session_factory, get_tenant_session
+from app.core.logging_config import get_logger, set_log_context, setup_logging
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # ─── Helper: tenant-scoped session for worker tasks ──────────────────────────
@@ -57,6 +57,7 @@ async def daily_renewal_check(ctx: dict) -> dict:
 
     for tenant_id in tenant_ids:
         try:
+            set_log_context(tenant_id=str(tenant_id))
             session = await _get_worker_session(tenant_id)
             try:
                 from app.domains.tenants.service import get_configuration
@@ -79,8 +80,8 @@ async def daily_renewal_check(ctx: dict) -> dict:
                 await session.commit()
             finally:
                 await session.close()
-        except Exception:
-            logger.exception("Renewal check failed for tenant %s", tenant_id)
+        except Exception as e:
+            logger.error("Renewal check failed: %s", str(e))
 
     return {
         "tenants_processed": len(tenant_ids),
@@ -111,6 +112,7 @@ async def daily_usage_decline_check(ctx: dict) -> dict:
 
     for tenant_id in tenant_ids:
         try:
+            set_log_context(tenant_id=str(tenant_id))
             session = await _get_worker_session(tenant_id)
             try:
                 from app.domains.tenants.service import get_configuration
@@ -131,8 +133,8 @@ async def daily_usage_decline_check(ctx: dict) -> dict:
                 await session.commit()
             finally:
                 await session.close()
-        except Exception:
-            logger.exception("Usage decline check failed for tenant %s", tenant_id)
+        except Exception as e:
+            logger.error("Usage decline check failed: %s", str(e))
 
     return {
         "tenants_processed": len(tenant_ids),
@@ -167,6 +169,7 @@ async def daily_contract_status_update(ctx: dict) -> dict:
     total_updated = 0
     for tenant_id in tenant_ids:
         try:
+            set_log_context(tenant_id=str(tenant_id))
             session = await _get_worker_session(tenant_id)
             try:
                 result = await session.execute(
@@ -185,10 +188,8 @@ async def daily_contract_status_update(ctx: dict) -> dict:
                 await session.commit()
             finally:
                 await session.close()
-        except Exception:
-            logger.exception(
-                "Contract status update failed for tenant %s", tenant_id
-            )
+        except Exception as e:
+            logger.error("Contract status update failed: %s", str(e))
 
     return {
         "tenants_processed": len(tenant_ids),
@@ -201,14 +202,16 @@ async def daily_contract_status_update(ctx: dict) -> dict:
 
 async def generate_report_task(ctx: dict, export_id: str, tenant_id: str) -> dict:
     """Generate a report file (CSV or PDF). Enqueued by report export endpoint."""
+    set_log_context(tenant_id=tenant_id, export_id=export_id)
     session = await _get_worker_session(UUID(tenant_id))
     try:
         from app.domains.reporting.service import generate_report
         await generate_report(session, UUID(export_id), UUID(tenant_id))
         await session.commit()
+        logger.info("Report generated successfully")
         return {"export_id": export_id, "status": "completed"}
-    except Exception:
-        logger.exception("Report generation failed: %s", export_id)
+    except Exception as e:
+        logger.error("Report generation failed: %s", str(e))
         await session.rollback()
         return {"export_id": export_id, "status": "failed"}
     finally:
@@ -220,6 +223,7 @@ async def generate_report_task(ctx: dict, export_id: str, tenant_id: str) -> dic
 
 async def recompute_overlaps_task(ctx: dict, tenant_id: str) -> dict:
     """Trigger full overlap recomputation for a tenant."""
+    set_log_context(tenant_id=tenant_id)
     session = await _get_worker_session(UUID(tenant_id))
     try:
         from app.domains.overlaps.service import compute_overlaps
@@ -235,9 +239,10 @@ async def recompute_overlaps_task(ctx: dict, tenant_id: str) -> dict:
 
         result = await compute_overlaps(session, user)
         await session.commit()
+        logger.info("Overlaps recomputed: %d found", result)
         return {"tenant_id": tenant_id, "overlaps_computed": result}
-    except Exception:
-        logger.exception("Overlap recomputation failed: %s", tenant_id)
+    except Exception as e:
+        logger.error("Overlap recomputation failed: %s", str(e))
         await session.rollback()
         return {"tenant_id": tenant_id, "status": "failed"}
     finally:
@@ -249,12 +254,13 @@ async def recompute_overlaps_task(ctx: dict, tenant_id: str) -> dict:
 
 async def startup(ctx: dict) -> None:
     """Worker startup — log initialization."""
-    logger.info("arq worker started")
+    setup_logging()
+    logger.info("Worker started")
 
 
 async def shutdown(ctx: dict) -> None:
     """Worker shutdown — cleanup."""
-    logger.info("arq worker shutting down")
+    logger.info("Worker shutting down")
 
 
 # ─── Worker Settings ─────────────────────────────────────────────────────────

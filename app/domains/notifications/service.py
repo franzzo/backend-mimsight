@@ -6,7 +6,6 @@ Business rules implemented:
   R-NOT-03  Escalation
 """
 
-import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
@@ -16,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import EntityNotFound
+from app.core.logging_config import get_logger
 from app.core.security import CurrentUser
 from app.domains.notifications import repository as repo
 from app.domains.notifications.models import Notification
@@ -30,7 +30,7 @@ from app.shared.enums import (
     NotificationType,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # ─── R-NOT-01: Priority Classification ───────────────────────────────────────
@@ -54,12 +54,7 @@ def classify_priority(
     # CRITICAL triggers
     if notification_type == NotificationType.NOTICE_DEADLINE_APPROACHING:
         if days_until_event is None:
-            # NEW-17 fix: log warning when days_until_event is missing
-            logger.warning(
-                "classify_priority: days_until_event is None for %s — "
-                "defaulting to HIGH (data quality issue)",
-                notification_type.value,
-            )
+            logger.warning("Missing days_until_event for %s, defaulting to HIGH", notification_type.value)
             return AlertPriority.HIGH
         if days_until_event < 7:
             return AlertPriority.CRITICAL
@@ -74,12 +69,7 @@ def classify_priority(
         if entity_value is not None and entity_value > Decimal("100000"):
             return AlertPriority.CRITICAL
         if days_until_event is None:
-            # NEW-17 fix: log warning when days_until_event is missing
-            logger.warning(
-                "classify_priority: days_until_event is None for %s — "
-                "defaulting to HIGH (data quality issue)",
-                notification_type.value,
-            )
+            logger.warning("Missing days_until_event for %s, defaulting to HIGH", notification_type.value)
             return AlertPriority.HIGH
         if days_until_event < 7:
             return AlertPriority.CRITICAL
@@ -788,18 +778,10 @@ async def _resolve_next_milestone_date(
         )
         contract_id = result.scalar_one_or_none()
         if contract_id is None:
-            logger.warning(
-                "Snooze 'until next milestone': no contract found for "
-                "subscription %s — falling back to 30 days",
-                entity_id,
-            )
+            logger.warning("No contract found for subscription %s, falling back to 30 days", entity_id)
             return default_fallback
     else:
-        logger.warning(
-            "Snooze 'until next milestone': unsupported entity_type=%s "
-            "for entity %s — falling back to 30 days",
-            entity_type, entity_id,
-        )
+        logger.warning("Unsupported entity_type=%s for snooze milestone, falling back to 30 days", entity_type)
         return default_fallback
 
     result = await session.execute(
@@ -823,16 +805,8 @@ async def _resolve_next_milestone_date(
     )
     end_date = contract_result.scalar_one_or_none()
     if end_date is not None and end_date > today:
-        logger.info(
-            "Snooze 'until next milestone': no milestones for contract %s — "
-            "using contract end date %s instead",
-            contract_id, end_date,
-        )
+        logger.info("Using contract end date %s for snooze (no milestones found)", end_date)
         return end_date
 
-    logger.warning(
-        "Snooze 'until next milestone': no milestones or future end date "
-        "for contract %s — falling back to 30 days",
-        contract_id,
-    )
+    logger.warning("No milestones or end date for contract %s, falling back to 30 days", contract_id)
     return default_fallback

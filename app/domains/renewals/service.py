@@ -11,15 +11,14 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-import logging
-
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-logger = logging.getLogger(__name__)
-
 from app.core.exceptions import EntityNotFound
+from app.core.logging_config import get_logger
+
+logger = get_logger(__name__)
 from app.core.security import CurrentUser
 from app.domains.renewals import repository as repo
 from app.domains.renewals.models import RenewalMilestone
@@ -167,10 +166,7 @@ async def _try_create_milestone(
             await repo.create_milestone(session, milestone)
         return True
     except IntegrityError:
-        logger.debug(
-            "Duplicate milestone skipped: contract=%s type=%s date=%s",
-            milestone.contract_id, milestone.milestone_type, milestone.milestone_date,
-        )
+        logger.debug("Duplicate milestone skipped: %s on %s", milestone.milestone_type, milestone.milestone_date)
         return False
 
 

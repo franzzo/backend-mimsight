@@ -9,15 +9,15 @@ cross-user data leakage within a tenant (R-ACC-02).
 
 import hashlib
 import json
-import logging
 from typing import Any
 from uuid import UUID
 
 import redis.asyncio as redis
 
 from app.core.config import settings
+from app.core.logging_config import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _redis_pool: redis.Redis | None = None
 
@@ -59,8 +59,8 @@ async def get_cached(
         data = await r.get(_cache_key(tenant_id, endpoint, bu_scope_hash))
         if data:
             return json.loads(data)
-    except Exception:
-        logger.warning("Redis cache read failed for %s:%s", tenant_id, endpoint, exc_info=True)
+    except Exception as e:
+        logger.warning("Cache read failed [%s:%s]: %s", tenant_id, endpoint, str(e))
     return None
 
 
@@ -75,8 +75,8 @@ async def set_cached(
             CACHE_TTL_SECONDS,
             json.dumps(data, default=str),
         )
-    except Exception:
-        logger.warning("Redis cache write failed for %s:%s", tenant_id, endpoint, exc_info=True)
+    except Exception as e:
+        logger.warning("Cache write failed [%s:%s]: %s", tenant_id, endpoint, str(e))
 
 
 async def invalidate_dashboard(tenant_id: UUID) -> None:
@@ -91,8 +91,9 @@ async def invalidate_dashboard(tenant_id: UUID) -> None:
             keys.append(key)
         if keys:
             await r.delete(*keys)
-    except Exception:
-        logger.warning("Redis cache invalidation failed for tenant %s", tenant_id, exc_info=True)
+            logger.debug("Cache invalidated: %d keys for tenant %s", len(keys), tenant_id)
+    except Exception as e:
+        logger.warning("Cache invalidation failed [%s]: %s", tenant_id, str(e))
 
 
 async def close_redis() -> None:

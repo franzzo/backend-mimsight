@@ -1,7 +1,11 @@
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from uuid import uuid4
+
 from app.core.config import settings
+from app.core.logging_config import clear_log_context, set_log_context, setup_logging
 from app.core.exceptions import (
     DomainException,
     EntityNotFound,
@@ -31,11 +35,26 @@ from app.shared.reference_router import router as reference_router
 
 
 def create_app() -> FastAPI:
+    # Initialize logging first
+    setup_logging()
+
     app = FastAPI(
         title="Market Intelligence Subscription Management",
         version="0.5.0",
         docs_url="/docs" if settings.app_debug else None,
         redoc_url="/redoc" if settings.app_debug else None,
+    )
+
+    # --- CORS Configuration ---------------------------------------------------
+    # Enable Cross-Origin Resource Sharing (CORS) to allow the Next.js frontend
+    # to communicate with this API. Handles preflight OPTIONS requests and adds
+    # appropriate CORS headers. Configure via CORS_ORIGINS env variable.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=settings.cors_allow_credentials,
+        allow_methods=["*"],  # Allow all HTTP methods (GET, POST, PUT, PATCH, DELETE, OPTIONS)
+        allow_headers=["*"],  # Allow all headers (Authorization, Content-Type, etc.)
     )
 
     # --- Exception handlers ---------------------------------------------------
@@ -62,11 +81,22 @@ def create_app() -> FastAPI:
     async def audit_context_middleware(request: Request, call_next):
         """Populate request-scoped context vars so write_audit_log can
         capture ip_address and user_agent without service-layer coupling."""
+        # Generate unique request ID for tracing
+        request_id = str(uuid4())
+        set_log_context(request_id=request_id, path=request.url.path)
+
+        # Set audit context
         audit_ip_ctx.set(
             request.client.host if request.client else None,
         )
         audit_ua_ctx.set(request.headers.get("user-agent"))
-        return await call_next(request)
+
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            clear_log_context()
 
     # --- Routers --------------------------------------------------------------
 

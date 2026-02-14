@@ -10,7 +10,6 @@ BUSINESS_UNIT_VIEWER users only see data for their assigned BUs.
 import asyncio
 import csv
 import io
-import logging
 import os
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -24,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import EntityNotFound
+from app.core.logging_config import get_logger
 from app.core.permissions import get_user_business_unit_filter
 from app.core.security import CurrentUser
 from app.domains.reporting import repository as repo
@@ -56,7 +56,7 @@ from app.domains.tenants.service import get_configuration, get_tenant
 from app.shared.audit import write_audit_log
 from app.shared.enums import ReportFormat, ReportStatus, ReportType
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # ─── Template engine ─────────────────────────────────────────────────────────
@@ -586,7 +586,7 @@ async def generate_report(
         })
 
     except Exception as e:
-        logger.exception("Report generation failed for %s", export_id)
+        logger.error("Report generation failed [%s]: %s", export_id, str(e))
         await repo.update_report_export(session, export, {
             "status": ReportStatus.FAILED,
             "error_message": str(e),

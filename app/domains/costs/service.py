@@ -7,16 +7,16 @@ Business rules implemented:
 - R-CST-05: Total optimisation opportunity (seat + consolidation + dormant)
 """
 
-import logging
 from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-logger = logging.getLogger(__name__)
-
+from app.core.logging_config import get_logger
 from app.core.security import CurrentUser
+
+logger = get_logger(__name__)
 from app.domains.costs import repository as repo
 from app.domains.costs.models import TenantFxRate
 from app.domains.costs.schemas import (
@@ -155,10 +155,8 @@ async def get_cost_summary(
             unconverted_count += 1
             unconverted_currencies.add(sub.currency_code)
             logger.warning(
-                "FX conversion failed for subscription %s: %s %s -> %s (missing rate). "
-                "Excluded from normalised aggregates.",
-                sub.subscription_id, sub.annual_cost, sub.currency_code,
-                reporting_currency,
+                "FX conversion failed: %s %s -> %s (missing rate), excluding from aggregates",
+                sub.currency_code, sub.annual_cost, reporting_currency
             )
 
     # Aggregate by vendor (only successfully normalised subscriptions)
@@ -449,10 +447,7 @@ async def _normalise_sub_cost(
     )
     if normalised is not None:
         return normalised, True
-    logger.warning(
-        "FX conversion failed for subscription %s: %s %s -> %s (missing rate)",
-        sub.subscription_id, sub.annual_cost, sub.currency_code, reporting_currency,
-    )
+    logger.warning("FX conversion failed: %s -> %s (missing rate)", sub.currency_code, reporting_currency)
     if unconverted_currencies is not None:
         unconverted_currencies.add(sub.currency_code)
     return None, False

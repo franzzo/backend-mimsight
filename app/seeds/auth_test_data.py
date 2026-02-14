@@ -19,7 +19,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.core.logging_config import get_logger, setup_logging
 from app.core.security import hash_password
+
+logger = get_logger(__name__)
 from app.domains.tenants.models import (
     BusinessUnit,
     Role,
@@ -46,6 +49,7 @@ DEFAULT_PASSWORD = "TestPass123!"
 
 
 async def seed_auth_test_data() -> None:
+    setup_logging()
     engine = create_async_engine(settings.async_database_url)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -58,7 +62,7 @@ async def seed_auth_test_data() -> None:
                 )
             ).scalar_one_or_none()
             if existing:
-                print("Auth test data already seeded, skipping.")
+                logger.info("Auth test data already seeded, skipping")
                 await engine.dispose()
                 return
 
@@ -67,7 +71,7 @@ async def seed_auth_test_data() -> None:
             roles = {r.role_name: r.role_id for r in roles_result.scalars().all()}
 
             if "TENANT_ADMIN" not in roles:
-                print("ERROR: System roles not seeded yet. Run reference_data seed first.")
+                logger.error("System roles not seeded yet. Run reference_data seed first")
                 await engine.dispose()
                 return
 
@@ -162,12 +166,12 @@ async def seed_auth_test_data() -> None:
             session.add(user_b_admin)
 
     await engine.dispose()
-    print("Auth test data seeded successfully.")
-    print(f"  Tenant A: {TENANT_A_ID} (Acme Energy Corp)")
-    print(f"    Admin:  admin@acme-energy.com / {DEFAULT_PASSWORD}")
-    print(f"    Viewer: james@acme-energy.com / {DEFAULT_PASSWORD}")
-    print(f"  Tenant B: {TENANT_B_ID} (Globex Mining Ltd)")
-    print(f"    Admin:  admin@globex-mining.com / {DEFAULT_PASSWORD}")
+    logger.info("Auth test data seeded successfully")
+    logger.info("Tenant A: %s (Acme Energy Corp)", TENANT_A_ID)
+    logger.info("  Admin:  admin@acme-energy.com / %s", DEFAULT_PASSWORD)
+    logger.info("  Viewer: james@acme-energy.com / %s", DEFAULT_PASSWORD)
+    logger.info("Tenant B: %s (Globex Mining Ltd)", TENANT_B_ID)
+    logger.info("  Admin:  admin@globex-mining.com / %s", DEFAULT_PASSWORD)
 
 
 if __name__ == "__main__":
