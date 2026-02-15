@@ -1,4 +1,4 @@
-"""Pydantic v2 schemas for Contract, Subscription, SubscriptionCostHistory."""
+"""Pydantic v2 schemas for Contract, Subscription, SubscriptionCostHistory, SubscriptionUserAssignment."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.shared.schemas import ReadBaseModel
 
 from app.shared.enums import (
+    AccessFrequency,
     ContractStatus,
     CostAllocationMethod,
     CostChangeReason,
@@ -225,3 +226,74 @@ class ContractDetailRead(ContractRead):
     subscription_count: int
     total_subscription_cost: Decimal
     subscriptions: list[SubscriptionRead] = []
+
+
+# ─── SubscriptionUserAssignment ────────────────────────────────────────────
+
+
+class SubscriptionUserAssignmentCreate(BaseModel):
+    user_identifier: str = Field(..., min_length=1, max_length=255)
+    user_name: str = Field(..., min_length=1, max_length=255)
+    user_email: str | None = Field(None, max_length=255)
+    user_department: str | None = Field(None, max_length=255)
+    business_unit_id: UUID | None = None
+    assigned_date: date
+    removed_date: date | None = None
+    last_access_date: date | None = None
+    access_frequency: AccessFrequency = AccessFrequency.NEVER
+    is_primary_user: bool = False
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.removed_date is not None and self.assigned_date is not None:
+            if self.removed_date < self.assigned_date:
+                raise ValueError("removed_date cannot be before assigned_date")
+        if self.last_access_date is not None and self.assigned_date is not None:
+            if self.last_access_date < self.assigned_date:
+                raise ValueError("last_access_date cannot be before assigned_date")
+        return self
+
+
+class SubscriptionUserAssignmentUpdate(BaseModel):
+    user_name: str | None = Field(None, min_length=1, max_length=255)
+    user_email: str | None = Field(None, max_length=255)
+    user_department: str | None = Field(None, max_length=255)
+    business_unit_id: UUID | None = None
+    assigned_date: date | None = None
+    removed_date: date | None = None
+    last_access_date: date | None = None
+    access_frequency: AccessFrequency | None = None
+    is_primary_user: bool | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.removed_date is not None and self.assigned_date is not None:
+            if self.removed_date < self.assigned_date:
+                raise ValueError("removed_date cannot be before assigned_date")
+        if self.last_access_date is not None and self.assigned_date is not None:
+            if self.last_access_date < self.assigned_date:
+                raise ValueError("last_access_date cannot be before assigned_date")
+        return self
+
+
+class SubscriptionUserAssignmentRead(ReadBaseModel):
+    assignment_id: UUID
+    tenant_id: UUID
+    subscription_id: UUID
+    subscription_product_name: str | None
+    user_identifier: str
+    user_name: str
+    user_email: str | None
+    user_department: str | None
+    business_unit_id: UUID | None
+    business_unit_name: str | None
+    assigned_date: date
+    removed_date: date | None
+    last_access_date: date | None
+    access_frequency: AccessFrequency
+    is_primary_user: bool
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime

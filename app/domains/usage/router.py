@@ -10,12 +10,16 @@ from app.core.permissions import get_user_business_unit_filter, require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.tenants import repository as tenant_repo
 from app.domains.usage import service
+from app.domains.contracts import service as contracts_service
 from app.domains.usage.schemas import (
     DormantSubscriptionRead,
     UnderUtilisedRead,
     UsageDeclineAlertRead,
     UsageRecordCreate,
     UsageRecordRead,
+    UsageMetricCreate,
+    UsageMetricRead,
+    UsageMetricUpdate,
     UtilisationSummaryRead,
 )
 from app.shared.schemas import PaginatedResponse
@@ -132,4 +136,92 @@ async def get_usage_decline_alerts(
         )
     return await service.get_usage_decline_alerts(
         session, current_user, bu_ids=bu_ids
+    )
+
+
+# ─── Usage Metrics ──────────────────────────────────────────────────────────
+
+
+@usage_router.post("/metrics", response_model=UsageMetricRead, status_code=201)
+async def create_usage_metric(
+    body: UsageMetricCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_ANALYST")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Create a usage metric with granular tracking (daily/weekly/monthly)."""
+    metric = await service.create_usage_metric(session, body, current_user)
+    await session.commit()
+    return metric
+
+
+@usage_router.get("/metrics", response_model=PaginatedResponse[UsageMetricRead])
+async def list_usage_metrics(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    subscription_id: UUID | None = None,
+    user_assignment_id: UUID | None = None,
+    period_type: str | None = None,
+    from_date: str | None = Query(None, description="Filter from date (YYYY-MM-DD)"),
+    to_date: str | None = Query(None, description="Filter to date (YYYY-MM-DD)"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List usage metrics with optional filters."""
+    from datetime import date as date_type
+    from_date_parsed = date_type.fromisoformat(from_date) if from_date else None
+    to_date_parsed = date_type.fromisoformat(to_date) if to_date else None
+
+    items, total = await service.list_usage_metrics(
+        session,
+        subscription_id=subscription_id,
+        user_assignment_id=user_assignment_id,
+        period_type=period_type,
+        from_date=from_date_parsed,
+        to_date=to_date_parsed,
+        limit=limit,
+        offset=offset,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@usage_router.get("/metrics/{metric_id}", response_model=UsageMetricRead)
+async def get_usage_metric(
+    metric_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get a single usage metric by ID."""
+    return await service.get_usage_metric(session, metric_id)
+
+
+@usage_router.patch("/metrics/{metric_id}", response_model=UsageMetricRead)
+async def update_usage_metric(
+    metric_id: UUID,
+    body: UsageMetricUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_ANALYST")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a usage metric."""
+    metric = await service.update_usage_metric(session, metric_id, body, current_user)
+    await session.commit()
+    return metric
+
+
+# ─── BU Allocation Matrix ──────────────────────────────────────────────────
+
+
+@usage_router.get("/bu-allocation-matrix", response_model=list[dict])
+async def get_bu_allocation_matrix(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get subscription × business unit allocation matrix.
+
+    Returns which business units are paying for the same subscriptions/products.
+    Each entry shows: subscription_id, business_unit_id, and user_count.
+
+    This helps identify cross-BU shared subscriptions and cost allocation patterns.
+    """
+    return await contracts_service.get_bu_allocation_matrix(
+        session, current_user.tenant_id
     )

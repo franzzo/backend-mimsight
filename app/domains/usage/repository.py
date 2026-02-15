@@ -1,4 +1,4 @@
-"""Repository layer for UsageRecord.
+"""Repository layer for UsageRecord and UsageMetric.
 
 All SQL lives here.
 """
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.domains.contracts.models import Contract, Subscription
-from app.domains.usage.models import UsageRecord
+from app.domains.usage.models import UsageRecord, UsageMetric
 
 USAGE_RECORD_SORT_COLUMNS = {
     "period_start": UsageRecord.period_start,
@@ -257,3 +257,78 @@ async def get_under_utilised_subscriptions(
 
     result = await session.execute(stmt)
     return list(result.tuples().all())
+
+
+# ─── UsageMetric CRUD ──────────────────────────────────────────────────────
+
+
+async def create_usage_metric(
+    session: AsyncSession, metric: UsageMetric
+) -> UsageMetric:
+    """Create a new usage metric."""
+    session.add(metric)
+    await session.flush()
+    await session.refresh(metric)
+    return metric
+
+
+async def get_usage_metric(
+    session: AsyncSession, metric_id: UUID
+) -> UsageMetric | None:
+    """Get a single usage metric by ID."""
+    stmt = select(UsageMetric).where(UsageMetric.metric_id == metric_id)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def update_usage_metric(
+    session: AsyncSession, metric: UsageMetric
+) -> UsageMetric:
+    """Update an existing usage metric."""
+    await session.flush()
+    await session.refresh(metric)
+    return metric
+
+
+async def list_usage_metrics(
+    session: AsyncSession,
+    *,
+    subscription_id: UUID | None = None,
+    user_assignment_id: UUID | None = None,
+    period_type: str | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[UsageMetric], int]:
+    """List usage metrics with optional filters."""
+    base = select(UsageMetric)
+    count_q = select(func.count()).select_from(UsageMetric)
+
+    if subscription_id:
+        base = base.where(UsageMetric.subscription_id == subscription_id)
+        count_q = count_q.where(UsageMetric.subscription_id == subscription_id)
+
+    if user_assignment_id:
+        base = base.where(UsageMetric.user_assignment_id == user_assignment_id)
+        count_q = count_q.where(UsageMetric.user_assignment_id == user_assignment_id)
+
+    if period_type:
+        base = base.where(UsageMetric.period_type == period_type)
+        count_q = count_q.where(UsageMetric.period_type == period_type)
+
+    if from_date:
+        base = base.where(UsageMetric.period_date >= from_date)
+        count_q = count_q.where(UsageMetric.period_date >= from_date)
+
+    if to_date:
+        base = base.where(UsageMetric.period_date <= to_date)
+        count_q = count_q.where(UsageMetric.period_date <= to_date)
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(UsageMetric.period_date.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(result.scalars().all()), total

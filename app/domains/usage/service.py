@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import EntityNotFound
@@ -18,12 +19,14 @@ from app.domains.contracts import repository as contract_repo
 from app.domains.contracts.models import Subscription
 from app.domains.tenants.service import get_configuration
 from app.domains.usage import repository as repo
-from app.domains.usage.models import UsageRecord
+from app.domains.usage.models import UsageRecord, UsageMetric
 from app.domains.usage.schemas import (
     DormantSubscriptionRead,
     UnderUtilisedRead,
     UsageDeclineAlertRead,
     UsageRecordCreate,
+    UsageMetricCreate,
+    UsageMetricUpdate,
     UtilisationSummaryRead,
 )
 from app.core.cache import invalidate_dashboard
@@ -407,3 +410,119 @@ async def get_usage_decline_alerts(
             )
 
     return results
+
+
+# ─── UsageMetric ────────────────────────────────────────────────────────────
+
+
+async def create_usage_metric(
+    session: AsyncSession,
+    data: UsageMetricCreate,
+    current_user: CurrentUser,
+) -> UsageMetric:
+    """Create a new usage metric."""
+    # Validate subscription exists
+    sub = await contract_repo.get_subscription_by_id(session, data.subscription_id)
+    if not sub:
+        raise EntityNotFound("Subscription", data.subscription_id)
+
+    # Validate user assignment if provided
+    if data.user_assignment_id:
+        from app.domains.contracts import repository as contract_repo_full
+
+        assignment = await contract_repo_full.get_user_assignment(
+            session, data.user_assignment_id
+        )
+        if not assignment:
+            raise EntityNotFound("SubscriptionUserAssignment", data.user_assignment_id)
+
+        # Validate that user assignment belongs to the same subscription
+        if assignment.subscription_id != data.subscription_id:
+            raise HTTPException(
+                status_code=400,
+                detail=f"User assignment {data.user_assignment_id} does not belong to subscription {data.subscription_id}"
+            )
+
+    metric_data = data.model_dump()
+    metric_data["tenant_id"] = current_user.tenant_id
+
+    metric = UsageMetric(**metric_data)
+    metric = await repo.create_usage_metric(session, metric)
+
+    await invalidate_dashboard(current_user.tenant_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="usage_metric.create",
+        entity_type="USAGE_METRIC",
+        entity_id=metric.metric_id,
+        new_values=model_to_dict(metric),
+    )
+    return metric
+
+
+async def get_usage_metric(
+    session: AsyncSession, metric_id: UUID
+) -> UsageMetric:
+    """Get a single usage metric."""
+    metric = await repo.get_usage_metric(session, metric_id)
+    if not metric:
+        raise EntityNotFound("UsageMetric", metric_id)
+    return metric
+
+
+async def update_usage_metric(
+    session: AsyncSession,
+    metric_id: UUID,
+    data: UsageMetricUpdate,
+    current_user: CurrentUser,
+) -> UsageMetric:
+    """Update a usage metric."""
+    metric = await get_usage_metric(session, metric_id)
+    old = model_to_dict(metric)
+
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return metric
+
+    for key, value in updates.items():
+        setattr(metric, key, value)
+
+    metric = await repo.update_usage_metric(session, metric)
+    await invalidate_dashboard(current_user.tenant_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="usage_metric.update",
+        entity_type="USAGE_METRIC",
+        entity_id=metric.metric_id,
+        old_values=old,
+        new_values=model_to_dict(metric),
+    )
+    return metric
+
+
+async def list_usage_metrics(
+    session: AsyncSession,
+    *,
+    subscription_id: UUID | None = None,
+    user_assignment_id: UUID | None = None,
+    period_type: str | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[UsageMetric], int]:
+    """List usage metrics with optional filters."""
+    return await repo.list_usage_metrics(
+        session,
+        subscription_id=subscription_id,
+        user_assignment_id=user_assignment_id,
+        period_type=period_type,
+        from_date=from_date,
+        to_date=to_date,
+        limit=limit,
+        offset=offset,
+    )

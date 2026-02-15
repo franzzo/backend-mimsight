@@ -1,4 +1,4 @@
-"""Contract, Subscription, SubscriptionCostHistory models."""
+"""Contract, Subscription, SubscriptionCostHistory, SubscriptionUserAssignment models."""
 
 import uuid
 from datetime import date, datetime
@@ -14,12 +14,14 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    UniqueConstraint,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import (
+    AccessFrequency,
     ContractStatus,
     CostAllocationMethod,
     CostChangeReason,
@@ -249,3 +251,83 @@ class SubscriptionCostHistory(TenantScopedMixin, Base):
         back_populates="cost_history",
         lazy="selectin",
     )
+
+
+class SubscriptionUserAssignment(
+    TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base
+):
+    """Links individual users to subscriptions for granular usage tracking.
+
+    Enables identification of specific users, their access patterns, and
+    dormant seat analysis for procurement optimization.
+    """
+    __tablename__ = "subscription_user_assignments"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "subscription_id",
+            "user_identifier",
+            name="uq_subscription_user_assignment",
+        ),
+    )
+
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("subscriptions.subscription_id"),
+        nullable=False,
+        index=True,
+    )
+    user_identifier: Mapped[str] = mapped_column(
+        String(255), nullable=False, index=True,
+    )
+    user_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    user_email: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    user_department: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    business_unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("business_units.business_unit_id"),
+        nullable=True,
+        index=True,
+    )
+    assigned_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    removed_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    last_access_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    access_frequency: Mapped[AccessFrequency] = mapped_column(
+        nullable=False, default=AccessFrequency.NEVER,
+    )
+    is_primary_user: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    subscription: Mapped["Subscription"] = relationship(lazy="selectin")
+    business_unit: Mapped["BusinessUnit"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def subscription_product_name(self) -> str | None:
+        """Denormalized product name via subscription relationship."""
+        if self.subscription and self.subscription.product:
+            return self.subscription.product.product_name
+        return None
+
+    @hybrid_property
+    def business_unit_name(self) -> str | None:
+        """Denormalized business unit name."""
+        return self.business_unit.unit_name if self.business_unit else None

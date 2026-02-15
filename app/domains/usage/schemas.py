@@ -1,4 +1,4 @@
-"""Pydantic v2 schemas for UsageRecord and utilisation analysis."""
+"""Pydantic v2 schemas for UsageRecord, UsageMetric and utilisation analysis."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -11,6 +11,7 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 from app.shared.enums import (
     ConfidenceLevel,
     DataSource,
+    PeriodType,
     UsageType,
     UtilisationMethod,
 )
@@ -28,6 +29,7 @@ class UsageRecordCreate(BaseModel):
     licensed_capacity: Decimal | None = Field(None, ge=Decimal("0"))
     data_source: DataSource
     confidence_level: ConfidenceLevel = ConfidenceLevel.MEDIUM
+    confidence_reason: str | None = None
     notes: str | None = None
 
     @model_validator(mode="after")
@@ -49,6 +51,7 @@ class UsageRecordRead(ReadBaseModel):
     utilisation_pct: Decimal | None
     data_source: DataSource
     confidence_level: ConfidenceLevel
+    confidence_reason: str | None
     notes: str | None
     created_at: datetime
 
@@ -116,3 +119,49 @@ class UsageDeclineAlertRead(ApiResponseModel):
     prior_usage_value: Decimal
     decline_pct: Decimal
     threshold_pct: int
+
+
+# ─── UsageMetric ────────────────────────────────────────────────────────────
+
+
+class UsageMetricCreate(BaseModel):
+    subscription_id: UUID
+    user_assignment_id: UUID | None = None
+    metric_type: UsageType
+    period_type: PeriodType
+    period_date: date
+    metric_value: Decimal = Field(..., ge=Decimal("0"))
+    breakdown_dimension: str | None = Field(None, max_length=100)
+    breakdown_value: str | None = Field(None, max_length=255)
+    data_source: DataSource
+    confidence_level: ConfidenceLevel = ConfidenceLevel.MEDIUM
+    confidence_reason: str | None = None
+
+
+class UsageMetricUpdate(BaseModel):
+    metric_value: Decimal | None = Field(None, ge=Decimal("0"))
+    breakdown_dimension: str | None = Field(None, max_length=100)
+    breakdown_value: str | None = Field(None, max_length=255)
+    data_source: DataSource | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_reason: str | None = None
+
+
+class UsageMetricRead(ReadBaseModel):
+    metric_id: UUID
+    tenant_id: UUID
+    subscription_id: UUID
+    product_name: str | None
+    user_assignment_id: UUID | None
+    user_name: str | None
+    metric_type: UsageType
+    period_type: PeriodType
+    period_date: date
+    metric_value: Decimal
+    breakdown_dimension: str | None
+    breakdown_value: str | None
+    data_source: DataSource
+    confidence_level: ConfidenceLevel
+    confidence_reason: str | None
+    created_at: datetime
+    updated_at: datetime

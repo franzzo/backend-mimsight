@@ -154,6 +154,10 @@ class UsageType(str, enum.Enum):
     SESSION_HOURS = "SESSION_HOURS"
     PAGE_VIEWS = "PAGE_VIEWS"
     REPORT_DOWNLOADS = "REPORT_DOWNLOADS"
+    QUERY_COUNT = "QUERY_COUNT"
+    SEATS_USED = "SEATS_USED"
+    REPORTS_GENERATED = "REPORTS_GENERATED"
+    PEAK_CONCURRENT_USERS = "PEAK_CONCURRENT_USERS"
 
 
 class DataSource(str, enum.Enum):
@@ -161,12 +165,16 @@ class DataSource(str, enum.Enum):
     VENDOR_REPORT = "VENDOR_REPORT"
     SELF_REPORTED = "SELF_REPORTED"
     ESTIMATED = "ESTIMATED"
+    SYSTEM_TRACKED = "SYSTEM_TRACKED"
+    USER_PROVIDED = "USER_PROVIDED"
+    INFERRED = "INFERRED"
 
 
 class ConfidenceLevel(str, enum.Enum):
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
     LOW = "LOW"
+    ESTIMATED = "ESTIMATED"
     NONE = "NONE"  # R-USG-03: signals "do not show utilisation metrics"
 
 
@@ -175,6 +183,20 @@ class UtilisationMethod(str, enum.Enum):
     LOGIN_FREQUENCY = "LOGIN_FREQUENCY"
     API_VOLUME = "API_VOLUME"
     QUALITATIVE = "QUALITATIVE"
+
+
+class AccessFrequency(str, enum.Enum):
+    DAILY = "DAILY"
+    WEEKLY = "WEEKLY"
+    MONTHLY = "MONTHLY"
+    RARELY = "RARELY"
+    NEVER = "NEVER"
+
+
+class PeriodType(str, enum.Enum):
+    DAILY = "DAILY"
+    WEEKLY = "WEEKLY"
+    MONTHLY = "MONTHLY"
 
 
 # ─── Overlap Analysis ────────────────────────────────────────────────────────

@@ -20,6 +20,7 @@ from app.domains.contracts.models import (
     Contract,
     Subscription,
     SubscriptionCostHistory,
+    SubscriptionUserAssignment,
 )
 from app.domains.contracts.schemas import (
     ContractCreate,
@@ -27,6 +28,8 @@ from app.domains.contracts.schemas import (
     CostHistoryCreate,
     SubscriptionCreate,
     SubscriptionUpdate,
+    SubscriptionUserAssignmentCreate,
+    SubscriptionUserAssignmentUpdate,
 )
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
@@ -562,3 +565,330 @@ async def create_cost_history(
         new_values=model_to_dict(entry),
     )
     return entry
+
+
+# ─── SubscriptionUserAssignment ─────────────────────────────────────────────
+
+
+async def list_user_assignments(
+    session: AsyncSession,
+    subscription_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    include_removed: bool = False,
+) -> tuple[list[SubscriptionUserAssignment], int]:
+    """List user assignments for a subscription."""
+    # Ensure subscription exists
+    await get_subscription(session, subscription_id)
+    return await repo.list_user_assignments_by_subscription(
+        session,
+        subscription_id,
+        limit=limit,
+        offset=offset,
+        include_removed=include_removed,
+    )
+
+
+async def get_user_assignment(
+    session: AsyncSession, assignment_id: UUID
+) -> SubscriptionUserAssignment:
+    """Get a single user assignment."""
+    assignment = await repo.get_user_assignment(session, assignment_id)
+    if not assignment:
+        raise EntityNotFound("SubscriptionUserAssignment", assignment_id)
+    return assignment
+
+
+async def create_user_assignment(
+    session: AsyncSession,
+    subscription_id: UUID,
+    data: SubscriptionUserAssignmentCreate,
+    current_user: CurrentUser,
+) -> SubscriptionUserAssignment:
+    """Create a new user assignment."""
+    # Validate subscription exists
+    sub = await get_subscription(session, subscription_id)
+
+    # Validate business unit if provided
+    if data.business_unit_id:
+        from app.domains.tenants import repository as tenant_repo
+
+        bu = await tenant_repo.get_business_unit_by_id(session, data.business_unit_id)
+        if not bu:
+            raise EntityNotFound("BusinessUnit", data.business_unit_id)
+
+    assignment_data = data.model_dump()
+    assignment_data["tenant_id"] = current_user.tenant_id
+    assignment_data["subscription_id"] = subscription_id
+
+    assignment = SubscriptionUserAssignment(**assignment_data)
+    assignment = await repo.create_user_assignment(session, assignment)
+
+    await invalidate_dashboard(current_user.tenant_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="user_assignment.create",
+        entity_type="SUBSCRIPTION_USER_ASSIGNMENT",
+        entity_id=assignment.assignment_id,
+        new_values=model_to_dict(assignment),
+    )
+    return assignment
+
+
+async def update_user_assignment(
+    session: AsyncSession,
+    assignment_id: UUID,
+    data: SubscriptionUserAssignmentUpdate,
+    current_user: CurrentUser,
+) -> SubscriptionUserAssignment:
+    """Update a user assignment."""
+    assignment = await get_user_assignment(session, assignment_id)
+    old = model_to_dict(assignment)
+
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return assignment
+
+    # Validate business unit if being changed
+    if "business_unit_id" in updates and updates["business_unit_id"] is not None:
+        from app.domains.tenants import repository as tenant_repo
+
+        bu = await tenant_repo.get_business_unit_by_id(session, updates["business_unit_id"])
+        if not bu:
+            raise EntityNotFound("BusinessUnit", updates["business_unit_id"])
+
+    for key, value in updates.items():
+        setattr(assignment, key, value)
+
+    assignment = await repo.update_user_assignment(session, assignment)
+    await invalidate_dashboard(current_user.tenant_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="user_assignment.update",
+        entity_type="SUBSCRIPTION_USER_ASSIGNMENT",
+        entity_id=assignment.assignment_id,
+        old_values=old,
+        new_values=model_to_dict(assignment),
+    )
+    return assignment
+
+
+async def delete_user_assignment(
+    session: AsyncSession,
+    assignment_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    """Soft-delete a user assignment."""
+    assignment = await get_user_assignment(session, assignment_id)
+    old = model_to_dict(assignment)
+    await repo.delete_user_assignment(session, assignment)
+    await invalidate_dashboard(current_user.tenant_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="user_assignment.delete",
+        entity_type="SUBSCRIPTION_USER_ASSIGNMENT",
+        entity_id=assignment.assignment_id,
+        old_values=old,
+    )
+
+
+async def get_dormant_users(
+    session: AsyncSession,
+    subscription_id: UUID,
+    days_threshold: int = 90,
+) -> list[SubscriptionUserAssignment]:
+    """Identify dormant users for a subscription.
+
+    Returns users who haven't accessed the subscription in N days.
+    """
+    # Ensure subscription exists
+    await get_subscription(session, subscription_id)
+    return await repo.get_dormant_users(session, subscription_id, days_threshold)
+
+
+async def get_bu_allocation_matrix(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> list[dict]:
+    """Get the subscription × business unit allocation matrix.
+
+    Shows which BUs are paying for the same subscriptions/products.
+    """
+    return await repo.get_bu_allocation_matrix(session, tenant_id)
+
+
+async def compute_per_user_metrics(
+    session: AsyncSession,
+    subscription_id: UUID,
+) -> list[dict]:
+    """Compute per-user cost attribution for a subscription.
+
+    Divides the subscription's annual cost equally among all active users
+    to calculate individual cost allocation and usage share.
+
+    Args:
+        session: Database session
+        subscription_id: The subscription to analyze
+
+    Returns:
+        List of dicts with keys:
+        - user_identifier: User's unique identifier
+        - user_name: User's display name
+        - allocated_cost: Annual cost allocated to this user
+        - usage_share_pct: Percentage share of subscription (for equal distribution)
+    """
+    # Get subscription with cost
+    subscription = await get_subscription(session, subscription_id)
+
+    # Get all active user assignments (not removed and not deleted)
+    active_assignments, _ = await repo.list_user_assignments_by_subscription(
+        session,
+        subscription_id,
+        limit=10000,  # Large limit to get all users
+        include_removed=False,
+    )
+
+    # If no active users, return empty list
+    if not active_assignments:
+        return []
+
+    # Calculate per-user metrics
+    total_users = len(active_assignments)
+    allocated_cost_per_user = subscription.annual_cost / Decimal(total_users)
+    usage_share_pct = Decimal("100") / Decimal(total_users)
+
+    return [
+        {
+            "user_identifier": assignment.user_identifier,
+            "user_name": assignment.user_name,
+            "allocated_cost": float(allocated_cost_per_user),
+            "usage_share_pct": float(usage_share_pct),
+        }
+        for assignment in active_assignments
+    ]
+
+
+async def get_bu_user_density(
+    session: AsyncSession,
+    tenant_id: UUID,
+    business_unit_id: UUID | None = None,
+) -> list[dict]:
+    """Get users per subscription per business unit.
+
+    Shows how users are distributed across subscriptions and business units,
+    helping identify over-provisioned or under-utilized allocations.
+
+    Args:
+        session: Database session
+        tenant_id: Tenant ID for filtering
+        business_unit_id: Optional BU filter; if None, returns all BUs
+
+    Returns:
+        List of dicts with keys:
+        - business_unit_id: Business unit UUID
+        - business_unit_name: Business unit name
+        - subscription_id: Subscription UUID
+        - product_name: Product name from subscription
+        - user_count: Number of active users assigned
+    """
+    from sqlalchemy import func, select
+
+    # Build query: group by BU and subscription, count users
+    stmt = (
+        select(
+            SubscriptionUserAssignment.business_unit_id,
+            SubscriptionUserAssignment.subscription_id,
+            func.count(SubscriptionUserAssignment.assignment_id).label("user_count"),
+        )
+        .where(
+            SubscriptionUserAssignment.tenant_id == tenant_id,
+            SubscriptionUserAssignment.deleted_at.is_(None),
+            SubscriptionUserAssignment.removed_date.is_(None),
+            SubscriptionUserAssignment.business_unit_id.is_not(None),
+        )
+        .group_by(
+            SubscriptionUserAssignment.business_unit_id,
+            SubscriptionUserAssignment.subscription_id,
+        )
+    )
+
+    # Apply optional BU filter
+    if business_unit_id is not None:
+        stmt = stmt.where(
+            SubscriptionUserAssignment.business_unit_id == business_unit_id
+        )
+
+    result = await session.execute(stmt)
+    rows = result.all()
+
+    # Enrich with BU and product names
+    enriched_results = []
+    for row in rows:
+        # Get subscription to access product_name via hybrid property
+        subscription = await get_subscription(session, row.subscription_id)
+
+        # Get business unit for the name
+        from app.domains.business_units import repository as bu_repo
+
+        bu = await bu_repo.get_business_unit(session, row.business_unit_id)
+
+        enriched_results.append(
+            {
+                "business_unit_id": str(row.business_unit_id),
+                "business_unit_name": bu.unit_name if bu else None,
+                "subscription_id": str(row.subscription_id),
+                "product_name": subscription.product_name,
+                "user_count": row.user_count,
+            }
+        )
+
+    return enriched_results
+
+
+def generate_confidence_explanation(
+    data_source: str,
+    confidence_level: str,
+    context: dict | None = None,
+) -> str:
+    """Auto-generate confidence_reason text based on data source and confidence level.
+
+    Args:
+        data_source: The source of the data (e.g., VENDOR_REPORT, ESTIMATED)
+        confidence_level: The confidence level (HIGH, MEDIUM, LOW, ESTIMATED)
+        context: Optional dict with additional context (e.g., method used, sample size)
+
+    Returns:
+        A human-readable explanation of the confidence level
+    """
+    explanations = {
+        ("VENDOR_REPORT", "HIGH"): "Data sourced directly from vendor-provided usage reports with verified accuracy.",
+        ("VENDOR_REPORT", "MEDIUM"): "Data from vendor reports, but some discrepancies or gaps exist.",
+        ("VENDOR_REPORT", "LOW"): "Vendor report data incomplete or known to be unreliable.",
+        ("SYSTEM_TRACKED", "HIGH"): "Data tracked automatically by internal monitoring systems with high accuracy.",
+        ("SYSTEM_TRACKED", "MEDIUM"): "System-tracked data with some gaps in coverage.",
+        ("USER_PROVIDED", "MEDIUM"): "User-reported data subject to human error or incomplete responses.",
+        ("USER_PROVIDED", "LOW"): "User-provided estimates with limited verification.",
+        ("ESTIMATED", "LOW"): "Estimated based on partial data or extrapolation from limited samples.",
+        ("ESTIMATED", "ESTIMATED"): "Projected usage based on historical patterns or benchmarks.",
+        ("INFERRED", "LOW"): "Inferred from indirect indicators; requires validation.",
+    }
+
+    key = (data_source, confidence_level)
+    explanation = explanations.get(key, f"Confidence {confidence_level} based on {data_source} data source.")
+
+    if context:
+        if "method" in context:
+            explanation += f" Method: {context['method']}."
+        if "sample_size" in context:
+            explanation += f" Sample size: {context['sample_size']}."
+        if "last_updated" in context:
+            explanation += f" Last updated: {context['last_updated']}."
+
+    return explanation

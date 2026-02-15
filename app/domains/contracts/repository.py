@@ -1,4 +1,4 @@
-"""Repository layer for Contract, Subscription, SubscriptionCostHistory.
+"""Repository layer for Contract, Subscription, SubscriptionCostHistory, SubscriptionUserAssignment.
 
 All SQL lives here.
 """
@@ -14,6 +14,7 @@ from app.domains.contracts.models import (
     Contract,
     Subscription,
     SubscriptionCostHistory,
+    SubscriptionUserAssignment,
 )
 
 CONTRACT_SORT_COLUMNS = {
@@ -311,3 +312,184 @@ async def create_cost_history(
     session.add(entry)
     await session.flush()
     return entry
+
+
+# ─── SubscriptionUserAssignment ─────────────────────────────────────────────
+
+
+async def list_user_assignments_by_subscription(
+    session: AsyncSession,
+    subscription_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    include_removed: bool = False,
+) -> tuple[list[SubscriptionUserAssignment], int]:
+    """List all user assignments for a subscription."""
+    base = select(SubscriptionUserAssignment).where(
+        SubscriptionUserAssignment.subscription_id == subscription_id,
+        SubscriptionUserAssignment.deleted_at.is_(None),
+    )
+    count_q = (
+        select(func.count())
+        .select_from(SubscriptionUserAssignment)
+        .where(
+            SubscriptionUserAssignment.subscription_id == subscription_id,
+            SubscriptionUserAssignment.deleted_at.is_(None),
+        )
+    )
+
+    if not include_removed:
+        base = base.where(SubscriptionUserAssignment.removed_date.is_(None))
+        count_q = count_q.where(SubscriptionUserAssignment.removed_date.is_(None))
+
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(SubscriptionUserAssignment.assigned_date.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def get_user_assignment(
+    session: AsyncSession, assignment_id: UUID
+) -> SubscriptionUserAssignment | None:
+    """Get a single user assignment by ID."""
+    stmt = select(SubscriptionUserAssignment).where(
+        SubscriptionUserAssignment.assignment_id == assignment_id,
+        SubscriptionUserAssignment.deleted_at.is_(None),
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def create_user_assignment(
+    session: AsyncSession, assignment: SubscriptionUserAssignment
+) -> SubscriptionUserAssignment:
+    """Create a new user assignment."""
+    session.add(assignment)
+    await session.flush()
+    await session.refresh(assignment)
+    return assignment
+
+
+async def update_user_assignment(
+    session: AsyncSession, assignment: SubscriptionUserAssignment
+) -> SubscriptionUserAssignment:
+    """Update an existing user assignment."""
+    await session.flush()
+    await session.refresh(assignment)
+    return assignment
+
+
+async def delete_user_assignment(
+    session: AsyncSession, assignment: SubscriptionUserAssignment
+) -> None:
+    """Soft-delete a user assignment."""
+    from datetime import datetime, timezone
+    assignment.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+async def get_dormant_users(
+    session: AsyncSession,
+    subscription_id: UUID,
+    days_threshold: int = 90,
+) -> list[SubscriptionUserAssignment]:
+    """Get users who haven't accessed the subscription in N days.
+
+    Args:
+        subscription_id: The subscription to check
+        days_threshold: Number of days of inactivity to consider dormant
+
+    Returns:
+        List of dormant user assignments
+    """
+    from datetime import datetime, timezone
+
+    threshold_date = date.today() - timedelta(days=days_threshold)
+
+    stmt = select(SubscriptionUserAssignment).where(
+        SubscriptionUserAssignment.subscription_id == subscription_id,
+        SubscriptionUserAssignment.deleted_at.is_(None),
+        SubscriptionUserAssignment.removed_date.is_(None),
+        or_(
+            SubscriptionUserAssignment.last_access_date.is_(None),
+            SubscriptionUserAssignment.last_access_date < threshold_date,
+        ),
+    )
+
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_user_across_subscriptions(
+    session: AsyncSession,
+    user_identifier: str,
+    tenant_id: UUID,
+) -> list[SubscriptionUserAssignment]:
+    """Get all subscription assignments for a specific user.
+
+    Args:
+        user_identifier: The user's identifier
+        tenant_id: The tenant ID for multi-tenancy filtering
+
+    Returns:
+        List of all subscriptions this user is assigned to
+    """
+    stmt = select(SubscriptionUserAssignment).where(
+        SubscriptionUserAssignment.user_identifier == user_identifier,
+        SubscriptionUserAssignment.tenant_id == tenant_id,
+        SubscriptionUserAssignment.deleted_at.is_(None),
+        SubscriptionUserAssignment.removed_date.is_(None),
+    )
+
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_bu_allocation_matrix(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> list[dict]:
+    """Get subscription × business unit allocation matrix.
+
+    Returns a list of dicts with subscription_id, business_unit_id, and user_count.
+    This shows which BUs are paying for the same subscriptions/products.
+
+    Args:
+        tenant_id: The tenant ID for multi-tenancy filtering
+
+    Returns:
+        List of dicts with keys: subscription_id, business_unit_id, user_count
+    """
+    stmt = (
+        select(
+            SubscriptionUserAssignment.subscription_id,
+            SubscriptionUserAssignment.business_unit_id,
+            func.count(SubscriptionUserAssignment.assignment_id).label("user_count"),
+        )
+        .where(
+            SubscriptionUserAssignment.tenant_id == tenant_id,
+            SubscriptionUserAssignment.deleted_at.is_(None),
+            SubscriptionUserAssignment.removed_date.is_(None),
+            SubscriptionUserAssignment.business_unit_id.is_not(None),
+        )
+        .group_by(
+            SubscriptionUserAssignment.subscription_id,
+            SubscriptionUserAssignment.business_unit_id,
+        )
+    )
+
+    result = await session.execute(stmt)
+    rows = result.all()
+
+    return [
+        {
+            "subscription_id": str(row.subscription_id),
+            "business_unit_id": str(row.business_unit_id),
+            "user_count": row.user_count,
+        }
+        for row in rows
+    ]

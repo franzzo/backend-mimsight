@@ -22,6 +22,9 @@ from app.domains.contracts.schemas import (
     SubscriptionDetailRead,
     SubscriptionRead,
     SubscriptionUpdate,
+    SubscriptionUserAssignmentCreate,
+    SubscriptionUserAssignmentRead,
+    SubscriptionUserAssignmentUpdate,
 )
 from app.shared.schemas import MessageResponse, PaginatedResponse
 
@@ -284,3 +287,103 @@ async def create_cost_history(
     )
     await session.commit()
     return entry
+
+
+# ─── Subscription User Assignment Endpoints ─────────────────────────────────
+
+
+@subscription_router.get(
+    "/{subscription_id}/users",
+    response_model=PaginatedResponse[SubscriptionUserAssignmentRead],
+)
+async def list_subscription_users(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    include_removed: bool = Query(False),
+):
+    """List all users assigned to this subscription."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    items, total = await service.list_user_assignments(
+        session,
+        subscription_id,
+        limit=limit,
+        offset=offset,
+        include_removed=include_removed,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@subscription_router.post(
+    "/{subscription_id}/users",
+    response_model=SubscriptionUserAssignmentRead,
+    status_code=201,
+)
+async def assign_user_to_subscription(
+    subscription_id: UUID,
+    body: SubscriptionUserAssignmentCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_ANALYST")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Assign a user to a subscription."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    assignment = await service.create_user_assignment(
+        session, subscription_id, body, current_user
+    )
+    await session.commit()
+    return assignment
+
+
+@subscription_router.patch(
+    "/{subscription_id}/users/{assignment_id}",
+    response_model=SubscriptionUserAssignmentRead,
+)
+async def update_user_assignment(
+    subscription_id: UUID,
+    assignment_id: UUID,
+    body: SubscriptionUserAssignmentUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_ANALYST")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a user assignment (e.g., last_access_date, access_frequency)."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    assignment = await service.update_user_assignment(
+        session, assignment_id, body, current_user
+    )
+    await session.commit()
+    return assignment
+
+
+@subscription_router.delete(
+    "/{subscription_id}/users/{assignment_id}",
+    response_model=MessageResponse,
+)
+async def remove_user_assignment(
+    subscription_id: UUID,
+    assignment_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_ANALYST")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Soft-delete a user assignment."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    await service.delete_user_assignment(session, assignment_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="User assignment removed successfully")
+
+
+@subscription_router.get(
+    "/{subscription_id}/users/dormant",
+    response_model=list[SubscriptionUserAssignmentRead],
+)
+async def get_dormant_subscription_users(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    days: int = Query(90, ge=1, description="Days of inactivity threshold"),
+):
+    """Get users who haven't accessed this subscription in N days."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    dormant_users = await service.get_dormant_users(session, subscription_id, days)
+    return dormant_users
