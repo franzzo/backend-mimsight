@@ -1,4 +1,4 @@
-"""Routers for Contract, Subscription, and SubscriptionCostHistory."""
+"""Routers for Contract, Subscription, SubscriptionCostHistory, EscalationTerms, Clauses, CostComponents."""
 
 from datetime import date
 from uuid import UUID
@@ -12,12 +12,22 @@ from app.core.security import CurrentUser, get_current_user
 from app.domains.tenants import repository as tenant_repo
 from app.domains.contracts import service
 from app.domains.contracts.schemas import (
+    ClauseAnalysisRead,
+    ClauseCreate,
+    ClauseRead,
+    ClauseUpdate,
     ContractCreate,
     ContractDetailRead,
     ContractRead,
     ContractUpdate,
+    CostComponentCreate,
+    CostComponentRead,
+    CostComponentUpdate,
     CostHistoryCreate,
     CostHistoryRead,
+    EscalationTermCreate,
+    EscalationTermRead,
+    EscalationTermUpdate,
     SubscriptionCreate,
     SubscriptionDetailRead,
     SubscriptionRead,
@@ -97,6 +107,23 @@ async def create_contract(
     contract = await service.create_contract(session, body, current_user)
     await session.commit()
     return contract
+
+
+# ─── Clause Analysis (Phase 3 — moved from costs router per Finding #4) ──
+
+
+@contract_router.get("/clause-analysis", response_model=ClauseAnalysisRead)
+async def get_clause_analysis(
+    clause_type: str = Query(..., description="Clause type to analyse (e.g. MFN, TERMINATION_FOR_CONVENIENCE)"),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Analyse contracts with and missing a specific clause type.
+
+    Returns both contracts WITH the clause (consolidation candidates)
+    and contracts MISSING the clause (negotiation priority).
+    """
+    return await service.get_clause_analysis(session, clause_type)
 
 
 @contract_router.get("/{contract_id}", response_model=ContractDetailRead)
@@ -387,3 +414,209 @@ async def get_dormant_subscription_users(
     await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
     dormant_users = await service.get_dormant_users(session, subscription_id, days)
     return dormant_users
+
+
+# ─── Contract Escalation Terms ────────────────────────────────────────────
+
+
+@contract_router.get(
+    "/{contract_id}/escalation-terms",
+    response_model=list[EscalationTermRead],
+)
+async def list_escalation_terms(
+    contract_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """List all escalation terms for a contract."""
+    return await service.list_escalation_terms(session, contract_id)
+
+
+@contract_router.post(
+    "/{contract_id}/escalation-terms",
+    response_model=EscalationTermRead,
+    status_code=201,
+)
+async def create_escalation_term(
+    contract_id: UUID,
+    body: EscalationTermCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Add an escalation term to a contract."""
+    term = await service.create_escalation_term(session, contract_id, body, current_user)
+    await session.commit()
+    return term
+
+
+@contract_router.put(
+    "/{contract_id}/escalation-terms/{term_id}",
+    response_model=EscalationTermRead,
+)
+async def update_escalation_term(
+    contract_id: UUID,
+    term_id: UUID,
+    body: EscalationTermUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update an escalation term."""
+    term = await service.update_escalation_term(session, contract_id, term_id, body, current_user)
+    await session.commit()
+    return term
+
+
+@contract_router.delete(
+    "/{contract_id}/escalation-terms/{term_id}",
+    response_model=MessageResponse,
+)
+async def delete_escalation_term(
+    contract_id: UUID,
+    term_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Remove an escalation term."""
+    await service.delete_escalation_term(session, contract_id, term_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Escalation term deleted")
+
+
+# ─── Contract Clauses ─────────────────────────────────────────────────────
+
+
+@contract_router.get(
+    "/{contract_id}/clauses",
+    response_model=list[ClauseRead],
+)
+async def list_clauses(
+    contract_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """List all clauses for a contract."""
+    return await service.list_clauses(session, contract_id)
+
+
+@contract_router.post(
+    "/{contract_id}/clauses",
+    response_model=ClauseRead,
+    status_code=201,
+)
+async def create_clause(
+    contract_id: UUID,
+    body: ClauseCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Add a clause to a contract."""
+    clause = await service.create_clause(session, contract_id, body, current_user)
+    await session.commit()
+    return clause
+
+
+@contract_router.put(
+    "/{contract_id}/clauses/{clause_id}",
+    response_model=ClauseRead,
+)
+async def update_clause(
+    contract_id: UUID,
+    clause_id: UUID,
+    body: ClauseUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a clause."""
+    clause = await service.update_clause(session, contract_id, clause_id, body, current_user)
+    await session.commit()
+    return clause
+
+
+@contract_router.delete(
+    "/{contract_id}/clauses/{clause_id}",
+    response_model=MessageResponse,
+)
+async def delete_clause(
+    contract_id: UUID,
+    clause_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Remove a clause."""
+    await service.delete_clause(session, contract_id, clause_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Clause deleted")
+
+
+# ─── Subscription Cost Components ─────────────────────────────────────────
+
+
+@subscription_router.get(
+    "/{subscription_id}/cost-components",
+    response_model=list[CostComponentRead],
+)
+async def list_cost_components(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """List all cost components for a subscription."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    return await service.list_cost_components(session, subscription_id)
+
+
+@subscription_router.post(
+    "/{subscription_id}/cost-components",
+    response_model=CostComponentRead,
+    status_code=201,
+)
+async def create_cost_component(
+    subscription_id: UUID,
+    body: CostComponentCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Add a cost component to a subscription."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    component = await service.create_cost_component(
+        session, subscription_id, body, current_user
+    )
+    await session.commit()
+    return component
+
+
+@subscription_router.put(
+    "/{subscription_id}/cost-components/{component_id}",
+    response_model=CostComponentRead,
+)
+async def update_cost_component(
+    subscription_id: UUID,
+    component_id: UUID,
+    body: CostComponentUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a cost component."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    component = await service.update_cost_component(
+        session, subscription_id, component_id, body, current_user
+    )
+    await session.commit()
+    return component
+
+
+@subscription_router.delete(
+    "/{subscription_id}/cost-components/{component_id}",
+    response_model=MessageResponse,
+)
+async def delete_cost_component(
+    subscription_id: UUID,
+    component_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Remove a cost component."""
+    await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
+    await service.delete_cost_component(session, subscription_id, component_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Cost component deleted")

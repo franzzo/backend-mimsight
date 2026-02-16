@@ -12,7 +12,10 @@ from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import (
     Contract,
+    ContractClause,
+    ContractEscalationTerm,
     Subscription,
+    SubscriptionCostComponent,
     SubscriptionCostHistory,
     SubscriptionUserAssignment,
 )
@@ -493,3 +496,316 @@ async def get_bu_allocation_matrix(
         }
         for row in rows
     ]
+
+
+# ─── ContractEscalationTerm ───────────────────────────────────────────────
+
+
+async def list_escalation_terms_by_contract(
+    session: AsyncSession,
+    contract_id: UUID,
+) -> list[ContractEscalationTerm]:
+    """All escalation terms for a contract, ordered by applies_from_year."""
+    result = await session.execute(
+        select(ContractEscalationTerm)
+        .where(
+            ContractEscalationTerm.contract_id == contract_id,
+            ContractEscalationTerm.deleted_at.is_(None),
+        )
+        .order_by(ContractEscalationTerm.applies_from_year.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_escalation_term_by_id(
+    session: AsyncSession,
+    term_id: UUID,
+) -> ContractEscalationTerm | None:
+    result = await session.execute(
+        select(ContractEscalationTerm).where(
+            ContractEscalationTerm.escalation_term_id == term_id,
+            ContractEscalationTerm.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_escalation_term(
+    session: AsyncSession,
+    term: ContractEscalationTerm,
+) -> ContractEscalationTerm:
+    session.add(term)
+    await session.flush()
+    await session.refresh(term)
+    return term
+
+
+async def update_escalation_term(
+    session: AsyncSession,
+    term: ContractEscalationTerm,
+    data: dict,
+) -> ContractEscalationTerm:
+    for key, value in data.items():
+        setattr(term, key, value)
+    await session.flush()
+    await session.refresh(term)
+    return term
+
+
+async def delete_escalation_term(
+    session: AsyncSession,
+    term: ContractEscalationTerm,
+) -> None:
+    """Soft-delete an escalation term."""
+    from datetime import datetime, timezone
+    term.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+async def get_all_escalation_terms_for_tenant(
+    session: AsyncSession,
+) -> list[ContractEscalationTerm]:
+    """All escalation terms for the current tenant (RLS-scoped)."""
+    result = await session.execute(
+        select(ContractEscalationTerm)
+        .where(ContractEscalationTerm.deleted_at.is_(None))
+        .order_by(ContractEscalationTerm.contract_id, ContractEscalationTerm.applies_from_year)
+    )
+    return list(result.scalars().all())
+
+
+# ─── ContractClause ───────────────────────────────────────────────────────
+
+
+async def list_clauses_by_contract(
+    session: AsyncSession,
+    contract_id: UUID,
+) -> list[ContractClause]:
+    """All clauses for a contract, ordered by clause_type."""
+    result = await session.execute(
+        select(ContractClause)
+        .where(
+            ContractClause.contract_id == contract_id,
+            ContractClause.deleted_at.is_(None),
+        )
+        .order_by(ContractClause.clause_type.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_clause_by_id(
+    session: AsyncSession,
+    clause_id: UUID,
+) -> ContractClause | None:
+    result = await session.execute(
+        select(ContractClause).where(
+            ContractClause.clause_id == clause_id,
+            ContractClause.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_clause(
+    session: AsyncSession,
+    clause: ContractClause,
+) -> ContractClause:
+    session.add(clause)
+    await session.flush()
+    await session.refresh(clause)
+    return clause
+
+
+async def update_clause(
+    session: AsyncSession,
+    clause: ContractClause,
+    data: dict,
+) -> ContractClause:
+    for key, value in data.items():
+        setattr(clause, key, value)
+    await session.flush()
+    await session.refresh(clause)
+    return clause
+
+
+async def delete_clause(
+    session: AsyncSession,
+    clause: ContractClause,
+) -> None:
+    """Soft-delete a clause."""
+    from datetime import datetime, timezone
+    clause.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+async def get_contracts_missing_clause_type(
+    session: AsyncSession,
+    clause_type: str,
+) -> list[Contract]:
+    """Find contracts that do NOT have a specific clause type."""
+    has_clause = (
+        select(ContractClause.contract_id)
+        .where(
+            ContractClause.clause_type == clause_type,
+            ContractClause.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    result = await session.execute(
+        select(Contract)
+        .where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING", "RENEWED"]),
+            Contract.contract_id.notin_(has_clause),
+        )
+        .order_by(Contract.contract_end_date.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_contracts_with_clause_type(
+    session: AsyncSession,
+    clause_type: str,
+) -> list[Contract]:
+    """Find contracts that DO have a specific clause type (e.g., consolidation candidates)."""
+    has_clause = (
+        select(ContractClause.contract_id)
+        .where(
+            ContractClause.clause_type == clause_type,
+            ContractClause.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    result = await session.execute(
+        select(Contract)
+        .where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING", "RENEWED"]),
+            Contract.contract_id.in_(has_clause),
+        )
+        .order_by(Contract.contract_end_date.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_all_clauses_for_tenant(
+    session: AsyncSession,
+) -> list[ContractClause]:
+    """All clauses for the current tenant (RLS-scoped)."""
+    result = await session.execute(
+        select(ContractClause)
+        .where(ContractClause.deleted_at.is_(None))
+        .order_by(ContractClause.contract_id, ContractClause.clause_type)
+    )
+    return list(result.scalars().all())
+
+
+async def get_clauses_by_vendor(
+    session: AsyncSession,
+    vendor_id: UUID,
+) -> list[ContractClause]:
+    """All clauses across contracts for a specific vendor."""
+    result = await session.execute(
+        select(ContractClause)
+        .join(Contract, ContractClause.contract_id == Contract.contract_id)
+        .where(
+            Contract.vendor_id == vendor_id,
+            Contract.deleted_at.is_(None),
+            ContractClause.deleted_at.is_(None),
+        )
+        .order_by(ContractClause.clause_type.asc())
+    )
+    return list(result.scalars().all())
+
+
+# ─── SubscriptionCostComponent ────────────────────────────────────────────
+
+
+async def list_cost_components_by_subscription(
+    session: AsyncSession,
+    subscription_id: UUID,
+) -> list[SubscriptionCostComponent]:
+    """All cost components for a subscription, ordered by effective_from."""
+    result = await session.execute(
+        select(SubscriptionCostComponent)
+        .where(
+            SubscriptionCostComponent.subscription_id == subscription_id,
+            SubscriptionCostComponent.deleted_at.is_(None),
+        )
+        .order_by(SubscriptionCostComponent.effective_from.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_cost_component_by_id(
+    session: AsyncSession,
+    component_id: UUID,
+) -> SubscriptionCostComponent | None:
+    result = await session.execute(
+        select(SubscriptionCostComponent).where(
+            SubscriptionCostComponent.component_id == component_id,
+            SubscriptionCostComponent.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_cost_component(
+    session: AsyncSession,
+    component: SubscriptionCostComponent,
+) -> SubscriptionCostComponent:
+    session.add(component)
+    await session.flush()
+    await session.refresh(component)
+    return component
+
+
+async def update_cost_component(
+    session: AsyncSession,
+    component: SubscriptionCostComponent,
+    data: dict,
+) -> SubscriptionCostComponent:
+    for key, value in data.items():
+        setattr(component, key, value)
+    await session.flush()
+    await session.refresh(component)
+    return component
+
+
+async def delete_cost_component(
+    session: AsyncSession,
+    component: SubscriptionCostComponent,
+) -> None:
+    """Soft-delete a cost component."""
+    from datetime import datetime, timezone
+    component.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+async def get_cost_breakdown(
+    session: AsyncSession,
+    subscription_id: UUID,
+    as_of_date: date | None = None,
+) -> list[SubscriptionCostComponent]:
+    """Active cost components at a point in time.
+
+    If as_of_date is None, returns all currently-active components
+    (effective_from <= today and effective_until is NULL or >= today).
+    """
+    if as_of_date is None:
+        as_of_date = date.today()
+
+    result = await session.execute(
+        select(SubscriptionCostComponent)
+        .where(
+            SubscriptionCostComponent.subscription_id == subscription_id,
+            SubscriptionCostComponent.deleted_at.is_(None),
+            SubscriptionCostComponent.effective_from <= as_of_date,
+            or_(
+                SubscriptionCostComponent.effective_until.is_(None),
+                SubscriptionCostComponent.effective_until >= as_of_date,
+            ),
+        )
+        .order_by(SubscriptionCostComponent.component_type.asc())
+    )
+    return list(result.scalars().all())

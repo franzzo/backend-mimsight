@@ -4,10 +4,11 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, Numeric, String, Uuid
+from sqlalchemy import Boolean, Date, DateTime, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.shared.enums import FxRateProviderSource
 from app.shared.models import TenantScopedMixin, new_uuid, utcnow
 
 
@@ -29,8 +30,14 @@ class TenantFxRate(TenantScopedMixin, Base):
     effective_date: Mapped[date] = mapped_column(
         Date, nullable=False,
     )
-    source: Mapped[str] = mapped_column(
-        String(50), nullable=False, default="BUDGET",
+    effective_until: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    source: Mapped[FxRateProviderSource] = mapped_column(
+        nullable=False, default=FxRateProviderSource.BUDGET,
+    )
+    is_locked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,

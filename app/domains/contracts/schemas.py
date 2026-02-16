@@ -10,10 +10,14 @@ from app.shared.schemas import ReadBaseModel
 
 from app.shared.enums import (
     AccessFrequency,
+    ClauseType,
     ContractStatus,
     CostAllocationMethod,
     CostChangeReason,
+    CostComponentType,
+    EscalationType,
     PaymentFrequency,
+    RenewalRelevance,
     SubscriptionStatus,
 )
 
@@ -297,3 +301,155 @@ class SubscriptionUserAssignmentRead(ReadBaseModel):
     notes: str | None
     created_at: datetime
     updated_at: datetime
+
+
+# ─── ContractEscalationTerm ───────────────────────────────────────────────
+
+
+class EscalationTermCreate(BaseModel):
+    escalation_type: EscalationType
+    fixed_rate_pct: Decimal | None = Field(None, ge=Decimal("0"), le=Decimal("100"))
+    cpi_spread_pct: Decimal | None = Field(None, ge=Decimal("-10"), le=Decimal("100"))
+    cap_pct: Decimal | None = Field(None, ge=Decimal("0"), le=Decimal("100"))
+    floor_pct: Decimal | None = Field(None, ge=Decimal("-10"), le=Decimal("100"))
+    applies_from_year: int = Field(default=1, ge=1)
+    applies_until_year: int | None = Field(None, ge=1)
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_year_range(self):
+        if self.applies_until_year is not None:
+            if self.applies_until_year < self.applies_from_year:
+                raise ValueError("applies_until_year must be >= applies_from_year")
+        return self
+
+
+class EscalationTermUpdate(BaseModel):
+    escalation_type: EscalationType | None = None
+    fixed_rate_pct: Decimal | None = Field(None, ge=Decimal("0"), le=Decimal("100"))
+    cpi_spread_pct: Decimal | None = Field(None, ge=Decimal("-10"), le=Decimal("100"))
+    cap_pct: Decimal | None = Field(None, ge=Decimal("0"), le=Decimal("100"))
+    floor_pct: Decimal | None = Field(None, ge=Decimal("-10"), le=Decimal("100"))
+    applies_from_year: int | None = Field(None, ge=1)
+    applies_until_year: int | None = Field(None, ge=1)
+    notes: str | None = None
+
+
+class EscalationTermRead(ReadBaseModel):
+    escalation_term_id: UUID
+    tenant_id: UUID
+    contract_id: UUID
+    vendor_name: str | None
+    contract_reference: str | None
+    escalation_type: EscalationType
+    fixed_rate_pct: Decimal | None
+    cpi_spread_pct: Decimal | None
+    cap_pct: Decimal | None
+    floor_pct: Decimal | None
+    applies_from_year: int
+    applies_until_year: int | None
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── ContractClause ──────────────────────────────────────────────────────
+
+
+class ClauseCreate(BaseModel):
+    clause_type: ClauseType
+    clause_summary: str = Field(..., min_length=1)
+    is_favorable: bool | None = None
+    renewal_relevance: RenewalRelevance = RenewalRelevance.INFORMATIONAL
+    source_reference: str | None = Field(None, max_length=255)
+
+
+class ClauseUpdate(BaseModel):
+    clause_type: ClauseType | None = None
+    clause_summary: str | None = Field(None, min_length=1)
+    is_favorable: bool | None = None
+    renewal_relevance: RenewalRelevance | None = None
+    source_reference: str | None = Field(None, max_length=255)
+
+
+class ClauseRead(ReadBaseModel):
+    clause_id: UUID
+    tenant_id: UUID
+    contract_id: UUID
+    vendor_name: str | None
+    contract_reference: str | None
+    clause_type: ClauseType
+    clause_summary: str
+    is_favorable: bool | None
+    renewal_relevance: RenewalRelevance
+    source_reference: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── SubscriptionCostComponent ────────────────────────────────────────────
+
+
+class CostComponentCreate(BaseModel):
+    component_type: CostComponentType
+    description: str = Field(..., min_length=1, max_length=500)
+    amount: Decimal = Field(..., ge=Decimal("0"))
+    currency_code: str = Field(..., min_length=3, max_length=3)
+    is_recurring: bool
+    list_price: Decimal | None = Field(None, ge=Decimal("0"))
+    discount_pct: Decimal | None = Field(None, ge=Decimal("0"), le=Decimal("100"))
+    effective_from: date
+    effective_until: date | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_dates(self):
+        if self.effective_until is not None and self.effective_until <= self.effective_from:
+            raise ValueError("effective_until must be after effective_from")
+        return self
+
+
+class CostComponentUpdate(BaseModel):
+    component_type: CostComponentType | None = None
+    description: str | None = Field(None, min_length=1, max_length=500)
+    amount: Decimal | None = Field(None, ge=Decimal("0"))
+    currency_code: str | None = Field(None, min_length=3, max_length=3)
+    is_recurring: bool | None = None
+    list_price: Decimal | None = Field(None, ge=Decimal("0"))
+    discount_pct: Decimal | None = Field(None, ge=Decimal("0"), le=Decimal("100"))
+    effective_from: date | None = None
+    effective_until: date | None = None
+    notes: str | None = None
+
+
+class CostComponentRead(ReadBaseModel):
+    component_id: UUID
+    tenant_id: UUID
+    subscription_id: UUID
+    product_name: str | None
+    vendor_name: str | None
+    component_type: CostComponentType
+    description: str
+    amount: Decimal
+    currency_code: str
+    is_recurring: bool
+    list_price: Decimal | None
+    discount_pct: Decimal | None
+    effective_from: date
+    effective_until: date | None
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Clause Analysis (Phase 3) ───────────────────────────────────────────
+
+
+class ClauseAnalysisRead(ApiResponseModel):
+    clause_type: str
+    total_contracts: int
+    contracts_with_clause: int
+    contracts_missing_clause: int
+    missing_contract_ids: list[UUID]
+    missing_contracts: list[dict]
+    with_clause_contracts: list[dict] = []

@@ -33,24 +33,7 @@ from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import FxRateSource
 
 # ---------------------------------------------------------------------------
-# System FX rates (hardcoded fallback) — R-CST-01
-# ---------------------------------------------------------------------------
-
-SYSTEM_FX_RATES_TO_USD: dict[str, Decimal] = {
-    "USD": Decimal("1.000000"),
-    "EUR": Decimal("0.920000"),
-    "GBP": Decimal("0.790000"),
-    "JPY": Decimal("149.500000"),
-    "CHF": Decimal("0.880000"),
-    "CAD": Decimal("1.360000"),
-    "AUD": Decimal("1.530000"),
-    "SGD": Decimal("1.340000"),
-}
-# TODO: integrate live FX API for SYSTEM rates
-
-
-# ---------------------------------------------------------------------------
-# R-CST-01  Cost Normalisation
+# R-CST-01  Cost Normalisation (Phase 3: temporal range lookups, no hardcoded fallbacks)
 # ---------------------------------------------------------------------------
 
 
@@ -66,52 +49,36 @@ async def normalise_cost(
     Returns ``(normalised_amount, fx_rate_used, rate_source_label)``.
     If the conversion cannot be performed (missing rate), returns ``(None, None, source)``.
 
-    Conversion path: from_currency -> USD -> to_currency.
+    Phase 3: Uses temporal range lookup via repository (no hardcoded fallback rates).
+    Conversion path: direct rate first, then from_currency -> USD -> to_currency.
     """
     if from_currency == to_currency:
         return amount, Decimal("1.000000"), config.fx_rate_source.value
 
     rate_source = config.fx_rate_source.value
 
-    if config.fx_rate_source == FxRateSource.CUSTOM:
-        # Try direct custom rate first
-        direct = await repo.get_fx_rate(session, from_currency, to_currency)
-        if direct:
-            normalised = (amount * direct.rate).quantize(Decimal("0.01"))
-            return normalised, direct.rate, rate_source
+    # Try direct rate first (temporal range lookup via repository)
+    direct = await repo.get_fx_rate(session, from_currency, to_currency)
+    if direct:
+        normalised = (amount * direct.rate).quantize(Decimal("0.01"))
+        return normalised, direct.rate, rate_source
 
-        # Fallback: from_currency -> USD -> to_currency via custom rates
-        rate_from_to_usd = await repo.get_fx_rate(session, from_currency, "USD")
-        rate_usd_to_target = await repo.get_fx_rate(session, "USD", to_currency)
-        if rate_from_to_usd and rate_usd_to_target:
-            composite_rate = (rate_from_to_usd.rate * rate_usd_to_target.rate).quantize(
-                Decimal("0.000001")
-            )
-            normalised = (amount * composite_rate).quantize(Decimal("0.01"))
-            return normalised, composite_rate, rate_source
+    # Fallback: from_currency -> USD -> to_currency via composite rates
+    rate_from_to_usd = await repo.get_fx_rate(session, from_currency, "USD")
+    rate_usd_to_target = await repo.get_fx_rate(session, "USD", to_currency)
+    if rate_from_to_usd and rate_usd_to_target:
+        composite_rate = (rate_from_to_usd.rate * rate_usd_to_target.rate).quantize(
+            Decimal("0.000001")
+        )
+        normalised = (amount * composite_rate).quantize(Decimal("0.01"))
+        return normalised, composite_rate, rate_source
 
-        # Custom rates incomplete — cannot convert
-        return None, None, rate_source
-
-    # SYSTEM rates: use hardcoded dict
-    from_rate = SYSTEM_FX_RATES_TO_USD.get(from_currency)
-    to_rate = SYSTEM_FX_RATES_TO_USD.get(to_currency)
-    if from_rate is None or to_rate is None:
-        return None, None, rate_source
-
-    # from_currency -> USD: amount / from_rate_to_usd
-    # USD -> to_currency: usd_amount * to_rate_to_usd
-    # But our dict maps currency -> "how many units per 1 USD equivalent"
-    # e.g. EUR: 0.92 means 1 USD = 0.92 EUR, so EUR->USD = amount / 0.92
-    # Actually: the dict value is "X units of currency = 1 USD" style.
-    # EUR: 0.92 means 0.92 EUR = 1 USD (i.e. 1 EUR = 1/0.92 USD)
-    # JPY: 149.5 means 149.5 JPY = 1 USD (i.e. 1 JPY = 1/149.5 USD)
-    # So: amount_in_currency / rate = amount_in_USD
-    #     amount_in_USD * target_rate = amount_in_target_currency
-    usd_amount = amount / from_rate
-    target_amount = (usd_amount * to_rate).quantize(Decimal("0.01"))
-    composite_rate = (to_rate / from_rate).quantize(Decimal("0.000001"))
-    return target_amount, composite_rate, rate_source
+    # No rate found — raise explicit failure (Phase 3: no hardcoded fallbacks)
+    logger.warning(
+        "FX conversion failed: no rate found for %s -> %s (or via USD composite)",
+        from_currency, to_currency,
+    )
+    return None, None, rate_source
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +331,8 @@ async def get_normalised_costs(
     # First pass: normalise all costs and calculate total
     normalised_items = []
     total_normalised = Decimal("0")
+    unconverted_count = 0
+    unconverted_currencies: set[str] = set()
 
     for sub in subscriptions:
         product_name = sub.product.product_name if sub.product else "Unknown"
@@ -382,18 +351,26 @@ async def get_normalised_costs(
             config,
         )
 
-        normalised_items.append({
-            "subscription_id": sub.subscription_id,
-            "product_name": product_name,
-            "vendor_name": vendor_name,
-            "business_unit_name": business_unit_name,
-            "original_cost": sub.annual_cost,
-            "original_currency": sub.currency_code,
-            "normalised_cost": normalised_cost,
-            "reporting_currency": reporting_currency,
-            "fx_rate": fx_rate,
-        })
-        total_normalised += normalised_cost
+        if normalised_cost is not None:
+            normalised_items.append({
+                "subscription_id": sub.subscription_id,
+                "product_name": product_name,
+                "vendor_name": vendor_name,
+                "business_unit_name": business_unit_name,
+                "original_cost": sub.annual_cost,
+                "original_currency": sub.currency_code,
+                "normalised_cost": normalised_cost,
+                "reporting_currency": reporting_currency,
+                "fx_rate": fx_rate,
+            })
+            total_normalised += normalised_cost
+        else:
+            unconverted_count += 1
+            unconverted_currencies.add(sub.currency_code)
+            logger.warning(
+                "FX conversion failed: %s %s -> %s (missing rate), excluding from normalised costs",
+                sub.currency_code, sub.annual_cost, reporting_currency,
+            )
 
     # Second pass: calculate percentages and build response
     results: list[NormalisedCostRead] = []
@@ -624,7 +601,9 @@ async def create_fx_rate(
         to_currency=data.to_currency,
         rate=data.rate,
         effective_date=data.effective_date,
+        effective_until=data.effective_until,
         source=data.source,
+        is_locked=data.is_locked,
     )
     rate = await repo.create_fx_rate(session, rate)
 
@@ -639,3 +618,305 @@ async def create_fx_rate(
         new_values=model_to_dict(rate),
     )
     return rate
+
+
+# ---------------------------------------------------------------------------
+# Cost Forecast Service (Phase 3)
+# ---------------------------------------------------------------------------
+
+
+async def forecast_subscription_cost(
+    session: AsyncSession,
+    subscription_id: UUID,
+    target_year: int,
+) -> dict:
+    """Compute projected cost for a subscription using structured escalation terms.
+
+    Looks at the contract's escalation terms, applies the applicable rate for the
+    target_year, and returns the projected cost.
+    """
+    from app.domains.contracts import repository as contract_repo
+
+    sub = await contract_repo.get_subscription_by_id(session, subscription_id)
+    if not sub:
+        from app.core.exceptions import EntityNotFound
+        raise EntityNotFound("Subscription", subscription_id)
+
+    contract = sub.contract
+    if not contract:
+        return {
+            "subscription_id": subscription_id,
+            "product_name": sub.product.product_name if sub.product else "Unknown",
+            "vendor_name": sub.vendor_name or "Unknown",
+            "current_annual_cost": sub.annual_cost,
+            "currency_code": sub.currency_code,
+            "target_year": target_year,
+            "projected_cost": sub.annual_cost,
+            "escalation_rate_pct": None,
+            "escalation_type": None,
+            "notes": "No contract linked",
+        }
+
+    # Calculate which contract year the target year corresponds to
+    contract_start_year = contract.contract_start_date.year
+    contract_year = target_year - contract_start_year + 1
+
+    # Get escalation terms for this contract
+    terms = await contract_repo.list_escalation_terms_by_contract(
+        session, contract.contract_id
+    )
+
+    if not terms:
+        return {
+            "subscription_id": subscription_id,
+            "product_name": sub.product.product_name if sub.product else "Unknown",
+            "vendor_name": sub.vendor_name or "Unknown",
+            "current_annual_cost": sub.annual_cost,
+            "currency_code": sub.currency_code,
+            "target_year": target_year,
+            "projected_cost": sub.annual_cost,
+            "escalation_rate_pct": None,
+            "escalation_type": None,
+            "notes": "No escalation terms defined",
+        }
+
+    # Apply escalation from contract year 1 up to target year
+    projected = sub.annual_cost
+    applicable_rate = None
+    applicable_type = None
+    escalation_history: list[dict] = []
+
+    for year in range(1, contract_year + 1):
+        # Find the term that applies to this contract year
+        term = _find_applicable_term(terms, year)
+        if term is None:
+            continue
+
+        rate = _compute_escalation_rate(term)
+        esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
+        if rate is not None and year > 1:
+            cost_before = projected
+            projected = (projected * (1 + rate / 100)).quantize(Decimal("0.01"))
+            applicable_rate = rate
+            applicable_type = esc_type
+            escalation_history.append({
+                "contract_year": year,
+                "calendar_year": contract_start_year + year - 1,
+                "escalation_type": esc_type,
+                "rate_pct": rate,
+                "cost_before": cost_before,
+                "cost_after": projected,
+            })
+
+    return {
+        "subscription_id": subscription_id,
+        "product_name": sub.product.product_name if sub.product else "Unknown",
+        "vendor_name": sub.vendor_name or "Unknown",
+        "current_annual_cost": sub.annual_cost,
+        "currency_code": sub.currency_code,
+        "target_year": target_year,
+        "projected_cost": projected,
+        "escalation_rate_pct": applicable_rate,
+        "escalation_type": applicable_type,
+        "escalation_history": escalation_history,
+    }
+
+
+def _find_applicable_term(terms: list, contract_year: int):
+    """Find the escalation term that applies to a specific contract year."""
+    for term in reversed(terms):
+        from_year = term.applies_from_year or 1
+        until_year = term.applies_until_year
+        if contract_year >= from_year and (until_year is None or contract_year <= until_year):
+            return term
+    return None
+
+
+def _compute_escalation_rate(term) -> Decimal | None:
+    """Compute the effective escalation rate percentage for a term."""
+    esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
+
+    if esc_type == "FIXED_PERCENTAGE":
+        rate = term.fixed_rate_pct or Decimal("0")
+    elif esc_type == "CPI_PLUS":
+        # Assume CPI ~2.5% as a default estimate
+        cpi_estimate = Decimal("2.5")
+        spread = term.cpi_spread_pct or Decimal("0")
+        rate = cpi_estimate + spread
+    elif esc_type == "CPI_ONLY":
+        rate = Decimal("2.5")  # Default CPI estimate
+    elif esc_type == "NONE":
+        return Decimal("0")
+    elif esc_type == "NEGOTIATED":
+        rate = term.fixed_rate_pct or Decimal("0")
+    elif esc_type == "CUSTOM":
+        rate = term.fixed_rate_pct or Decimal("0")
+    else:
+        return None
+
+    # Apply cap/floor
+    if term.cap_pct is not None and rate > term.cap_pct:
+        rate = term.cap_pct
+    if term.floor_pct is not None and rate < term.floor_pct:
+        rate = term.floor_pct
+
+    return rate
+
+
+async def forecast_contract_cost(
+    session: AsyncSession,
+    contract_id: UUID,
+    target_year: int,
+) -> dict:
+    """Aggregate cost forecast across all subscriptions for a contract."""
+    from app.domains.contracts import repository as contract_repo
+
+    contract = await contract_repo.get_contract_by_id(session, contract_id)
+    if not contract:
+        from app.core.exceptions import EntityNotFound
+        raise EntityNotFound("Contract", contract_id)
+
+    # Get active subscriptions under this contract
+    subs, _ = await contract_repo.list_subscriptions(
+        session, contract_id=contract_id, limit=200, offset=0,
+    )
+    active_subs = [s for s in subs if s.subscription_status in ("ACTIVE", "PENDING_RENEWAL")]
+
+    sub_forecasts = []
+    current_total = Decimal("0")
+    projected_total = Decimal("0")
+
+    for sub in active_subs:
+        forecast = await forecast_subscription_cost(session, sub.subscription_id, target_year)
+        sub_forecasts.append(forecast)
+        current_total += forecast["current_annual_cost"]
+        projected_total += forecast["projected_cost"]
+
+    return {
+        "contract_id": contract_id,
+        "contract_reference": contract.contract_reference,
+        "vendor_name": contract.vendor_name,
+        "target_year": target_year,
+        "current_total_cost": current_total,
+        "projected_total_cost": projected_total,
+        "currency_code": contract.currency_code,
+        "subscription_forecasts": sub_forecasts,
+    }
+
+
+async def forecast_tenant_spend(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    fiscal_year: int,
+) -> dict:
+    """Total projected spend for a tenant across all active contracts."""
+    from app.domains.contracts import repository as contract_repo
+    from app.domains.tenants.service import get_tenant
+
+    tenant = await get_tenant(session, current_user.tenant_id)
+
+    contracts, _ = await contract_repo.list_contracts(session, limit=500, offset=0)
+    active_contracts = [
+        c for c in contracts
+        if c.contract_status in ("ACTIVE", "EXPIRING", "RENEWED")
+    ]
+
+    contract_forecasts = []
+    current_total = Decimal("0")
+    projected_total = Decimal("0")
+
+    for contract in active_contracts:
+        forecast = await forecast_contract_cost(
+            session, contract.contract_id, fiscal_year
+        )
+        contract_forecasts.append(forecast)
+        current_total += forecast["current_total_cost"]
+        projected_total += forecast["projected_total_cost"]
+
+    return {
+        "tenant_id": current_user.tenant_id,
+        "fiscal_year": fiscal_year,
+        "current_total_spend": current_total,
+        "projected_total_spend": projected_total,
+        "reporting_currency": tenant.reporting_currency,
+        "contract_forecasts": contract_forecasts,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Escalation Benchmark Service (Phase 3)
+# ---------------------------------------------------------------------------
+
+
+async def compare_escalation_terms(
+    session: AsyncSession,
+    contract_ids: list[UUID],
+) -> dict:
+    """Compare escalation terms across multiple contracts."""
+    from app.domains.contracts import repository as contract_repo
+
+    items = []
+    rates = []
+
+    for cid in contract_ids:
+        contract = await contract_repo.get_contract_by_id(session, cid)
+        if not contract:
+            continue
+
+        terms = await contract_repo.list_escalation_terms_by_contract(session, cid)
+        for term in terms:
+            effective_rate = _compute_escalation_rate(term)
+            esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
+            items.append({
+                "contract_id": cid,
+                "contract_reference": contract.contract_reference,
+                "vendor_name": contract.vendor_name,
+                "escalation_type": esc_type,
+                "fixed_rate_pct": term.fixed_rate_pct,
+                "cpi_spread_pct": term.cpi_spread_pct,
+                "cap_pct": term.cap_pct,
+                "floor_pct": term.floor_pct,
+                "effective_rate_pct": effective_rate,
+            })
+            if effective_rate is not None:
+                rates.append(effective_rate)
+
+    avg_rate = (sum(rates) / len(rates)).quantize(Decimal("0.01")) if rates else None
+    min_rate = min(rates) if rates else None
+    max_rate = max(rates) if rates else None
+
+    return {
+        "items": items,
+        "average_rate_pct": avg_rate,
+        "min_rate_pct": min_rate,
+        "max_rate_pct": max_rate,
+    }
+
+
+async def get_uncapped_escalation_contracts(
+    session: AsyncSession,
+) -> list[dict]:
+    """Flag contracts with escalation terms that have no cap — risk indicator."""
+    from app.domains.contracts import repository as contract_repo
+
+    all_terms = await contract_repo.get_all_escalation_terms_for_tenant(session)
+
+    results = []
+    for term in all_terms:
+        esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
+        if esc_type in ("NONE",):
+            continue
+        if term.cap_pct is None:
+            results.append({
+                "contract_id": term.contract_id,
+                "contract_reference": term.contract_reference,
+                "vendor_name": term.vendor_name,
+                "escalation_type": esc_type,
+                "fixed_rate_pct": term.fixed_rate_pct,
+                "cpi_spread_pct": term.cpi_spread_pct,
+                "risk_note": "No escalation cap defined — cost could increase without limit",
+            })
+
+    return results
+
+

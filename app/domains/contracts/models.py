@@ -22,10 +22,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 from app.shared.enums import (
     AccessFrequency,
+    ClauseType,
     ContractStatus,
     CostAllocationMethod,
     CostChangeReason,
+    CostComponentType,
+    EscalationType,
     PaymentFrequency,
+    RenewalRelevance,
     SubscriptionStatus,
 )
 from app.shared.models import (
@@ -331,3 +335,155 @@ class SubscriptionUserAssignment(
     def business_unit_name(self) -> str | None:
         """Denormalized business unit name."""
         return self.business_unit.unit_name if self.business_unit else None
+
+
+class ContractEscalationTerm(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
+    """Structured escalation terms for a contract — replaces free-text price_escalation_clause."""
+
+    __tablename__ = "contract_escalation_terms"
+
+    escalation_term_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    contract_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("contracts.contract_id"), nullable=False, index=True,
+    )
+    escalation_type: Mapped[EscalationType] = mapped_column(
+        nullable=False,
+    )
+    fixed_rate_pct: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    cpi_spread_pct: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    cap_pct: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    floor_pct: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    applies_from_year: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1,
+    )
+    applies_until_year: Mapped[int | None] = mapped_column(
+        Integer, nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    contract: Mapped["Contract"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via contract relationship."""
+        if self.contract and self.contract.vendor:
+            return self.contract.vendor.vendor_name
+        return None
+
+    @hybrid_property
+    def contract_reference(self) -> str | None:
+        """Denormalized contract reference."""
+        return self.contract.contract_reference if self.contract else None
+
+
+class ContractClause(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
+    """Key contract clauses relevant to procurement and renewal negotiations."""
+
+    __tablename__ = "contract_clauses"
+
+    clause_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    contract_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("contracts.contract_id"), nullable=False, index=True,
+    )
+    clause_type: Mapped[ClauseType] = mapped_column(
+        nullable=False,
+    )
+    clause_summary: Mapped[str] = mapped_column(
+        Text, nullable=False,
+    )
+    is_favorable: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True,
+    )
+    renewal_relevance: Mapped[RenewalRelevance] = mapped_column(
+        nullable=False, default=RenewalRelevance.INFORMATIONAL,
+    )
+    source_reference: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+
+    contract: Mapped["Contract"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via contract relationship."""
+        if self.contract and self.contract.vendor:
+            return self.contract.vendor.vendor_name
+        return None
+
+    @hybrid_property
+    def contract_reference(self) -> str | None:
+        """Denormalized contract reference."""
+        return self.contract.contract_reference if self.contract else None
+
+
+class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
+    """Decomposes a subscription's cost into individual line items."""
+
+    __tablename__ = "subscription_cost_components"
+
+    component_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id"), nullable=False, index=True,
+    )
+    component_type: Mapped[CostComponentType] = mapped_column(
+        nullable=False,
+    )
+    description: Mapped[str] = mapped_column(
+        String(500), nullable=False,
+    )
+    amount: Mapped[Decimal] = mapped_column(
+        Numeric(15, 2), nullable=False,
+    )
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False,
+    )
+    is_recurring: Mapped[bool] = mapped_column(
+        Boolean, nullable=False,
+    )
+    list_price: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    discount_pct: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    effective_from: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    effective_until: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    subscription: Mapped["Subscription"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def product_name(self) -> str | None:
+        """Denormalized product name via subscription relationship."""
+        if self.subscription and self.subscription.product:
+            return self.subscription.product.product_name
+        return None
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via subscription relationship."""
+        if self.subscription and self.subscription.product and self.subscription.product.vendor:
+            return self.subscription.product.vendor.vendor_name
+        return None

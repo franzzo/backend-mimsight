@@ -1,6 +1,8 @@
-"""Routers for Cost Engine: summary, per-user metrics, normalised costs, optimisation."""
+"""Routers for Cost Engine: summary, per-user metrics, normalised costs, optimisation, forecasts."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_tenant_session
@@ -8,12 +10,17 @@ from app.core.permissions import can_view_detailed_costs, get_user_business_unit
 from app.core.security import CurrentUser, get_current_user
 from app.domains.costs import service
 from app.domains.costs.schemas import (
+    ContractForecastRead,
     CostSummaryRead,
+    EscalationComparisonRead,
     FxRateCreate,
     FxRateRead,
     NormalisedCostRead,
     OptimisationOpportunityRead,
     PerUserCostRead,
+    SubscriptionForecastRead,
+    TenantSpendForecastRead,
+    UncappedEscalationRead,
 )
 from app.domains.tenants import repository as tenant_repo
 
@@ -127,3 +134,79 @@ async def create_fx_rate(
     rate = await service.create_fx_rate(session, body, current_user)
     await session.commit()
     return rate
+
+
+# ─── Cost Forecast (Phase 3) ─────────────────────────────────────────────
+
+
+@router.get("/forecast", response_model=TenantSpendForecastRead)
+async def get_tenant_forecast(
+    fiscal_year: int = Query(..., ge=2020, le=2040),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Tenant-wide spend forecast for a fiscal year."""
+    result = await service.forecast_tenant_spend(session, current_user, fiscal_year)
+    return TenantSpendForecastRead(**result)
+
+
+@router.get(
+    "/forecast/subscription/{subscription_id}",
+    response_model=SubscriptionForecastRead,
+)
+async def get_subscription_forecast(
+    subscription_id: UUID,
+    target_year: int = Query(..., ge=2020, le=2040),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Per-subscription cost forecast."""
+    result = await service.forecast_subscription_cost(session, subscription_id, target_year)
+    return SubscriptionForecastRead(**result)
+
+
+@router.get(
+    "/forecast/contract/{contract_id}",
+    response_model=ContractForecastRead,
+)
+async def get_contract_forecast(
+    contract_id: UUID,
+    target_year: int = Query(..., ge=2020, le=2040),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Contract-level cost forecast aggregated across subscriptions."""
+    result = await service.forecast_contract_cost(session, contract_id, target_year)
+    return ContractForecastRead(**result)
+
+
+# ─── Escalation Benchmark (Phase 3) ──────────────────────────────────────
+
+
+@router.get("/escalation/compare", response_model=EscalationComparisonRead)
+async def compare_escalation_terms(
+    contract_ids: str = Query(..., description="Comma-separated contract UUIDs"),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Compare escalation terms across contracts/vendors."""
+    ids = [UUID(cid.strip()) for cid in contract_ids.split(",")]
+    result = await service.compare_escalation_terms(session, ids)
+    return EscalationComparisonRead(**result)
+
+
+@router.get(
+    "/escalation/uncapped",
+    response_model=list[UncappedEscalationRead],
+)
+async def get_uncapped_escalation_contracts(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Flag contracts with escalation terms that have no cap — risk indicator."""
+    results = await service.get_uncapped_escalation_contracts(session)
+    return [UncappedEscalationRead(**r) for r in results]
+
+
+# NOTE: clause-analysis endpoint moved to contracts router (Finding #4).
+# Was: GET /costs/clause-analysis → now: GET /contracts/clause-analysis

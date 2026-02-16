@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.shared.enums import FxRateProviderSource
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 
@@ -17,7 +18,9 @@ class FxRateCreate(BaseModel):
     to_currency: str = Field(..., min_length=3, max_length=3)
     rate: Decimal = Field(..., gt=Decimal("0"))
     effective_date: date
-    source: str = Field(default="BUDGET", max_length=50)
+    effective_until: date | None = None
+    source: FxRateProviderSource = FxRateProviderSource.BUDGET
+    is_locked: bool = False
 
 
 class FxRateRead(ReadBaseModel):
@@ -27,7 +30,9 @@ class FxRateRead(ReadBaseModel):
     to_currency: str
     rate: Decimal
     effective_date: date
-    source: str
+    effective_until: date | None
+    source: FxRateProviderSource
+    is_locked: bool
     created_at: datetime
 
 
@@ -118,3 +123,72 @@ class OptimisationOpportunityRead(ApiResponseModel):
     # R-CST-01: Track subscriptions that could not be normalised (missing FX rate)
     unconverted_count: int = 0
     unconverted_currencies: list[str] = []
+
+
+# ─── Cost Forecast (Phase 3) ─────────────────────────────────────────────
+
+
+class SubscriptionForecastRead(ApiResponseModel):
+    subscription_id: UUID
+    product_name: str
+    vendor_name: str
+    current_annual_cost: Decimal
+    currency_code: str
+    target_year: int
+    projected_cost: Decimal
+    escalation_rate_pct: Decimal | None
+    escalation_type: str | None
+    escalation_history: list[dict] = []
+    notes: str | None = None
+
+
+class ContractForecastRead(ApiResponseModel):
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str | None
+    target_year: int
+    current_total_cost: Decimal
+    projected_total_cost: Decimal
+    currency_code: str
+    subscription_forecasts: list[SubscriptionForecastRead]
+
+
+class TenantSpendForecastRead(ApiResponseModel):
+    tenant_id: UUID
+    fiscal_year: int
+    current_total_spend: Decimal
+    projected_total_spend: Decimal
+    reporting_currency: str
+    contract_forecasts: list[ContractForecastRead]
+
+
+# ─── Escalation Benchmark (Phase 3) ──────────────────────────────────────
+
+
+class EscalationComparisonItem(ApiResponseModel):
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str | None
+    escalation_type: str
+    fixed_rate_pct: Decimal | None
+    cpi_spread_pct: Decimal | None
+    cap_pct: Decimal | None
+    floor_pct: Decimal | None
+    effective_rate_pct: Decimal | None
+
+
+class EscalationComparisonRead(ApiResponseModel):
+    items: list[EscalationComparisonItem]
+    average_rate_pct: Decimal | None
+    min_rate_pct: Decimal | None
+    max_rate_pct: Decimal | None
+
+
+class UncappedEscalationRead(ApiResponseModel):
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str | None
+    escalation_type: str
+    fixed_rate_pct: Decimal | None
+    cpi_spread_pct: Decimal | None
+    risk_note: str

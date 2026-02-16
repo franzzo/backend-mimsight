@@ -338,6 +338,67 @@ class EscalationFlag(str, enum.Enum):
     SIGNIFICANT = "SIGNIFICANT"         # >10% avg annual escalation
 
 
+# ─── Contract Escalation Terms (Phase 3) ────────────────────────────────────
+
+class EscalationType(str, enum.Enum):
+    FIXED_PERCENTAGE = "FIXED_PERCENTAGE"
+    CPI_PLUS = "CPI_PLUS"
+    CPI_ONLY = "CPI_ONLY"
+    NEGOTIATED = "NEGOTIATED"
+    NONE = "NONE"
+    CUSTOM = "CUSTOM"
+
+
+# ─── Contract Clauses (Phase 3) ─────────────────────────────────────────────
+
+class ClauseType(str, enum.Enum):
+    TERMINATION_FOR_CONVENIENCE = "TERMINATION_FOR_CONVENIENCE"
+    MFN = "MFN"
+    AUDIT_RIGHTS = "AUDIT_RIGHTS"
+    DATA_RIGHTS = "DATA_RIGHTS"
+    EXCLUSIVITY = "EXCLUSIVITY"
+    VOLUME_COMMITMENT = "VOLUME_COMMITMENT"
+    BENCHMARK_CLAUSE = "BENCHMARK_CLAUSE"
+    SLA = "SLA"
+    AUTO_RENEWAL = "AUTO_RENEWAL"
+    PRICE_PROTECTION = "PRICE_PROTECTION"
+    LIABILITY_CAP = "LIABILITY_CAP"
+    OTHER = "OTHER"
+
+
+class RenewalRelevance(str, enum.Enum):
+    CRITICAL = "CRITICAL"
+    IMPORTANT = "IMPORTANT"
+    INFORMATIONAL = "INFORMATIONAL"
+
+
+# ─── Subscription Cost Components (Phase 3) ─────────────────────────────────
+
+class CostComponentType(str, enum.Enum):
+    BASE_LICENSE = "BASE_LICENSE"
+    PER_SEAT = "PER_SEAT"
+    DATA_FEED = "DATA_FEED"
+    SUPPORT = "SUPPORT"
+    TRAINING = "TRAINING"
+    IMPLEMENTATION = "IMPLEMENTATION"
+    CUSTOM = "CUSTOM"
+
+
+# ─── FX Rate Provider Source (Phase 3) ──────────────────────────────────────
+
+class FxRateProviderSource(str, enum.Enum):
+    """Provider/source of an individual FX rate record.
+
+    Distinct from FxRateMode which is a tenant-level config setting
+    (SYSTEM vs CUSTOM).
+    """
+    ECB = "ECB"
+    FED = "FED"
+    BLOOMBERG = "BLOOMBERG"
+    MANUAL = "MANUAL"
+    BUDGET = "BUDGET"
+
+
 # ─── Overlap Exclusion ──────────────────────────────────────────────────────
 
 class OverlapExclusionReason(str, enum.Enum):
@@ -359,9 +420,18 @@ class VendorNoteType(str, enum.Enum):
 
 # ─── Tenant Configuration ────────────────────────────────────────────────────
 
-class FxRateSource(str, enum.Enum):
+class FxRateMode(str, enum.Enum):
+    """Tenant-level setting: use system-provided or custom FX rates.
+
+    Distinct from FxRateProviderSource which identifies the provider of
+    individual FX rate records (ECB, FED, BLOOMBERG, etc.).
+    """
     SYSTEM = "SYSTEM"
     CUSTOM = "CUSTOM"
+
+
+# Backwards-compatible alias for existing imports
+FxRateSource = FxRateMode
 
 
 class CostVisibilityLevel(str, enum.Enum):

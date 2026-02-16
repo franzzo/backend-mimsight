@@ -18,14 +18,23 @@ from app.core.security import CurrentUser
 from app.domains.contracts import repository as repo
 from app.domains.contracts.models import (
     Contract,
+    ContractClause,
+    ContractEscalationTerm,
     Subscription,
+    SubscriptionCostComponent,
     SubscriptionCostHistory,
     SubscriptionUserAssignment,
 )
 from app.domains.contracts.schemas import (
+    ClauseCreate,
+    ClauseUpdate,
     ContractCreate,
     ContractUpdate,
+    CostComponentCreate,
+    CostComponentUpdate,
     CostHistoryCreate,
+    EscalationTermCreate,
+    EscalationTermUpdate,
     SubscriptionCreate,
     SubscriptionUpdate,
     SubscriptionUserAssignmentCreate,
@@ -892,3 +901,371 @@ def generate_confidence_explanation(
             explanation += f" Last updated: {context['last_updated']}."
 
     return explanation
+
+
+# ─── Contract Escalation Terms ────────────────────────────────────────────
+
+
+async def list_escalation_terms(
+    session: AsyncSession,
+    contract_id: UUID,
+) -> list[ContractEscalationTerm]:
+    """List all escalation terms for a contract."""
+    # Verify contract exists
+    contract = await repo.get_contract_by_id(session, contract_id)
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+    return await repo.list_escalation_terms_by_contract(session, contract_id)
+
+
+async def get_escalation_term(
+    session: AsyncSession,
+    term_id: UUID,
+) -> ContractEscalationTerm:
+    term = await repo.get_escalation_term_by_id(session, term_id)
+    if not term:
+        raise EntityNotFound("ContractEscalationTerm", term_id)
+    return term
+
+
+async def create_escalation_term(
+    session: AsyncSession,
+    contract_id: UUID,
+    data: EscalationTermCreate,
+    current_user: CurrentUser,
+) -> ContractEscalationTerm:
+    """Create a new escalation term for a contract."""
+    contract = await repo.get_contract_by_id(session, contract_id)
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+
+    term = ContractEscalationTerm(
+        tenant_id=current_user.tenant_id,
+        contract_id=contract_id,
+        **data.model_dump(),
+    )
+    term = await repo.create_escalation_term(session, term)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="escalation_term.create",
+        entity_type="CONTRACT_ESCALATION_TERM",
+        entity_id=term.escalation_term_id,
+        new_values=model_to_dict(term),
+    )
+    return term
+
+
+async def update_escalation_term(
+    session: AsyncSession,
+    contract_id: UUID,
+    term_id: UUID,
+    data: EscalationTermUpdate,
+    current_user: CurrentUser,
+) -> ContractEscalationTerm:
+    term = await repo.get_escalation_term_by_id(session, term_id)
+    if not term:
+        raise EntityNotFound("ContractEscalationTerm", term_id)
+    if term.contract_id != contract_id:
+        raise EntityNotFound("ContractEscalationTerm", term_id)
+
+    old_values = model_to_dict(term)
+    update_data = data.model_dump(exclude_unset=True)
+    term = await repo.update_escalation_term(session, term, update_data)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="escalation_term.update",
+        entity_type="CONTRACT_ESCALATION_TERM",
+        entity_id=term.escalation_term_id,
+        old_values=old_values,
+        new_values=model_to_dict(term),
+    )
+    return term
+
+
+async def delete_escalation_term(
+    session: AsyncSession,
+    contract_id: UUID,
+    term_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    term = await repo.get_escalation_term_by_id(session, term_id)
+    if not term:
+        raise EntityNotFound("ContractEscalationTerm", term_id)
+    if term.contract_id != contract_id:
+        raise EntityNotFound("ContractEscalationTerm", term_id)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="escalation_term.delete",
+        entity_type="CONTRACT_ESCALATION_TERM",
+        entity_id=term.escalation_term_id,
+        old_values=model_to_dict(term),
+    )
+    await repo.delete_escalation_term(session, term)
+
+
+# ─── Contract Clauses ─────────────────────────────────────────────────────
+
+
+async def list_clauses(
+    session: AsyncSession,
+    contract_id: UUID,
+) -> list[ContractClause]:
+    """List all clauses for a contract."""
+    contract = await repo.get_contract_by_id(session, contract_id)
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+    return await repo.list_clauses_by_contract(session, contract_id)
+
+
+async def get_clause(
+    session: AsyncSession,
+    clause_id: UUID,
+) -> ContractClause:
+    clause = await repo.get_clause_by_id(session, clause_id)
+    if not clause:
+        raise EntityNotFound("ContractClause", clause_id)
+    return clause
+
+
+async def create_clause(
+    session: AsyncSession,
+    contract_id: UUID,
+    data: ClauseCreate,
+    current_user: CurrentUser,
+) -> ContractClause:
+    """Create a new clause for a contract."""
+    contract = await repo.get_contract_by_id(session, contract_id)
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+
+    clause = ContractClause(
+        tenant_id=current_user.tenant_id,
+        contract_id=contract_id,
+        **data.model_dump(),
+    )
+    clause = await repo.create_clause(session, clause)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="clause.create",
+        entity_type="CONTRACT_CLAUSE",
+        entity_id=clause.clause_id,
+        new_values=model_to_dict(clause),
+    )
+    return clause
+
+
+async def update_clause(
+    session: AsyncSession,
+    contract_id: UUID,
+    clause_id: UUID,
+    data: ClauseUpdate,
+    current_user: CurrentUser,
+) -> ContractClause:
+    clause = await repo.get_clause_by_id(session, clause_id)
+    if not clause:
+        raise EntityNotFound("ContractClause", clause_id)
+    if clause.contract_id != contract_id:
+        raise EntityNotFound("ContractClause", clause_id)
+
+    old_values = model_to_dict(clause)
+    update_data = data.model_dump(exclude_unset=True)
+    clause = await repo.update_clause(session, clause, update_data)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="clause.update",
+        entity_type="CONTRACT_CLAUSE",
+        entity_id=clause.clause_id,
+        old_values=old_values,
+        new_values=model_to_dict(clause),
+    )
+    return clause
+
+
+async def delete_clause(
+    session: AsyncSession,
+    contract_id: UUID,
+    clause_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    clause = await repo.get_clause_by_id(session, clause_id)
+    if not clause:
+        raise EntityNotFound("ContractClause", clause_id)
+    if clause.contract_id != contract_id:
+        raise EntityNotFound("ContractClause", clause_id)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="clause.delete",
+        entity_type="CONTRACT_CLAUSE",
+        entity_id=clause.clause_id,
+        old_values=model_to_dict(clause),
+    )
+    await repo.delete_clause(session, clause)
+
+
+async def get_clause_summary_by_vendor(
+    session: AsyncSession,
+    vendor_id: UUID,
+) -> list[ContractClause]:
+    """All clauses across a vendor's contracts."""
+    return await repo.get_clauses_by_vendor(session, vendor_id)
+
+
+async def get_clause_analysis(
+    session: AsyncSession,
+    clause_type: str,
+) -> dict:
+    """Analyse how many contracts have or are missing a specific clause type.
+
+    Returns both the contracts WITH the clause (consolidation candidates)
+    and contracts MISSING the clause (negotiation priority), per Phase 3 plan.
+    """
+    missing_contracts = await repo.get_contracts_missing_clause_type(
+        session, clause_type
+    )
+    with_clause_contracts = await repo.get_contracts_with_clause_type(
+        session, clause_type
+    )
+
+    total_active = len(missing_contracts) + len(with_clause_contracts)
+
+    return {
+        "clause_type": clause_type,
+        "total_contracts": total_active,
+        "contracts_with_clause": len(with_clause_contracts),
+        "contracts_missing_clause": len(missing_contracts),
+        "missing_contract_ids": [c.contract_id for c in missing_contracts],
+        "missing_contracts": [
+            {
+                "contract_id": str(c.contract_id),
+                "contract_reference": c.contract_reference,
+                "vendor_name": c.vendor_name,
+                "contract_end_date": c.contract_end_date.isoformat() if c.contract_end_date else None,
+            }
+            for c in missing_contracts
+        ],
+        "with_clause_contracts": [
+            {
+                "contract_id": str(c.contract_id),
+                "contract_reference": c.contract_reference,
+                "vendor_name": c.vendor_name,
+                "contract_end_date": c.contract_end_date.isoformat() if c.contract_end_date else None,
+            }
+            for c in with_clause_contracts
+        ],
+    }
+
+
+# ─── Subscription Cost Components ─────────────────────────────────────────
+
+
+async def list_cost_components(
+    session: AsyncSession,
+    subscription_id: UUID,
+) -> list[SubscriptionCostComponent]:
+    """List all cost components for a subscription."""
+    sub = await repo.get_subscription_by_id(session, subscription_id)
+    if not sub:
+        raise EntityNotFound("Subscription", subscription_id)
+    return await repo.list_cost_components_by_subscription(session, subscription_id)
+
+
+async def create_cost_component(
+    session: AsyncSession,
+    subscription_id: UUID,
+    data: CostComponentCreate,
+    current_user: CurrentUser,
+) -> SubscriptionCostComponent:
+    """Create a cost component for a subscription."""
+    sub = await repo.get_subscription_by_id(session, subscription_id)
+    if not sub:
+        raise EntityNotFound("Subscription", subscription_id)
+
+    component = SubscriptionCostComponent(
+        tenant_id=current_user.tenant_id,
+        subscription_id=subscription_id,
+        **data.model_dump(),
+    )
+    component = await repo.create_cost_component(session, component)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="cost_component.create",
+        entity_type="SUBSCRIPTION_COST_COMPONENT",
+        entity_id=component.component_id,
+        new_values=model_to_dict(component),
+    )
+    return component
+
+
+async def update_cost_component(
+    session: AsyncSession,
+    subscription_id: UUID,
+    component_id: UUID,
+    data: CostComponentUpdate,
+    current_user: CurrentUser,
+) -> SubscriptionCostComponent:
+    component = await repo.get_cost_component_by_id(session, component_id)
+    if not component:
+        raise EntityNotFound("SubscriptionCostComponent", component_id)
+    if component.subscription_id != subscription_id:
+        raise EntityNotFound("SubscriptionCostComponent", component_id)
+
+    old_values = model_to_dict(component)
+    update_data = data.model_dump(exclude_unset=True)
+    component = await repo.update_cost_component(session, component, update_data)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="cost_component.update",
+        entity_type="SUBSCRIPTION_COST_COMPONENT",
+        entity_id=component.component_id,
+        old_values=old_values,
+        new_values=model_to_dict(component),
+    )
+    return component
+
+
+async def delete_cost_component(
+    session: AsyncSession,
+    subscription_id: UUID,
+    component_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    component = await repo.get_cost_component_by_id(session, component_id)
+    if not component:
+        raise EntityNotFound("SubscriptionCostComponent", component_id)
+    if component.subscription_id != subscription_id:
+        raise EntityNotFound("SubscriptionCostComponent", component_id)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="cost_component.delete",
+        entity_type="SUBSCRIPTION_COST_COMPONENT",
+        entity_id=component.component_id,
+        old_values=model_to_dict(component),
+    )
+    await repo.delete_cost_component(session, component)
