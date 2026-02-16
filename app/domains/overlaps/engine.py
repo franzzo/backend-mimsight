@@ -4,6 +4,7 @@ Implements:
   R-OVL-01  Coverage overlap computation (Jaccard similarity)
   R-OVL-02  Severity classification
   R-CST-04  Savings estimation
+  Phase 4b: Coverage depth comparison and detail storage
 """
 
 from __future__ import annotations
@@ -13,9 +14,17 @@ from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
-from app.shared.enums import OverlapSeverity
+from app.shared.enums import DatatypeCoverageDepth, DepthComparison, OverlapSeverity
 
 TWO_PLACES = Decimal("0.01")
+
+# Depth ordering for datatype coverage comparison (Phase 4b)
+DEPTH_ORDER = {
+    DatatypeCoverageDepth.BASIC: 1,
+    DatatypeCoverageDepth.STANDARD: 2,
+    DatatypeCoverageDepth.ADVANCED: 3,
+    DatatypeCoverageDepth.COMPREHENSIVE: 4,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -33,6 +42,8 @@ class CoverageSet:
     commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
     geography_ids: frozenset[UUID] = field(default_factory=frozenset)
     datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
+    # Phase 4b: datatype depth mapping {datatype_id: DatatypeCoverageDepth}
+    datatype_depths: dict[UUID, DatatypeCoverageDepth] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +76,12 @@ class OverlapResult:
     combined_annual_cost: Decimal
     potential_savings_low: Decimal | None
     potential_savings_high: Decimal | None
+    # Phase 4b: Shared coverage items for detail storage
+    shared_commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
+    shared_geography_ids: frozenset[UUID] = field(default_factory=frozenset)
+    shared_datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
+    # Phase 4b: Datatype depth information
+    datatype_depth_info: dict[UUID, tuple[DatatypeCoverageDepth | None, DatatypeCoverageDepth | None, DepthComparison]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +101,32 @@ def compute_jaccard(set_a: frozenset[UUID], set_b: frozenset[UUID]) -> Decimal:
     return (Decimal(len(intersection)) / Decimal(len(union)) * 100).quantize(
         TWO_PLACES, rounding=ROUND_HALF_UP
     )
+
+
+def compare_depth(
+    depth_a: DatatypeCoverageDepth | None,
+    depth_b: DatatypeCoverageDepth | None,
+) -> DepthComparison:
+    """Compare coverage depth between two products (Phase 4b).
+
+    Returns:
+        A_DEEPER: depth_a > depth_b
+        B_DEEPER: depth_b > depth_a
+        EQUAL: depth_a == depth_b
+        NOT_COMPARABLE: either depth is None
+    """
+    if depth_a is None or depth_b is None:
+        return DepthComparison.NOT_COMPARABLE
+
+    order_a = DEPTH_ORDER[depth_a]
+    order_b = DEPTH_ORDER[depth_b]
+
+    if order_a > order_b:
+        return DepthComparison.A_DEEPER
+    elif order_a < order_b:
+        return DepthComparison.B_DEEPER
+    else:
+        return DepthComparison.EQUAL
 
 
 def compute_composite_score(
@@ -162,6 +205,8 @@ def extract_coverage_set(subscription) -> CoverageSet:
 
     Expects subscription.product with commodity_coverages, geography_coverages,
     and datatype_coverages already loaded (lazy='selectin').
+
+    Phase 4b: Also extracts datatype depth information for depth comparison.
     """
     product = subscription.product
     commodity_ids = frozenset(
@@ -173,6 +218,11 @@ def extract_coverage_set(subscription) -> CoverageSet:
     datatype_ids = frozenset(
         cov.data_type_id for cov in (product.datatype_coverages or [])
     )
+    # Phase 4b: Extract depth information for datatypes
+    datatype_depths = {
+        cov.data_type_id: cov.coverage_depth
+        for cov in (product.datatype_coverages or [])
+    }
     return CoverageSet(
         subscription_id=subscription.subscription_id,
         product_id=subscription.product_id,
@@ -180,6 +230,7 @@ def extract_coverage_set(subscription) -> CoverageSet:
         commodity_ids=commodity_ids,
         geography_ids=geography_ids,
         datatype_ids=datatype_ids,
+        datatype_depths=datatype_depths,
     )
 
 
@@ -193,6 +244,8 @@ def compute_all_pairs(
     Skips pairs where both subscriptions reference the same product
     (a product cannot overlap with itself).
     Skips pairs present in ``excluded_pairs`` (canonicalised as sorted tuple).
+
+    Phase 4b: Also computes shared coverage items and depth comparisons for detail storage.
     """
     results: list[OverlapResult] = []
 
@@ -205,6 +258,19 @@ def compute_all_pairs(
         pair_key = tuple(sorted((a.subscription_id, b.subscription_id)))
         if pair_key in excluded_pairs:
             continue
+
+        # Compute shared coverage items (Phase 4b)
+        shared_commodity_ids = a.commodity_ids & b.commodity_ids
+        shared_geography_ids = a.geography_ids & b.geography_ids
+        shared_datatype_ids = a.datatype_ids & b.datatype_ids
+
+        # Compute depth comparison for shared datatypes (Phase 4b)
+        datatype_depth_info: dict[UUID, tuple[DatatypeCoverageDepth | None, DatatypeCoverageDepth | None, DepthComparison]] = {}
+        for dt_id in shared_datatype_ids:
+            depth_a = a.datatype_depths.get(dt_id)
+            depth_b = b.datatype_depths.get(dt_id)
+            comparison = compare_depth(depth_a, depth_b)
+            datatype_depth_info[dt_id] = (depth_a, depth_b, comparison)
 
         commodity_pct = compute_jaccard(a.commodity_ids, b.commodity_ids)
         geography_pct = compute_jaccard(a.geography_ids, b.geography_ids)
@@ -233,6 +299,10 @@ def compute_all_pairs(
                 combined_annual_cost=combined_cost,
                 potential_savings_low=savings_low,
                 potential_savings_high=savings_high,
+                shared_commodity_ids=shared_commodity_ids,
+                shared_geography_ids=shared_geography_ids,
+                shared_datatype_ids=shared_datatype_ids,
+                datatype_depth_info=datatype_depth_info,
             )
         )
 

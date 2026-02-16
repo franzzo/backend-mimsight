@@ -4,6 +4,7 @@ Business logic orchestration:
   - Full overlap recomputation (R-OVL-01, R-OVL-03)
   - Intentional exclusion management (R-OVL-04)
   - Savings estimation (R-CST-04)
+  - Phase 4b: Detail storage, clustering, trending, diff analysis
 """
 
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select as sa_select
 
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
@@ -20,11 +22,12 @@ from app.domains.overlaps.engine import (
     compute_all_pairs,
     extract_coverage_set,
 )
-from app.domains.overlaps.models import OverlapAnalysis
+from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
 from app.domains.overlaps.schemas import OverlapExcludeRequest
 from app.domains.tenants.service import get_configuration
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
+from app.shared.enums import OverlapDimension
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────
@@ -59,6 +62,79 @@ def _build_weights_from_config(config) -> OverlapWeights:
     )
 
 
+async def _store_overlap_details(
+    session: AsyncSession,
+    overlap_id: UUID,
+    result: "OverlapResult",  # from engine.py
+) -> None:
+    """Store OverlapCoverageDetail records for granular analysis (Phase 4b).
+
+    Creates detail records for each shared commodity, geography, and datatype,
+    including depth comparison information for datatypes.
+    """
+    from app.shared.reference_data import Commodity, DataType, Geography
+
+    details: list[OverlapCoverageDetail] = []
+
+    # Store shared commodities
+    if result.shared_commodity_ids:
+        commodity_names_q = sa_select(
+            Commodity.commodity_id, Commodity.commodity_name
+        ).where(Commodity.commodity_id.in_(result.shared_commodity_ids))
+        commodity_result = await session.execute(commodity_names_q)
+        for commodity_id, commodity_name in commodity_result.all():
+            details.append(
+                OverlapCoverageDetail(
+                    overlap_id=overlap_id,
+                    dimension=OverlapDimension.COMMODITY,
+                    item_id=commodity_id,
+                    item_name=commodity_name,
+                )
+            )
+
+    # Store shared geographies
+    if result.shared_geography_ids:
+        geography_names_q = sa_select(
+            Geography.geography_id, Geography.geography_name
+        ).where(Geography.geography_id.in_(result.shared_geography_ids))
+        geography_result = await session.execute(geography_names_q)
+        for geography_id, geography_name in geography_result.all():
+            details.append(
+                OverlapCoverageDetail(
+                    overlap_id=overlap_id,
+                    dimension=OverlapDimension.GEOGRAPHY,
+                    item_id=geography_id,
+                    item_name=geography_name,
+                )
+            )
+
+    # Store shared datatypes with depth comparison
+    if result.shared_datatype_ids:
+        datatype_names_q = sa_select(
+            DataType.data_type_id, DataType.type_name
+        ).where(DataType.data_type_id.in_(result.shared_datatype_ids))
+        datatype_result = await session.execute(datatype_names_q)
+        for datatype_id, datatype_name in datatype_result.all():
+            depth_a, depth_b, comparison = result.datatype_depth_info.get(
+                datatype_id, (None, None, None)
+            )
+            details.append(
+                OverlapCoverageDetail(
+                    overlap_id=overlap_id,
+                    dimension=OverlapDimension.DATATYPE,
+                    item_id=datatype_id,
+                    item_name=datatype_name,
+                    depth_product_a=depth_a.value if depth_a else None,
+                    depth_product_b=depth_b.value if depth_b else None,
+                    depth_comparison=comparison if comparison else None,
+                )
+            )
+
+    # Batch insert all detail records
+    if details:
+        await repo.bulk_create_overlap_details(session, details)
+
+
 # ─── Compute Overlaps ─────────────────────────────────────────────────────
 
 
@@ -68,13 +144,16 @@ async def compute_overlaps(
 ) -> dict:
     """Full recomputation of overlap analysis for the tenant.
 
+    Phase 4b: Keeps historical records instead of deleting them, and stores
+    granular coverage details for each overlap.
+
     1. Load tenant configuration (weights + thresholds).
     2. Load all active subscriptions with eagerly loaded coverage data.
     3. Extract CoverageSets from each subscription.
     4. Get excluded pairs to preserve intentional exclusions.
-    5. Delete all non-excluded overlap rows (clean slate).
+    5. DO NOT delete old overlaps - keep history for trending (Phase 4b).
     6. Compute all pairwise overlaps via the pure engine.
-    7. Persist new overlap records.
+    7. Persist new overlap records with detail storage.
     8. Audit-log the computation event.
     """
     # 1. Load tenant configuration
@@ -84,19 +163,20 @@ async def compute_overlaps(
     # 2. Load active subscriptions with coverage
     subscriptions = await repo.get_active_subscriptions_with_coverage(session)
 
-    # 3. Extract coverage sets
+    # 3. Extract coverage sets (now includes datatype depth info - Phase 4b)
     coverage_sets = [extract_coverage_set(sub) for sub in subscriptions]
 
     # 4. Get excluded pairs (to skip during computation)
     excluded_pairs = await repo.get_excluded_overlap_pairs(session)
 
-    # 5. Delete stale non-excluded overlaps (explicit tenant_id for defense-in-depth)
-    await repo.delete_all_non_excluded_overlaps(session, tenant_id=current_user.tenant_id)
+    # 5. Phase 4b: DO NOT delete old overlaps - keep history for trending
+    #    Old implementation: await repo.delete_all_non_excluded_overlaps(...)
+    #    New: Keep historical records, create new ones alongside
 
-    # 6. Compute all pairwise overlaps
+    # 6. Compute all pairwise overlaps (now includes shared coverage details - Phase 4b)
     results = compute_all_pairs(coverage_sets, weights, excluded_pairs)
 
-    # 7. Persist new overlap records
+    # 7. Persist new overlap records with detail storage (Phase 4b)
     now = datetime.now(timezone.utc)
     overlap_models = [
         OverlapAnalysis(
@@ -121,6 +201,10 @@ async def compute_overlaps(
     created_count = 0
     if overlap_models:
         created_count = await repo.bulk_create_overlaps(session, overlap_models)
+
+        # Phase 4b: Store granular coverage details for each overlap
+        for overlap_model, result in zip(overlap_models, results):
+            await _store_overlap_details(session, overlap_model.overlap_id, result)
 
     # 8. Invalidate dashboard cache + audit log
     await invalidate_dashboard(current_user.tenant_id)
@@ -344,3 +428,359 @@ async def exclude_overlap(
 
 async def get_summary(session: AsyncSession) -> dict:
     return await repo.get_overlap_summary(session)
+
+
+# ─── Phase 4b: Overlap Trending and Diff Analysis ─────────────────────────
+
+
+async def get_overlap_trend(
+    session: AsyncSession,
+    product_a_id: UUID,
+    product_b_id: UUID,
+    tenant_id: UUID,
+) -> "OverlapTrendRead":
+    """Get historical overlap scores for a product pair (Phase 4b).
+
+    Returns all OverlapAnalysis records ordered by computed_at showing
+    how overlap has changed over time.
+    """
+    from app.domains.overlaps.schemas import OverlapTrendPoint, OverlapTrendRead
+
+    overlaps = await repo.get_overlap_history(session, product_a_id, product_b_id, tenant_id)
+
+    # Get product names for response
+    from app.domains.vendors.models import VendorProduct
+
+    product_a_result = await session.execute(
+        sa_select(VendorProduct).where(VendorProduct.product_id == product_a_id)
+    )
+    product_a = product_a_result.scalar_one_or_none()
+
+    product_b_result = await session.execute(
+        sa_select(VendorProduct).where(VendorProduct.product_id == product_b_id)
+    )
+    product_b = product_b_result.scalar_one_or_none()
+
+    trend_points = [
+        OverlapTrendPoint(
+            computed_at=overlap.last_computed_at,
+            composite_overlap_score=overlap.composite_overlap_score,
+            commodity_overlap_pct=overlap.commodity_overlap_pct,
+            geography_overlap_pct=overlap.geography_overlap_pct,
+            datatype_overlap_pct=overlap.datatype_overlap_pct,
+        )
+        for overlap in overlaps
+    ]
+
+    return OverlapTrendRead(
+        product_a_id=product_a_id,
+        product_b_id=product_b_id,
+        product_a_name=product_a.product_name if product_a else None,
+        product_b_name=product_b.product_name if product_b else None,
+        trend_points=trend_points,
+    )
+
+
+async def get_overlap_diff(
+    session: AsyncSession,
+    overlap_id: UUID,
+    previous_overlap_id: UUID,
+    tenant_id: UUID,
+) -> "OverlapDiffRead":
+    """Differential analysis: what changed between two overlap computations (Phase 4b).
+
+    Compares OverlapCoverageDetail records between two analyses:
+    - Items added to overlap (newly shared)
+    - Items removed from overlap (no longer shared)
+    - Score change
+    """
+    from app.domains.overlaps.schemas import OverlapDiffItem, OverlapDiffRead
+
+    # Get both overlaps
+    current_overlap = await repo.get_overlap_by_id(session, overlap_id)
+    previous_overlap = await repo.get_overlap_by_id(session, previous_overlap_id)
+
+    if not current_overlap or not previous_overlap:
+        raise EntityNotFound("OverlapAnalysis", overlap_id if not current_overlap else previous_overlap_id)
+
+    # Get detail records for both
+    current_details = await repo.get_overlap_coverage_details(session, overlap_id)
+    previous_details = await repo.get_overlap_coverage_details(session, previous_overlap_id)
+
+    # Build sets of (dimension, item_id) for comparison
+    current_items = {(d.dimension, d.item_id) for d in current_details}
+    previous_items = {(d.dimension, d.item_id) for d in previous_details}
+
+    # Create lookup dicts for item names
+    current_lookup = {(d.dimension, d.item_id): d.item_name for d in current_details}
+    previous_lookup = {(d.dimension, d.item_id): d.item_name for d in previous_details}
+
+    # Find added and removed items
+    added_items = current_items - previous_items
+    removed_items = previous_items - current_items
+
+    items_added = [
+        OverlapDiffItem(
+            dimension=dimension,
+            item_id=item_id,
+            item_name=current_lookup[(dimension, item_id)],
+            change_type="ADDED",
+        )
+        for dimension, item_id in added_items
+    ]
+
+    items_removed = [
+        OverlapDiffItem(
+            dimension=dimension,
+            item_id=item_id,
+            item_name=previous_lookup[(dimension, item_id)],
+            change_type="REMOVED",
+        )
+        for dimension, item_id in removed_items
+    ]
+
+    # Calculate score change
+    score_change = current_overlap.composite_overlap_score - previous_overlap.composite_overlap_score
+
+    return OverlapDiffRead(
+        overlap_id=overlap_id,
+        previous_overlap_id=previous_overlap_id,
+        items_added=items_added,
+        items_removed=items_removed,
+        score_change=score_change,
+    )
+
+
+# ─── Phase 4b: Overlap Cluster Computation ────────────────────────────────
+
+
+async def compute_overlap_clusters(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> list[OverlapCluster]:
+    """Compute overlap clusters for subscriptions sharing commodity coverage (Phase 4b).
+
+    Algorithm:
+    1. Get all active subscriptions with coverage
+    2. Group subscriptions by shared commodities (3+ subscriptions)
+    3. For each cluster, compute:
+       - Unique coverage per subscription
+       - Full redundancy % (covered by ALL members)
+       - Partial redundancy % (covered by 2+ members)
+       - Total combined cost
+       - Minimum-cost subset that maintains full coverage
+    """
+    from collections import defaultdict
+
+    # Get all subscriptions with coverage
+    subscriptions = await repo.get_subscriptions_with_coverage(session, tenant_id)
+
+    if len(subscriptions) < 3:
+        return []  # Need at least 3 subscriptions to form a cluster
+
+    # Group subscriptions by shared commodity coverage
+    # Key: frozenset of commodity_ids, Value: list of subscription IDs
+    commodity_groups: dict[frozenset[UUID], list[dict]] = defaultdict(list)
+
+    for sub in subscriptions:
+        if sub["commodity_ids"]:
+            commodity_key = frozenset(sub["commodity_ids"])
+            commodity_groups[commodity_key].append(sub)
+
+    # Find clusters (3+ subscriptions sharing commodities)
+    clusters: list[OverlapCluster] = []
+
+    for commodity_ids, subs in commodity_groups.items():
+        if len(subs) < 3:
+            continue  # Skip groups with less than 3 subscriptions
+
+        # Compute unique coverage for each subscription
+        unique_coverage = await _compute_unique_coverage_by_subscription(
+            session, subs, list(commodity_ids)
+        )
+
+        # Compute redundancy percentages (pass full subscription data for accurate counting)
+        full_redundancy_pct, partial_redundancy_pct = _compute_redundancy_percentages(
+            subs, unique_coverage, list(commodity_ids)
+        )
+
+        # Calculate total combined cost
+        total_combined_cost = sum(Decimal(str(sub["annual_cost"])) for sub in subs)
+
+        # Find minimum-cost subset (greedy algorithm)
+        minimum_cost = await _find_minimum_cost_subset(session, subs, unique_coverage)
+
+        # Create cluster record
+        cluster = OverlapCluster(
+            tenant_id=tenant_id,
+            cluster_commodity_ids=list(commodity_ids),
+            subscription_ids=[sub["subscription_id"] for sub in subs],
+            unique_coverage_by_subscription=unique_coverage,
+            full_redundancy_pct=float(full_redundancy_pct),
+            partial_redundancy_pct=float(partial_redundancy_pct),
+            total_combined_cost=float(total_combined_cost),
+            minimum_cost_to_maintain_coverage=float(minimum_cost),
+            computed_at=datetime.now(timezone.utc),
+        )
+
+        saved_cluster = await repo.save_overlap_cluster(session, cluster)
+        clusters.append(saved_cluster)
+
+    return clusters
+
+
+async def _compute_unique_coverage_by_subscription(
+    session: AsyncSession,
+    subscriptions: list[dict],
+    cluster_commodity_ids: list[UUID],
+) -> dict:
+    """For each subscription, determine what coverage it uniquely provides.
+
+    Returns dict mapping subscription_id (as string) to unique coverage items.
+    All UUIDs are converted to strings for JSONB serialization.
+    """
+    unique_coverage = {}
+
+    for i, sub in enumerate(subscriptions):
+        sub_id = sub["subscription_id"]
+        sub_commodities = set(sub["commodity_ids"])
+        sub_geographies = set(sub["geography_ids"])
+        sub_datatypes = set(sub["datatype_ids"])
+
+        # Get coverage from all other subscriptions in cluster
+        other_commodities = set()
+        other_geographies = set()
+        other_datatypes = set()
+
+        for j, other_sub in enumerate(subscriptions):
+            if i == j:
+                continue
+            other_commodities.update(other_sub["commodity_ids"])
+            other_geographies.update(other_sub["geography_ids"])
+            other_datatypes.update(other_sub["datatype_ids"])
+
+        # Compute unique coverage (what this sub provides that others don't)
+        unique_commodities = sub_commodities - other_commodities
+        unique_geographies = sub_geographies - other_geographies
+        unique_datatypes = sub_datatypes - other_datatypes
+
+        # Convert UUIDs to strings for JSONB serialization (Fix #3)
+        unique_coverage[str(sub_id)] = {
+            "commodities": [str(c) for c in unique_commodities],
+            "geographies": [str(g) for g in unique_geographies],
+            "datatypes": [str(d) for d in unique_datatypes],
+        }
+
+    return unique_coverage
+
+
+def _compute_redundancy_percentages(
+    subscriptions: list[dict],
+    unique_coverage: dict,
+    cluster_commodity_ids: list[UUID],
+) -> tuple[Decimal, Decimal]:
+    """Compute full and partial redundancy percentages.
+
+    Full redundancy: % of items covered by ALL subscriptions
+    Partial redundancy: % of items covered by 2+ subscriptions
+
+    Returns: (full_redundancy_pct, partial_redundancy_pct)
+
+    Fix #1 (Medium Severity): Proper item-by-item coverage counting.
+    Counts exactly how many subscriptions cover each commodity.
+    """
+    from collections import defaultdict
+
+    if len(cluster_commodity_ids) == 0:
+        return Decimal("0.00"), Decimal("0.00")
+
+    total_cluster_items = len(cluster_commodity_ids)
+    num_subscriptions = len(subscriptions)
+
+    # Build a map of which subscriptions cover each commodity
+    # Key: commodity_id (as string), Value: set of subscription_ids that cover it
+    commodity_coverage_map: dict[str, set[str]] = defaultdict(set)
+
+    for sub in subscriptions:
+        sub_id_str = str(sub["subscription_id"])
+        for commodity_id in sub["commodity_ids"]:
+            commodity_coverage_map[str(commodity_id)].add(sub_id_str)
+
+    # Count commodities by coverage level
+    fully_redundant_count = 0  # Covered by ALL subs
+    partially_redundant_count = 0  # Covered by 2+ subs
+
+    for commodity_id in cluster_commodity_ids:
+        commodity_id_str = str(commodity_id)
+        subs_covering = commodity_coverage_map.get(commodity_id_str, set())
+        num_subs_covering = len(subs_covering)
+
+        if num_subs_covering == num_subscriptions:
+            # All subscriptions cover this commodity
+            fully_redundant_count += 1
+            partially_redundant_count += 1  # Also counts as partial
+        elif num_subs_covering >= 2:
+            # 2 or more subscriptions cover this commodity
+            partially_redundant_count += 1
+        # else: Only 1 subscription covers it (no redundancy)
+
+    full_redundancy_pct = (
+        Decimal(fully_redundant_count) / Decimal(total_cluster_items) * 100
+    ).quantize(Decimal("0.01"))
+
+    partial_redundancy_pct = (
+        Decimal(partially_redundant_count) / Decimal(total_cluster_items) * 100
+    ).quantize(Decimal("0.01"))
+
+    return full_redundancy_pct, partial_redundancy_pct
+
+
+async def _find_minimum_cost_subset(
+    session: AsyncSession,
+    subscriptions: list[dict],
+    unique_coverage: dict,
+) -> Decimal:
+    """Greedy algorithm to find cheapest subset that maintains full coverage.
+
+    Returns: minimum_cost to maintain coverage
+    """
+    # Simplified greedy approach: sort by cost, select cheapest while maintaining coverage
+    sorted_subs = sorted(subscriptions, key=lambda s: s["annual_cost"])
+
+    # Track total coverage needed
+    all_commodities = set()
+    all_geographies = set()
+    all_datatypes = set()
+    for sub in subscriptions:
+        all_commodities.update(sub["commodity_ids"])
+        all_geographies.update(sub["geography_ids"])
+        all_datatypes.update(sub["datatype_ids"])
+
+    # Greedy selection
+    selected_cost = Decimal("0.00")
+    covered_commodities = set()
+    covered_geographies = set()
+    covered_datatypes = set()
+
+    for sub in sorted_subs:
+        # Check if this subscription adds new coverage
+        new_commodities = set(sub["commodity_ids"]) - covered_commodities
+        new_geographies = set(sub["geography_ids"]) - covered_geographies
+        new_datatypes = set(sub["datatype_ids"]) - covered_datatypes
+
+        if new_commodities or new_geographies or new_datatypes:
+            # This subscription adds value, include it
+            selected_cost += Decimal(str(sub["annual_cost"]))
+            covered_commodities.update(sub["commodity_ids"])
+            covered_geographies.update(sub["geography_ids"])
+            covered_datatypes.update(sub["datatype_ids"])
+
+        # Check if we have full coverage
+        if (
+            covered_commodities >= all_commodities
+            and covered_geographies >= all_geographies
+            and covered_datatypes >= all_datatypes
+        ):
+            break
+
+    return selected_cost

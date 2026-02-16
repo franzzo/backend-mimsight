@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import Subscription
-from app.domains.overlaps.models import OverlapAnalysis
+from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
 from app.domains.vendors.models import VendorProduct
-from app.shared.enums import SubscriptionStatus
+from app.shared.enums import OverlapDimension, SubscriptionStatus
 
 OVERLAP_SORT_COLUMNS = {
     "composite_overlap_score": OverlapAnalysis.composite_overlap_score,
@@ -282,3 +282,140 @@ async def get_overlap_summary(session: AsyncSession) -> dict:
         "total_potential_savings_high": savings_row[1],
         "average_composite_score": avg_score,
     }
+
+
+# ─── Phase 4b: Overlap Coverage Details ───────────────────────────────────
+
+
+async def bulk_create_overlap_details(
+    session: AsyncSession, details: list[OverlapCoverageDetail]
+) -> int:
+    """Add multiple overlap detail records in a single flush. Returns the count created."""
+    session.add_all(details)
+    await session.flush()
+    return len(details)
+
+
+async def get_overlap_coverage_details(
+    session: AsyncSession,
+    overlap_id: UUID,
+    dimension: OverlapDimension | None = None,
+) -> list[OverlapCoverageDetail]:
+    """Get all detail records for an overlap, optionally filtered by dimension."""
+    q = select(OverlapCoverageDetail).where(
+        OverlapCoverageDetail.overlap_id == overlap_id
+    )
+    if dimension:
+        q = q.where(OverlapCoverageDetail.dimension == dimension)
+    q = q.order_by(OverlapCoverageDetail.item_name)
+    result = await session.execute(q)
+    return list(result.scalars().all())
+
+
+async def get_overlap_history(
+    session: AsyncSession,
+    product_a_id: UUID,
+    product_b_id: UUID,
+    tenant_id: UUID,
+) -> list[OverlapAnalysis]:
+    """Get all historical overlap records for a product pair, ordered by computed_at."""
+    # Order can be either (a, b) or (b, a) - check both
+    q = (
+        select(OverlapAnalysis)
+        .where(
+            OverlapAnalysis.tenant_id == tenant_id,
+            (
+                (
+                    (OverlapAnalysis.product_a_id == product_a_id)
+                    & (OverlapAnalysis.product_b_id == product_b_id)
+                )
+                | (
+                    (OverlapAnalysis.product_a_id == product_b_id)
+                    & (OverlapAnalysis.product_b_id == product_a_id)
+                )
+            ),
+        )
+        .order_by(OverlapAnalysis.last_computed_at)
+    )
+    result = await session.execute(q)
+    return list(result.scalars().all())
+
+
+# ─── Phase 4b: Overlap Clusters ───────────────────────────────────────────
+
+
+async def save_overlap_cluster(
+    session: AsyncSession,
+    cluster: OverlapCluster,
+) -> OverlapCluster:
+    """Save a computed overlap cluster."""
+    session.add(cluster)
+    await session.flush()
+    await session.refresh(cluster)
+    return cluster
+
+
+async def get_overlap_clusters(
+    session: AsyncSession,
+    tenant_id: UUID,
+    skip: int = 0,
+    limit: int = 100,
+) -> list[OverlapCluster]:
+    """List overlap clusters for tenant."""
+    q = (
+        select(OverlapCluster)
+        .where(OverlapCluster.tenant_id == tenant_id)
+        .order_by(OverlapCluster.computed_at.desc())
+        .limit(limit)
+        .offset(skip)
+    )
+    result = await session.execute(q)
+    return list(result.scalars().all())
+
+
+async def get_overlap_cluster(
+    session: AsyncSession,
+    cluster_id: UUID,
+    tenant_id: UUID,
+) -> OverlapCluster | None:
+    """Get specific cluster by ID."""
+    result = await session.execute(
+        select(OverlapCluster).where(
+            OverlapCluster.cluster_id == cluster_id,
+            OverlapCluster.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_subscriptions_with_coverage(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> list[dict]:
+    """Get all active subscriptions with their coverage details for clustering.
+
+    Returns list of dicts with subscription info + coverage arrays.
+    """
+    subscriptions = await get_active_subscriptions_with_coverage(session)
+
+    results = []
+    for sub in subscriptions:
+        if not sub.product:
+            continue
+
+        results.append({
+            "subscription_id": sub.subscription_id,
+            "product_id": sub.product_id,
+            "annual_cost": sub.annual_cost,
+            "commodity_ids": [
+                cov.commodity_id for cov in (sub.product.commodity_coverages or [])
+            ],
+            "geography_ids": [
+                cov.geography_id for cov in (sub.product.geography_coverages or [])
+            ],
+            "datatype_ids": [
+                cov.data_type_id for cov in (sub.product.datatype_coverages or [])
+            ],
+        })
+
+    return results
