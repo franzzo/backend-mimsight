@@ -27,6 +27,8 @@ from app.shared.enums import (
     CostAllocationMethod,
     CostChangeReason,
     CostComponentType,
+    Criticality,
+    DependencyType,
     EscalationType,
     PaymentFrequency,
     RenewalRelevance,
@@ -487,3 +489,93 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
         if self.subscription and self.subscription.product and self.subscription.product.vendor:
             return self.subscription.product.vendor.vendor_name
         return None
+
+
+# ─── SubscriptionDependency (Phase 4) ─────────────────────────────────────────
+
+
+class SubscriptionDependency(TenantScopedMixin, TimestampMixin, Base):
+    """Subscription dependency tracking for impact analysis.
+
+    Tracks how subscriptions are used in business processes, enabling
+    cancellation impact assessment and switchover cost estimation.
+    Critical for the Coverage-Gap-Aware Rationalisation moat.
+    """
+    __tablename__ = "subscription_dependencies"
+
+    dependency_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id"), nullable=False, index=True,
+    )
+    dependency_type: Mapped[DependencyType] = mapped_column(
+        nullable=False,
+    )
+    criticality: Mapped[Criticality] = mapped_column(
+        nullable=False,
+    )
+    dependent_process: Mapped[str] = mapped_column(
+        String(500), nullable=False,
+    )
+    dependent_business_unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("business_units.business_unit_id"), nullable=True, index=True,
+    )
+    switchover_time_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True,
+    )
+    switchover_cost_estimate: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    alternative_subscription_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id"), nullable=True,
+    )
+    last_assessed_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    assessed_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=False,
+    )
+    regulatory_reference: Mapped[str | None] = mapped_column(
+        String(500), nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    subscription: Mapped["Subscription"] = relationship(
+        foreign_keys=[subscription_id], lazy="selectin",
+    )
+    business_unit: Mapped["BusinessUnit"] = relationship(  # noqa: F821
+        foreign_keys=[dependent_business_unit_id], lazy="selectin",
+    )
+    alternative_subscription: Mapped["Subscription"] = relationship(
+        foreign_keys=[alternative_subscription_id], lazy="selectin",
+    )
+    assessor: Mapped["UserAccount"] = relationship(  # noqa: F821
+        foreign_keys=[assessed_by], lazy="selectin",
+    )
+
+    @hybrid_property
+    def subscription_name(self) -> str | None:
+        """Denormalized subscription product name."""
+        if self.subscription and self.subscription.product:
+            return self.subscription.product.product_name
+        return None
+
+    @hybrid_property
+    def business_unit_name(self) -> str | None:
+        """Denormalized business unit name."""
+        return self.business_unit.unit_name if self.business_unit else None
+
+    @hybrid_property
+    def alternative_subscription_name(self) -> str | None:
+        """Denormalized alternative subscription product name."""
+        if self.alternative_subscription and self.alternative_subscription.product:
+            return self.alternative_subscription.product.product_name
+        return None
+
+    @hybrid_property
+    def assessor_name(self) -> str | None:
+        """Denormalized assessor full name."""
+        return self.assessor.full_name if self.assessor else None

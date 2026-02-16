@@ -132,3 +132,28 @@ class ScenarioSuggestion(ApiResponseModel):
     estimated_savings: Decimal
     reason: str
     coverage_gap_risk: str | None = None
+
+
+# ─── Phase 4: TCO Analysis ──────────────────────────────────────────────────
+
+
+class TCOYearBreakdown(BaseModel):
+    """TCO breakdown for a single year."""
+
+    year: int
+    subscription_cost_savings: Decimal
+    switchover_costs: Decimal
+    parallel_running_costs: Decimal
+    retraining_costs: Decimal
+    net_savings: Decimal
+
+
+class ScenarioTCORead(ApiResponseModel):
+    """Total Cost of Ownership analysis for a scenario."""
+
+    scenario_id: UUID
+    scenario_name: str
+    year_breakdowns: list[TCOYearBreakdown] = []
+    breakeven_month: int | None
+    total_3year_savings: Decimal
+    total_switchover_costs: Decimal

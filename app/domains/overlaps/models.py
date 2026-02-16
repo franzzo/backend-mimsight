@@ -4,13 +4,14 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, Text, Uuid
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.shared.enums import OverlapSeverity
-from app.shared.models import TenantScopedMixin, new_uuid, utcnow
+from app.shared.enums import DepthComparison, OverlapDimension, OverlapSeverity
+from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 
 class OverlapAnalysis(TenantScopedMixin, Base):
@@ -98,3 +99,90 @@ class OverlapAnalysis(TenantScopedMixin, Base):
         if self.product_b and self.product_b.vendor:
             return self.product_b.vendor.vendor_name
         return None
+
+
+# ─── OverlapCoverageDetail (Phase 4) ──────────────────────────────────────────
+
+
+class OverlapCoverageDetail(TimestampMixin, Base):
+    """Granular overlap details by dimension.
+
+    Stores detailed overlap information for each shared item (commodity,
+    geography, or datatype) in an overlap analysis. Enables depth comparison
+    and historical trending.
+
+    History retention: NOT cascade-deleted when new overlaps are computed.
+    Old detail records are retained to enable historical trend analysis.
+    """
+    __tablename__ = "overlap_coverage_details"
+
+    detail_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    overlap_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("overlap_analyses.overlap_id"), nullable=False, index=True,
+    )
+    dimension: Mapped[OverlapDimension] = mapped_column(
+        nullable=False,
+    )
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, nullable=False, index=True,
+    )
+    item_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    depth_product_a: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    depth_product_b: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    depth_comparison: Mapped[DepthComparison] = mapped_column(
+        nullable=False, default=DepthComparison.NOT_COMPARABLE,
+    )
+
+    overlap: Mapped["OverlapAnalysis"] = relationship(lazy="selectin")
+
+
+# ─── OverlapCluster (Phase 4) ─────────────────────────────────────────────────
+
+
+class OverlapCluster(TenantScopedMixin, TimestampMixin, Base):
+    """Multi-product overlap clusters for 3+ subscriptions.
+
+    Groups subscriptions that share commodity coverage, computing unique vs.
+    shared coverage, redundancy percentages, and minimum cost to maintain
+    full coverage.
+    """
+    __tablename__ = "overlap_clusters"
+
+    cluster_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    cluster_name: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    cluster_commodity_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(Uuid), nullable=False, default=list,
+    )
+    subscription_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(Uuid), nullable=False, default=list,
+    )
+    unique_coverage_by_subscription: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict,
+    )
+    full_redundancy_pct: Mapped[float] = mapped_column(
+        Numeric(5, 2), nullable=False, default=0,
+    )
+    partial_redundancy_pct: Mapped[float] = mapped_column(
+        Numeric(5, 2), nullable=False, default=0,
+    )
+    total_combined_cost: Mapped[float] = mapped_column(
+        Numeric(15, 2), nullable=False, default=0,
+    )
+    minimum_cost_to_maintain_coverage: Mapped[float | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow,
+    )

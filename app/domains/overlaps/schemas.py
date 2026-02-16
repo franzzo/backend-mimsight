@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
-from app.shared.enums import OverlapExclusionReason, OverlapSeverity
+from app.shared.enums import DepthComparison, OverlapDimension, OverlapExclusionReason, OverlapSeverity
 
 
 # ─── Read Schemas ──────────────────────────────────────────────────────────
@@ -103,3 +103,141 @@ class OverlapSummaryRead(ApiResponseModel):
     total_potential_savings_low: Decimal
     total_potential_savings_high: Decimal
     average_composite_score: Decimal
+
+
+# ─── Phase 4: Overlap Coverage Detail ──────────────────────────────────────
+
+
+class OverlapCoverageDetailRead(ReadBaseModel):
+    """Granular overlap detail by dimension with depth comparison."""
+
+    detail_id: UUID
+    overlap_id: UUID
+    dimension: OverlapDimension
+    item_id: UUID
+    item_name: str
+    depth_product_a: str | None
+    depth_product_b: str | None
+    depth_comparison: DepthComparison
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Phase 4: Overlap Cluster ──────────────────────────────────────────────
+
+
+class OverlapClusterCreate(BaseModel):
+    """Create a new overlap cluster."""
+
+    cluster_name: str | None = None
+    cluster_commodity_ids: list[UUID] = []
+    subscription_ids: list[UUID] = []
+
+
+class OverlapClusterRead(ReadBaseModel):
+    """Multi-product overlap cluster for 3+ subscriptions."""
+
+    cluster_id: UUID
+    tenant_id: UUID
+    cluster_name: str | None
+    cluster_commodity_ids: list[UUID]
+    subscription_ids: list[UUID]
+    unique_coverage_by_subscription: dict
+    full_redundancy_pct: Decimal
+    partial_redundancy_pct: Decimal
+    total_combined_cost: Decimal
+    minimum_cost_to_maintain_coverage: Decimal | None
+    computed_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+
+class OverlapTrendPoint(BaseModel):
+    """Historical overlap score at a point in time."""
+
+    computed_at: datetime
+    composite_overlap_score: Decimal
+    commodity_overlap_pct: Decimal
+    geography_overlap_pct: Decimal
+    datatype_overlap_pct: Decimal
+
+
+class OverlapTrendRead(ApiResponseModel):
+    """Historical overlap trend for a product pair."""
+
+    product_a_id: UUID
+    product_b_id: UUID
+    product_a_name: str | None
+    product_b_name: str | None
+    trend_points: list[OverlapTrendPoint] = []
+
+
+class OverlapDiffItem(BaseModel):
+    """Item added or removed in overlap."""
+
+    dimension: OverlapDimension
+    item_id: UUID
+    item_name: str
+    change_type: str  # "ADDED" or "REMOVED"
+
+
+class OverlapDiffRead(ApiResponseModel):
+    """Differential analysis between two overlap computations."""
+
+    overlap_id: UUID
+    previous_overlap_id: UUID
+    items_added: list[OverlapDiffItem] = []
+    items_removed: list[OverlapDiffItem] = []
+    score_change: Decimal
+
+
+# ─── Phase 4: Coverage Impact & Alternative Products ────────────────────────
+
+
+class CoverageImpactItem(BaseModel):
+    """Individual coverage item impacted by cancellation."""
+
+    dimension: OverlapDimension
+    item_id: UUID
+    item_name: str
+    current_depth: str | None
+    covered_elsewhere: bool
+    alternative_depth: str | None
+    status: str  # "COVERED", "DEGRADED", "LOST"
+    is_mission_critical: bool = False
+
+
+class CancellationImpactRead(ApiResponseModel):
+    """What-if analysis for subscription cancellation."""
+
+    subscription_id: UUID
+    product_name: str | None
+    vendor_name: str | None
+    coverage_items_lost: list[CoverageImpactItem] = []
+    coverage_items_degraded: list[CoverageImpactItem] = []
+    coverage_items_maintained: list[CoverageImpactItem] = []
+    mission_critical_dependencies: list[dict] = []
+    total_items_affected: int
+    coverage_loss_percentage: Decimal
+
+
+class AlternativeProduct(BaseModel):
+    """Alternative product suggestion for replacement."""
+
+    product_id: UUID
+    product_name: str
+    vendor_id: UUID
+    vendor_name: str
+    coverage_match_pct: Decimal
+    coverage_gap_pct: Decimal
+    estimated_annual_cost: Decimal | None
+    capabilities_comparison: dict = {}
+
+
+class AlternativeProductsRead(ApiResponseModel):
+    """Ranked alternative product suggestions."""
+
+    subscription_id: UUID
+    current_product_name: str | None
+    alternatives: list[AlternativeProduct] = []
+    min_coverage_threshold: Decimal

@@ -15,6 +15,8 @@ from app.shared.enums import (
     CostAllocationMethod,
     CostChangeReason,
     CostComponentType,
+    Criticality,
+    DependencyType,
     EscalationType,
     PaymentFrequency,
     RenewalRelevance,
@@ -453,3 +455,64 @@ class ClauseAnalysisRead(ApiResponseModel):
     missing_contract_ids: list[UUID]
     missing_contracts: list[dict]
     with_clause_contracts: list[dict] = []
+
+
+# ─── SubscriptionDependency (Phase 4) ───────────────────────────────────────
+
+
+class SubscriptionDependencyCreate(BaseModel):
+    """Create a new subscription dependency."""
+
+    subscription_id: UUID
+    dependency_type: DependencyType
+    criticality: Criticality
+    dependent_process: str = Field(..., min_length=1, max_length=500)
+    dependent_business_unit_id: UUID | None = None
+    switchover_time_days: int | None = Field(None, ge=0)
+    switchover_cost_estimate: Decimal | None = Field(None, ge=Decimal("0"))
+    alternative_subscription_id: UUID | None = None
+    last_assessed_date: date
+    assessed_by: UUID
+    regulatory_reference: str | None = Field(None, max_length=500)
+    notes: str | None = None
+
+
+class SubscriptionDependencyUpdate(BaseModel):
+    """Update an existing subscription dependency."""
+
+    dependency_type: DependencyType | None = None
+    criticality: Criticality | None = None
+    dependent_process: str | None = Field(None, min_length=1, max_length=500)
+    dependent_business_unit_id: UUID | None = None
+    switchover_time_days: int | None = Field(None, ge=0)
+    switchover_cost_estimate: Decimal | None = Field(None, ge=Decimal("0"))
+    alternative_subscription_id: UUID | None = None
+    last_assessed_date: date | None = None
+    assessed_by: UUID | None = None
+    regulatory_reference: str | None = Field(None, max_length=500)
+    notes: str | None = None
+
+
+class SubscriptionDependencyRead(ReadBaseModel):
+    """Subscription dependency with denormalized fields."""
+
+    dependency_id: UUID
+    tenant_id: UUID
+    subscription_id: UUID
+    subscription_name: str | None
+    dependency_type: DependencyType
+    criticality: Criticality
+    dependent_process: str
+    dependent_business_unit_id: UUID | None
+    business_unit_name: str | None
+    switchover_time_days: int | None
+    switchover_cost_estimate: Decimal | None
+    alternative_subscription_id: UUID | None
+    alternative_subscription_name: str | None
+    last_assessed_date: date
+    assessed_by: UUID
+    assessor_name: str | None
+    regulatory_reference: str | None
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime

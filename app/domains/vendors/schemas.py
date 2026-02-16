@@ -7,7 +7,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.shared.enums import (
+    CapabilityType,
     CommodityCoverageDepth,
+    DatatypeCoverageDepth,
     DeliveryMethod,
     GeographyCoverageDepth,
     PricingModel,
@@ -164,6 +166,7 @@ class GeographyCoverageRead(ReadBaseModel):
 
 class DatatypeCoverageCreate(BaseModel):
     data_type_id: UUID
+    coverage_depth: DatatypeCoverageDepth = DatatypeCoverageDepth.STANDARD
 
 
 class DatatypeCoverageRead(ReadBaseModel):
@@ -171,6 +174,7 @@ class DatatypeCoverageRead(ReadBaseModel):
     id: UUID
     product_id: UUID
     data_type_id: UUID
+    coverage_depth: DatatypeCoverageDepth
     data_type_name: str | None
 
 
@@ -208,5 +212,37 @@ class TenantVendorNoteRead(ReadBaseModel):
     note_content: str
     created_by: UUID
     created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── ProductCapability (Phase 4) ────────────────────────────────────────────
+
+
+class ProductCapabilityCreate(BaseModel):
+    product_id: UUID
+    capability_type: CapabilityType
+    capability_detail: str | None = None
+    is_included: bool = True
+    add_on_cost: Decimal | None = None
+
+
+class ProductCapabilityUpdate(BaseModel):
+    capability_type: CapabilityType | None = None
+    capability_detail: str | None = None
+    is_included: bool | None = None
+    add_on_cost: Decimal | None = None
+
+
+class ProductCapabilityRead(ReadBaseModel):
+
+    capability_id: UUID
+    product_id: UUID
+    capability_type: CapabilityType
+    capability_detail: str | None
+    is_included: bool
+    add_on_cost: Decimal | None
+    product_name: str | None
+    vendor_name: str | None
     created_at: datetime
     updated_at: datetime

@@ -99,6 +99,14 @@ class GeographyCoverageDepth(str, enum.Enum):
     COMPREHENSIVE = "COMPREHENSIVE"
 
 
+class DatatypeCoverageDepth(str, enum.Enum):
+    """Coverage depth for data types (Phase 4)."""
+    BASIC = "BASIC"
+    STANDARD = "STANDARD"
+    ADVANCED = "ADVANCED"
+    COMPREHENSIVE = "COMPREHENSIVE"
+
+
 # ─── Contract ────────────────────────────────────────────────────────────────
 
 class ContractStatus(str, enum.Enum):
@@ -488,3 +496,61 @@ class ReportStatus(str, enum.Enum):
     PROCESSING = "PROCESSING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+
+
+# ─── Product Capabilities (Phase 4) ─────────────────────────────────────────
+
+class CapabilityType(str, enum.Enum):
+    """Product capability types."""
+    FORWARD_CURVE = "FORWARD_CURVE"
+    HISTORICAL_ARCHIVE = "HISTORICAL_ARCHIVE"
+    EXCEL_INTEGRATION = "EXCEL_INTEGRATION"
+    API_ACCESS = "API_ACCESS"
+    CUSTOM_ALERTS = "CUSTOM_ALERTS"
+    PORTFOLIO_TOOLS = "PORTFOLIO_TOOLS"
+    MOBILE_ACCESS = "MOBILE_ACCESS"
+    COLLABORATION = "COLLABORATION"
+    EXPORT_FORMATS = "EXPORT_FORMATS"
+    WHITE_LABELING = "WHITE_LABELING"
+    REAL_TIME_DATA = "REAL_TIME_DATA"
+    CHARTING = "CHARTING"
+    SCREENING = "SCREENING"
+    ANALYTICS = "ANALYTICS"
+
+
+# ─── Overlap Coverage Detail (Phase 4) ──────────────────────────────────────
+
+class OverlapDimension(str, enum.Enum):
+    """Overlap analysis dimension."""
+    COMMODITY = "COMMODITY"
+    GEOGRAPHY = "GEOGRAPHY"
+    DATATYPE = "DATATYPE"
+
+
+class DepthComparison(str, enum.Enum):
+    """Coverage depth comparison result."""
+    A_DEEPER = "A_DEEPER"
+    B_DEEPER = "B_DEEPER"
+    EQUAL = "EQUAL"
+    NOT_COMPARABLE = "NOT_COMPARABLE"
+
+
+# ─── Subscription Dependency (Phase 4) ──────────────────────────────────────
+
+class DependencyType(str, enum.Enum):
+    """Subscription dependency type."""
+    PRICING_BENCHMARK = "PRICING_BENCHMARK"
+    REGULATORY_REQUIREMENT = "REGULATORY_REQUIREMENT"
+    TRADING_WORKFLOW = "TRADING_WORKFLOW"
+    RISK_MODEL_INPUT = "RISK_MODEL_INPUT"
+    REPORTING_REQUIREMENT = "REPORTING_REQUIREMENT"
+    CLIENT_DELIVERABLE = "CLIENT_DELIVERABLE"
+    VALUATION_SOURCE = "VALUATION_SOURCE"
+    AUDIT_REQUIREMENT = "AUDIT_REQUIREMENT"
+
+
+class Criticality(str, enum.Enum):
+    """Dependency criticality level."""
+    MISSION_CRITICAL = "MISSION_CRITICAL"
+    IMPORTANT = "IMPORTANT"
+    NICE_TO_HAVE = "NICE_TO_HAVE"

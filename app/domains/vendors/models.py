@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, Uuid
+from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -11,6 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 from app.shared.enums import (
     CommodityCoverageDepth,
+    DatatypeCoverageDepth,
     DeliveryMethod,
     GeographyCoverageDepth,
     PricingModel,
@@ -18,6 +19,7 @@ from app.shared.enums import (
     UpdateFrequency,
     VendorNoteType,
     VendorType,
+    CapabilityType,
 )
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
@@ -235,6 +237,9 @@ class ProductDatatypeCoverage(SoftDeleteMixin, Base):
     data_type_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("data_types.data_type_id"), nullable=False, index=True,
     )
+    coverage_depth: Mapped[DatatypeCoverageDepth] = mapped_column(
+        nullable=False, default=DatatypeCoverageDepth.STANDARD,
+    )
 
     product: Mapped["VendorProduct"] = relationship(
         back_populates="datatype_coverages",
@@ -269,3 +274,48 @@ class TenantVendorNote(TenantScopedMixin, Base):
     def created_by_name(self) -> str | None:
         """Denormalized creator name."""
         return self.creator.full_name if self.creator else None
+
+
+# ─── ProductCapability (Phase 4) ──────────────────────────────────────────────
+
+
+class ProductCapability(TimestampMixin, Base):
+    """Product capabilities with feature details and pricing.
+
+    Not tenant-scoped — part of the shared product catalogue.
+    Tracks whether capabilities are included or available as add-ons.
+    """
+    __tablename__ = "product_capabilities"
+
+    capability_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
+    )
+    capability_type: Mapped[CapabilityType] = mapped_column(
+        nullable=False,
+    )
+    capability_detail: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    is_included: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+    )
+    add_on_cost: Mapped[float | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+
+    product: Mapped["VendorProduct"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def product_name(self) -> str | None:
+        """Denormalized product name."""
+        return self.product.product_name if self.product else None
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via product."""
+        if self.product and self.product.vendor:
+            return self.product.vendor.vendor_name
+        return None
