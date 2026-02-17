@@ -13,6 +13,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select as sa_select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
@@ -200,11 +201,21 @@ async def compute_overlaps(
 
     created_count = 0
     if overlap_models:
-        created_count = await repo.bulk_create_overlaps(session, overlap_models)
+        try:
+            created_count = await repo.bulk_create_overlaps(session, overlap_models)
 
-        # Phase 4b: Store granular coverage details for each overlap
-        for overlap_model, result in zip(overlap_models, results):
-            await _store_overlap_details(session, overlap_model.overlap_id, result)
+            # Phase 4b: Store granular coverage details for each overlap
+            for overlap_model, result in zip(overlap_models, results):
+                await _store_overlap_details(session, overlap_model.overlap_id, result)
+        except IntegrityError as e:
+            # FIX Issue #4: Handle race condition where subscriptions/products are deleted
+            # between compute and persist phases. Database FK constraints prevent orphaned
+            # overlap records. This is a safe fail-fast approach.
+            raise BusinessRuleViolation(
+                "OVL-FK-VIOLATION",
+                "One or more subscriptions or products were deleted during overlap computation. "
+                "Please retry the overlap analysis.",
+            ) from e
 
     # 8. Invalidate dashboard cache + audit log
     await invalidate_dashboard(current_user.tenant_id)

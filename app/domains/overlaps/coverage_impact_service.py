@@ -294,7 +294,7 @@ async def _analyze_commodity_impact(
         dimension=OverlapDimension.COMMODITY,
         item_id=commodity_coverage.commodity_id,
         item_name=commodity_coverage.commodity_name,
-        current_depth=commodity_coverage.coverage_depth.value
+        current_depth=commodity_coverage.coverage_depth
         if commodity_coverage.coverage_depth
         else None,
         covered_elsewhere=covered_elsewhere,
@@ -338,7 +338,7 @@ async def _analyze_geography_impact(
         dimension=OverlapDimension.GEOGRAPHY,
         item_id=geography_coverage.geography_id,
         item_name=geography_coverage.geography_name,
-        current_depth=geography_coverage.coverage_depth.value
+        current_depth=geography_coverage.coverage_depth
         if geography_coverage.coverage_depth
         else None,
         covered_elsewhere=covered_elsewhere,
@@ -394,9 +394,9 @@ async def _analyze_datatype_impact(
         dimension=OverlapDimension.DATATYPE,
         item_id=datatype_coverage.data_type_id,
         item_name=datatype_coverage.data_type_name,
-        current_depth=current_depth.value if current_depth else None,
+        current_depth=current_depth if current_depth else None,
         covered_elsewhere=covered_elsewhere,
-        alternative_depth=best_alternative_depth.value if best_alternative_depth else None,
+        alternative_depth=best_alternative_depth if best_alternative_depth else None,
         status=status,
         is_mission_critical=is_mission_critical,
     )
@@ -532,6 +532,15 @@ def _calculate_coverage_match(
 
     Calculates what percentage of the current coverage is matched by the product.
     Uses a weighted average across all three dimensions.
+
+    IMPORTANT: All three dimensions (commodity, geography, datatype) are considered
+    equally important. If the current subscription has coverage in a dimension but
+    the alternative product has 0% match in that dimension, it penalizes the overall
+    match score. This prevents products with missing critical dimensions from
+    appearing as good alternatives.
+
+    Returns:
+        Decimal: Coverage match percentage (0-100). Returns 0 if current has no coverage.
     """
     # Count matches for each dimension
     commodity_match = len(
@@ -549,7 +558,7 @@ def _calculate_coverage_match(
     geography_total = len(current_coverage["geography_ids"])
     datatype_total = len(current_coverage["datatype_ids"])
 
-    # Calculate match percentages
+    # Calculate match percentages for each dimension
     commodity_pct = (
         Decimal(commodity_match) / Decimal(commodity_total) * Decimal(100)
         if commodity_total > 0
@@ -566,15 +575,26 @@ def _calculate_coverage_match(
         else Decimal(0)
     )
 
-    # Weighted average (equal weights for simplicity)
-    dimension_count = sum(
-        [1 for total in [commodity_total, geography_total, datatype_total] if total > 0]
-    )
-    if dimension_count == 0:
+    # FIX: Count all dimensions that current subscription has coverage in
+    # If current subscription has coverage in a dimension, it MUST be matched
+    dimensions_to_consider = []
+    if commodity_total > 0:
+        dimensions_to_consider.append(commodity_pct)
+    if geography_total > 0:
+        dimensions_to_consider.append(geography_pct)
+    if datatype_total > 0:
+        dimensions_to_consider.append(datatype_pct)
+
+    if not dimensions_to_consider:
+        # Current subscription has no coverage at all
         return Decimal(0)
 
-    total_pct = commodity_pct + geography_pct + datatype_pct
-    return total_pct / Decimal(dimension_count)
+    # Weighted average: sum all dimension percentages and divide by count
+    # This ensures products with 0% match in any dimension get penalized
+    total_pct = sum(dimensions_to_consider)
+    return (total_pct / Decimal(len(dimensions_to_consider))).quantize(
+        Decimal("0.01")
+    )
 
 
 async def _estimate_product_cost(
