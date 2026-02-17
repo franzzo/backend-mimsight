@@ -294,6 +294,12 @@ alembic upgrade head
 
 ---
 
+## VERIFY, DON'T ASSUME
+BEFORE writing any code:
+✅ Find where models are defined (Grep for class Commodity)
+✅ Read the actual model file to see column names
+✅ Check Pydantic version patterns (this codebase uses v2)
+
 ## Quick Commands
 
 ```bash

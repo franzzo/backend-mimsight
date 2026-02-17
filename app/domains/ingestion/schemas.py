@@ -6,13 +6,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.shared.enums import IngestionBatchStatus, IngestionMode, TemplateType
+from app.shared.schemas import ReadBaseModel
 
 
 # ─── Batch ────────────────────────────────────────────────────────────────────
 
 
-class BatchRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class BatchRead(ReadBaseModel):
 
     batch_id: UUID
     tenant_id: UUID
@@ -30,10 +30,8 @@ class BatchRead(BaseModel):
     created_at: datetime
 
 
-class BatchListRead(BaseModel):
+class BatchListRead(ReadBaseModel):
     """Lightweight batch summary for list endpoint."""
-
-    model_config = ConfigDict(from_attributes=True)
 
     batch_id: UUID
     template_type: TemplateType

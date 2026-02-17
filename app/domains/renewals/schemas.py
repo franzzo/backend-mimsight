@@ -43,8 +43,7 @@ class MilestoneUpdate(BaseModel):
         return self
 
 
-class MilestoneRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class MilestoneRead(ReadBaseModel):
 
     milestone_id: UUID
     tenant_id: UUID

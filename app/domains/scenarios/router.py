@@ -10,6 +10,7 @@ from app.core.permissions import get_user_business_unit_filter
 from app.core.security import CurrentUser, get_current_user
 from app.domains.costs.schemas import OptimisationOpportunityRead
 from app.domains.scenarios import service
+from app.domains.scenarios import tco_service
 from app.domains.tenants import repository as tenant_repo
 from app.domains.scenarios.schemas import (
     ScenarioActionCreate,
@@ -20,6 +21,7 @@ from app.domains.scenarios.schemas import (
     ScenarioRead,
     ScenarioStatusUpdate,
     ScenarioSuggestion,
+    ScenarioTCORead,
     ScenarioUpdate,
 )
 from app.shared.schemas import MessageResponse, PaginatedResponse
@@ -169,6 +171,27 @@ async def clone_scenario(
     )
     await session.commit()
     return cloned
+
+
+@scenario_router.get("/{scenario_id}/tco", response_model=ScenarioTCORead)
+async def get_scenario_tco(
+    scenario_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get Total Cost of Ownership analysis for a scenario with break-even calculation (Phase 4c).
+
+    Computes 3-year TCO including:
+    - Subscription cost savings per year
+    - One-time switchover costs
+    - Parallel running period costs
+    - Retraining cost estimates
+    - Break-even month calculation
+    - Net 3-year savings
+    """
+    return await tco_service.compute_scenario_tco(
+        session, scenario_id, current_user.tenant_id
+    )
 
 
 @scenario_router.patch("/{scenario_id}/status", response_model=ScenarioRead)

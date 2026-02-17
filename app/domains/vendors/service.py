@@ -10,6 +10,7 @@ from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.vendors import repository as repo
 from app.domains.vendors.models import (
+    ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
     ProductGeographyCoverage,
@@ -21,6 +22,8 @@ from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
     DatatypeCoverageCreate,
     GeographyCoverageCreate,
+    ProductCapabilityCreate,
+    ProductCapabilityUpdate,
     ProductCreate,
     ProductUpdate,
     TenantVendorNoteCreate,
@@ -382,3 +385,98 @@ async def create_vendor_note(
         new_values=model_to_dict(note),
     )
     return note
+
+
+# ─── ProductCapability (Phase 4a) ──────────────────────────────────────────
+
+
+async def list_product_capabilities(
+    session: AsyncSession,
+    product_id: UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[ProductCapability], int]:
+    # Validate product exists
+    product = await repo.get_product_by_id(session, product_id)
+    if not product:
+        raise EntityNotFound("VendorProduct", product_id)
+    return await repo.list_product_capabilities(
+        session, product_id, limit=limit, offset=offset
+    )
+
+
+async def get_product_capability(
+    session: AsyncSession,
+    capability_id: UUID,
+) -> ProductCapability:
+    capability = await repo.get_product_capability_by_id(session, capability_id)
+    if not capability:
+        raise EntityNotFound("ProductCapability", capability_id)
+    return capability
+
+
+async def create_product_capability(
+    session: AsyncSession,
+    data: ProductCapabilityCreate,
+    current_user: CurrentUser,
+) -> ProductCapability:
+    # Validate product exists
+    await get_product(session, data.product_id)
+    capability = ProductCapability(**data.model_dump())
+    capability = await repo.create_product_capability(session, capability)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="product_capability.create",
+        entity_type="PRODUCT_CAPABILITY",
+        entity_id=capability.capability_id,
+        new_values=model_to_dict(capability),
+    )
+    return capability
+
+
+async def update_product_capability(
+    session: AsyncSession,
+    capability_id: UUID,
+    data: ProductCapabilityUpdate,
+    current_user: CurrentUser,
+) -> ProductCapability:
+    capability = await get_product_capability(session, capability_id)
+    old = model_to_dict(capability)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return capability
+    capability = await repo.update_product_capability(session, capability, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="product_capability.update",
+        entity_type="PRODUCT_CAPABILITY",
+        entity_id=capability.capability_id,
+        old_values=old,
+        new_values=model_to_dict(capability),
+    )
+    return capability
+
+
+async def delete_product_capability(
+    session: AsyncSession,
+    capability_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    # Verify exists before deleting
+    await get_product_capability(session, capability_id)
+    deleted = await repo.delete_product_capability(session, capability_id)
+    if not deleted:
+        raise EntityNotFound("ProductCapability", capability_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="product_capability.delete",
+        entity_type="PRODUCT_CAPABILITY",
+        entity_id=capability_id,
+    )

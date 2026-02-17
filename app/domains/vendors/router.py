@@ -17,6 +17,9 @@ from app.domains.vendors.schemas import (
     DatatypeCoverageRead,
     GeographyCoverageCreate,
     GeographyCoverageRead,
+    ProductCapabilityCreate,
+    ProductCapabilityRead,
+    ProductCapabilityUpdate,
     ProductCoverageRead,
     ProductCreate,
     ProductDetailRead,
@@ -304,3 +307,95 @@ async def delete_datatype_coverage(
     await service.delete_datatype_coverage(session, product_id, coverage_id, current_user)
     await session.commit()
     return MessageResponse(detail="Data type coverage removed")
+
+
+# ─── ProductCapability Management (Phase 4a) ────────────────────────────────
+
+
+@product_router.post(
+    "/{product_id}/capabilities",
+    response_model=ProductCapabilityRead,
+    status_code=201,
+)
+async def create_product_capability(
+    product_id: UUID,
+    body: ProductCapabilityCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Create a new product capability."""
+    # Override product_id from path
+    data = body.model_copy(update={"product_id": product_id})
+    capability = await service.create_product_capability(session, data, current_user)
+    await session.commit()
+    return capability
+
+
+@product_router.get(
+    "/{product_id}/capabilities",
+    response_model=PaginatedResponse[ProductCapabilityRead],
+)
+async def list_product_capabilities(
+    product_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List all capabilities for a product."""
+    items, total = await service.list_product_capabilities(
+        session, product_id, limit=limit, offset=offset
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ─── Capability Router (shared data) ────────────────────────────────────────
+
+capability_router = APIRouter(prefix="/capabilities", tags=["Capabilities"])
+
+
+@capability_router.get(
+    "/{capability_id}",
+    response_model=ProductCapabilityRead,
+)
+async def get_product_capability(
+    capability_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Get a specific capability by ID."""
+    capability = await service.get_product_capability(session, capability_id)
+    return capability
+
+
+@capability_router.patch(
+    "/{capability_id}",
+    response_model=ProductCapabilityRead,
+)
+async def update_product_capability(
+    capability_id: UUID,
+    body: ProductCapabilityUpdate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Update a capability."""
+    capability = await service.update_product_capability(
+        session, capability_id, body, current_user
+    )
+    await session.commit()
+    return capability
+
+
+@capability_router.delete(
+    "/{capability_id}",
+    response_model=MessageResponse,
+)
+async def delete_product_capability(
+    capability_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Delete a capability."""
+    await service.delete_product_capability(session, capability_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Product capability deleted")

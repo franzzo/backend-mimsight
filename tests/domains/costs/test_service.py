@@ -1,33 +1,20 @@
-"""Tests for the cost engine service — FX normalisation, benchmarks, optimisation."""
+"""Tests for the cost engine service — FX normalisation, benchmarks, optimisation.
+
+Phase 3: Hardcoded SYSTEM_FX_RATES_TO_USD removed. All FX conversion now goes
+through repository-based temporal range lookup (no fallback rates).
+"""
 
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.domains.costs.service import (
-    SYSTEM_FX_RATES_TO_USD,
     normalise_cost,
 )
 from app.shared.enums import FxRateSource
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# SYSTEM_FX_RATES_TO_USD verification
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-def test_system_fx_rates_contains_usd():
-    assert SYSTEM_FX_RATES_TO_USD["USD"] == Decimal("1.000000")
-
-
-def test_system_fx_rates_known_currencies():
-    expected_currencies = {"USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "SGD"}
-    assert set(SYSTEM_FX_RATES_TO_USD.keys()) == expected_currencies
-    for val in SYSTEM_FX_RATES_TO_USD.values():
-        assert isinstance(val, Decimal)
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# normalise_cost
+# normalise_cost (Phase 3: repository-based temporal lookup)
 # ═══════════════════════════════════════════════════════════════════════════
 
 
@@ -42,19 +29,31 @@ async def test_normalise_cost_same_currency(mock_session, make_config):
     assert source == "SYSTEM"
 
 
-async def test_normalise_cost_system_eur_to_usd(mock_session, make_config):
+@patch("app.domains.costs.service.repo")
+async def test_normalise_cost_direct_rate_lookup(mock_repo, mock_session, make_config):
+    """Phase 3: FX conversion uses repository temporal lookup, not hardcoded rates."""
     config = make_config()
+
+    direct_rate = MagicMock()
+    direct_rate.rate = Decimal("1.086957")
+    mock_repo.get_fx_rate = AsyncMock(return_value=direct_rate)
+
     amount = Decimal("920.00")
     normalised, rate, source = await normalise_cost(
         mock_session, amount, "EUR", "USD", config
     )
-    # EUR rate=0.92 → 920 / 0.92 = 1000 USD, then * 1.0 = 1000.00
-    assert normalised == Decimal("1000.00")
+    expected = (amount * Decimal("1.086957")).quantize(Decimal("0.01"))
+    assert normalised == expected
+    assert rate == Decimal("1.086957")
     assert source == "SYSTEM"
 
 
-async def test_normalise_cost_system_unsupported_currency(mock_session, make_config):
+@patch("app.domains.costs.service.repo")
+async def test_normalise_cost_no_rate_returns_none(mock_repo, mock_session, make_config):
+    """Phase 3: Missing FX rate returns (None, None, source) — no hardcoded fallback."""
     config = make_config()
+    mock_repo.get_fx_rate = AsyncMock(return_value=None)
+
     normalised, rate, source = await normalise_cost(
         mock_session, Decimal("1000"), "ZAR", "USD", config
     )

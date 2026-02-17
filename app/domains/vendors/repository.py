@@ -10,6 +10,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.vendors.models import (
+    ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
     ProductGeographyCoverage,
@@ -344,6 +345,86 @@ async def delete_datatype_coverage(
     item = result.scalar_one_or_none()
     if item:
         item.deleted_at = datetime.now(timezone.utc)
+        await session.flush()
+        return True
+    return False
+
+
+# ─── ProductCapability (Phase 4a) ──────────────────────────────────────────
+
+
+async def create_product_capability(
+    session: AsyncSession,
+    capability: ProductCapability,
+) -> ProductCapability:
+    """Create a new product capability."""
+    session.add(capability)
+    await session.flush()
+    return capability
+
+
+async def get_product_capability_by_id(
+    session: AsyncSession,
+    capability_id: UUID,
+) -> ProductCapability | None:
+    """Get capability by ID."""
+    result = await session.execute(
+        select(ProductCapability).where(
+            ProductCapability.capability_id == capability_id
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_product_capabilities(
+    session: AsyncSession,
+    product_id: UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[ProductCapability], int]:
+    """List capabilities for a product with pagination."""
+    base = select(ProductCapability).where(
+        ProductCapability.product_id == product_id
+    )
+    count_q = select(func.count()).select_from(ProductCapability).where(
+        ProductCapability.product_id == product_id
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(ProductCapability.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def update_product_capability(
+    session: AsyncSession,
+    capability: ProductCapability,
+    data: dict,
+) -> ProductCapability:
+    """Update a capability."""
+    for key, value in data.items():
+        setattr(capability, key, value)
+    await session.flush()
+    await session.refresh(capability)
+    return capability
+
+
+async def delete_product_capability(
+    session: AsyncSession,
+    capability_id: UUID,
+) -> bool:
+    """Hard delete a capability (not tenant-scoped)."""
+    result = await session.execute(
+        select(ProductCapability).where(
+            ProductCapability.capability_id == capability_id
+        )
+    )
+    capability = result.scalar_one_or_none()
+    if capability:
+        await session.delete(capability)
         await session.flush()
         return True
     return False

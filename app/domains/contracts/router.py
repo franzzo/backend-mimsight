@@ -29,6 +29,9 @@ from app.domains.contracts.schemas import (
     EscalationTermRead,
     EscalationTermUpdate,
     SubscriptionCreate,
+    SubscriptionDependencyCreate,
+    SubscriptionDependencyRead,
+    SubscriptionDependencyUpdate,
     SubscriptionDetailRead,
     SubscriptionRead,
     SubscriptionUpdate,
@@ -620,3 +623,95 @@ async def delete_cost_component(
     await service.delete_cost_component(session, subscription_id, component_id, current_user)
     await session.commit()
     return MessageResponse(detail="Cost component deleted")
+
+
+# ─── SubscriptionDependency Management (Phase 4a) ───────────────────────────
+
+
+@subscription_router.post(
+    "/{subscription_id}/dependencies",
+    response_model=SubscriptionDependencyRead,
+    status_code=201,
+)
+async def create_subscription_dependency(
+    subscription_id: UUID,
+    body: SubscriptionDependencyCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Create a new subscription dependency."""
+    # Override subscription_id from path
+    data = body.model_copy(update={"subscription_id": subscription_id})
+    dependency = await service.create_subscription_dependency(session, data, current_user)
+    await session.commit()
+    return dependency
+
+
+@subscription_router.get(
+    "/{subscription_id}/dependencies",
+    response_model=PaginatedResponse[SubscriptionDependencyRead],
+)
+async def list_subscription_dependencies(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List all dependencies for a subscription."""
+    items, total = await service.list_subscription_dependencies(
+        session, subscription_id, limit=limit, offset=offset
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ─── Dependency Router (tenant-scoped) ──────────────────────────────────────
+
+dependency_router = APIRouter(prefix="/dependencies", tags=["Dependencies"])
+
+
+@dependency_router.get(
+    "/{dependency_id}",
+    response_model=SubscriptionDependencyRead,
+)
+async def get_subscription_dependency(
+    dependency_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get a specific dependency by ID."""
+    dependency = await service.get_subscription_dependency(session, dependency_id)
+    return dependency
+
+
+@dependency_router.patch(
+    "/{dependency_id}",
+    response_model=SubscriptionDependencyRead,
+)
+async def update_subscription_dependency(
+    dependency_id: UUID,
+    body: SubscriptionDependencyUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a dependency."""
+    dependency = await service.update_subscription_dependency(
+        session, dependency_id, body, current_user
+    )
+    await session.commit()
+    return dependency
+
+
+@dependency_router.delete(
+    "/{dependency_id}",
+    response_model=MessageResponse,
+)
+async def delete_subscription_dependency(
+    dependency_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Delete a dependency."""
+    await service.delete_subscription_dependency(session, dependency_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Subscription dependency deleted")

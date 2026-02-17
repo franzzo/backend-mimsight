@@ -35,9 +35,13 @@ from app.domains.vendors.models import (  # noqa: F401
 )
 from app.domains.contracts.models import (  # noqa: F401
     Contract,
+    ContractClause,
+    ContractEscalationTerm,
     Subscription,
+    SubscriptionCostComponent,
     SubscriptionCostHistory,
 )
+from app.domains.costs.models import TenantFxRate  # noqa: F401
 from app.domains.usage.models import UsageRecord  # noqa: F401
 from app.domains.overlaps.models import OverlapAnalysis  # noqa: F401
 from app.domains.scenarios.models import (  # noqa: F401

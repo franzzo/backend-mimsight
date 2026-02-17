@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     report_storage_path: str = "/tmp/reports"
     report_expiry_hours: int = 24
 
+    # CORS (Cross-Origin Resource Sharing)
+    # Comma-separated list of allowed origins (e.g., "http://localhost:3000,http://127.0.0.1:3000")
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    cors_allow_credentials: bool = False
+
     @property
     def async_database_url(self) -> str:
         if self.database_url:
@@ -55,6 +60,11 @@ class Settings(BaseSettings):
             f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Parse comma-separated CORS origins into a list."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
 settings = Settings()

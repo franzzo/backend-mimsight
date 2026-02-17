@@ -16,6 +16,7 @@ from app.shared.enums import (
     OnboardingStatus,
     SubscriptionTier,
 )
+from app.shared.schemas import ReadBaseModel
 
 
 # ─── Tenant ──────────────────────────────────────────────────────────────────
@@ -60,8 +61,7 @@ class TenantAdminUpdate(BaseModel):
     data_retention_months: int | None = Field(None, ge=1)
 
 
-class TenantRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class TenantRead(ReadBaseModel):
 
     tenant_id: UUID
     tenant_name: str
@@ -127,8 +127,7 @@ class TenantConfigurationUpdate(BaseModel):
         return self
 
 
-class TenantConfigurationRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class TenantConfigurationRead(ReadBaseModel):
 
     tenant_id: UUID
     renewal_window_days: list[int]
@@ -168,8 +167,7 @@ class BusinessUnitUpdate(BaseModel):
     is_active: bool | None = None
 
 
-class BusinessUnitRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class BusinessUnitRead(ReadBaseModel):
 
     business_unit_id: UUID
     tenant_id: UUID
@@ -224,8 +222,7 @@ class UserUpdate(BaseModel):
     is_active: bool | None = None
 
 
-class UserRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class UserRead(ReadBaseModel):
 
     user_id: UUID
     tenant_id: UUID

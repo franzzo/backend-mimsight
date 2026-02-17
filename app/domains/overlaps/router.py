@@ -1,5 +1,6 @@
 """Routers for Overlap Analysis."""
 
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -10,7 +11,10 @@ from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.overlaps import service
 from app.domains.overlaps import repository as repo
+from app.domains.overlaps import coverage_impact_service
 from app.domains.overlaps.schemas import (
+    AlternativeProductsRead,
+    CancellationImpactRead,
     OverlapClusterRead,
     OverlapComputeResult,
     OverlapCoverageDetailRead,
@@ -157,6 +161,46 @@ async def get_trend(
         session, product_a_id, product_b_id, current_user.tenant_id
     )
     return trend
+
+
+# ─── Phase 4c: Coverage Impact & Alternative Products ─────────────────────
+
+
+@overlap_router.get("/subscriptions/{subscription_id}/cancellation-impact", response_model=CancellationImpactRead)
+async def get_cancellation_impact(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Analyze impact of cancelling a subscription (Phase 4c).
+
+    Returns dimensional coverage loss analysis showing:
+    - Coverage items that would be LOST (no alternative)
+    - Coverage items that would be DEGRADED (lower depth alternative)
+    - Coverage items that would be MAINTAINED (full alternative)
+    - Mission-critical dependencies affected
+    - Overall coverage loss percentage
+    """
+    return await coverage_impact_service.compute_cancellation_impact(
+        session, subscription_id, current_user.tenant_id
+    )
+
+
+@overlap_router.get("/products/alternatives", response_model=AlternativeProductsRead)
+async def get_alternative_products(
+    subscription_id: UUID = Query(..., description="Subscription to replace"),
+    min_coverage: Decimal = Query(Decimal("85"), ge=Decimal("0"), le=Decimal("100")),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get ranked alternative products that could replace a subscription (Phase 4c).
+
+    Returns products ranked by coverage match percentage, filtered by
+    minimum coverage threshold, with capability comparison and cost estimates.
+    """
+    return await coverage_impact_service.find_alternative_products(
+        session, subscription_id, current_user.tenant_id, min_coverage
+    )
 
 
 # ─── Overlap CRUD (parametrized routes come last) ─────────────────────────

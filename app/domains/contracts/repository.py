@@ -17,6 +17,7 @@ from app.domains.contracts.models import (
     Subscription,
     SubscriptionCostComponent,
     SubscriptionCostHistory,
+    SubscriptionDependency,
     SubscriptionUserAssignment,
 )
 
@@ -809,3 +810,83 @@ async def get_cost_breakdown(
         .order_by(SubscriptionCostComponent.component_type.asc())
     )
     return list(result.scalars().all())
+
+
+# ─── SubscriptionDependency (Phase 4a) ─────────────────────────────────────
+
+
+async def create_subscription_dependency(
+    session: AsyncSession,
+    dependency: SubscriptionDependency,
+) -> SubscriptionDependency:
+    """Create a new subscription dependency."""
+    session.add(dependency)
+    await session.flush()
+    return dependency
+
+
+async def get_subscription_dependency_by_id(
+    session: AsyncSession,
+    dependency_id: UUID,
+) -> SubscriptionDependency | None:
+    """Get dependency by ID (RLS handles tenant scoping)."""
+    result = await session.execute(
+        select(SubscriptionDependency).where(
+            SubscriptionDependency.dependency_id == dependency_id
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_subscription_dependencies(
+    session: AsyncSession,
+    subscription_id: UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[SubscriptionDependency], int]:
+    """List dependencies for a subscription (RLS handles tenant scoping)."""
+    base = select(SubscriptionDependency).where(
+        SubscriptionDependency.subscription_id == subscription_id
+    )
+    count_q = select(func.count()).select_from(SubscriptionDependency).where(
+        SubscriptionDependency.subscription_id == subscription_id
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(SubscriptionDependency.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
+async def update_subscription_dependency(
+    session: AsyncSession,
+    dependency: SubscriptionDependency,
+    data: dict,
+) -> SubscriptionDependency:
+    """Update a dependency."""
+    for key, value in data.items():
+        setattr(dependency, key, value)
+    await session.flush()
+    await session.refresh(dependency)
+    return dependency
+
+
+async def delete_subscription_dependency(
+    session: AsyncSession,
+    dependency_id: UUID,
+) -> bool:
+    """Hard delete a dependency (no SoftDeleteMixin on this model)."""
+    result = await session.execute(
+        select(SubscriptionDependency).where(
+            SubscriptionDependency.dependency_id == dependency_id
+        )
+    )
+    dependency = result.scalar_one_or_none()
+    if dependency:
+        await session.delete(dependency)
+        await session.flush()
+        return True
+    return False

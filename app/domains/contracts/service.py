@@ -23,6 +23,7 @@ from app.domains.contracts.models import (
     Subscription,
     SubscriptionCostComponent,
     SubscriptionCostHistory,
+    SubscriptionDependency,
     SubscriptionUserAssignment,
 )
 from app.domains.contracts.schemas import (
@@ -36,6 +37,8 @@ from app.domains.contracts.schemas import (
     EscalationTermCreate,
     EscalationTermUpdate,
     SubscriptionCreate,
+    SubscriptionDependencyCreate,
+    SubscriptionDependencyUpdate,
     SubscriptionUpdate,
     SubscriptionUserAssignmentCreate,
     SubscriptionUserAssignmentUpdate,
@@ -1269,3 +1272,103 @@ async def delete_cost_component(
         old_values=model_to_dict(component),
     )
     await repo.delete_cost_component(session, component)
+
+
+# ─── SubscriptionDependency (Phase 4a) ─────────────────────────────────────
+
+
+async def list_subscription_dependencies(
+    session: AsyncSession,
+    subscription_id: UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[SubscriptionDependency], int]:
+    # Validate subscription exists
+    subscription = await repo.get_subscription_by_id(session, subscription_id)
+    if not subscription:
+        raise EntityNotFound("Subscription", subscription_id)
+    return await repo.list_subscription_dependencies(
+        session, subscription_id, limit=limit, offset=offset
+    )
+
+
+async def get_subscription_dependency(
+    session: AsyncSession,
+    dependency_id: UUID,
+) -> SubscriptionDependency:
+    dependency = await repo.get_subscription_dependency_by_id(session, dependency_id)
+    if not dependency:
+        raise EntityNotFound("SubscriptionDependency", dependency_id)
+    return dependency
+
+
+async def create_subscription_dependency(
+    session: AsyncSession,
+    data: SubscriptionDependencyCreate,
+    current_user: CurrentUser,
+) -> SubscriptionDependency:
+    # Validate subscription exists
+    await get_subscription(session, data.subscription_id)
+
+    # Create dependency with tenant_id from current user
+    dependency_data = data.model_dump()
+    dependency_data["tenant_id"] = current_user.tenant_id
+    dependency = SubscriptionDependency(**dependency_data)
+
+    dependency = await repo.create_subscription_dependency(session, dependency)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="subscription_dependency.create",
+        entity_type="SUBSCRIPTION_DEPENDENCY",
+        entity_id=dependency.dependency_id,
+        new_values=model_to_dict(dependency),
+    )
+    return dependency
+
+
+async def update_subscription_dependency(
+    session: AsyncSession,
+    dependency_id: UUID,
+    data: SubscriptionDependencyUpdate,
+    current_user: CurrentUser,
+) -> SubscriptionDependency:
+    dependency = await get_subscription_dependency(session, dependency_id)
+    old = model_to_dict(dependency)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return dependency
+    dependency = await repo.update_subscription_dependency(session, dependency, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="subscription_dependency.update",
+        entity_type="SUBSCRIPTION_DEPENDENCY",
+        entity_id=dependency.dependency_id,
+        old_values=old,
+        new_values=model_to_dict(dependency),
+    )
+    return dependency
+
+
+async def delete_subscription_dependency(
+    session: AsyncSession,
+    dependency_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    # Verify exists before deleting
+    await get_subscription_dependency(session, dependency_id)
+    deleted = await repo.delete_subscription_dependency(session, dependency_id)
+    if not deleted:
+        raise EntityNotFound("SubscriptionDependency", dependency_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="subscription_dependency.delete",
+        entity_type="SUBSCRIPTION_DEPENDENCY",
+        entity_id=dependency_id,
+    )

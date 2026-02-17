@@ -6,14 +6,14 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.shared.enums import AlertChannel, AlertPriority, DigestSchedule, NotificationStatus, NotificationType
+from app.shared.schemas import ReadBaseModel
 
 
 VALID_SNOOZE_DAYS = {7, 14, 30}
 UNTIL_NEXT_MILESTONE = "until_next_milestone"
 
 
-class NotificationRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class NotificationRead(ReadBaseModel):
 
     notification_id: UUID
     tenant_id: UUID

@@ -14,7 +14,7 @@ from app.core.exceptions import (
 )
 from app.shared.audit import audit_ip_ctx, audit_ua_ctx
 from app.domains.auth.router import router as auth_router
-from app.domains.contracts.router import contract_router, subscription_router
+from app.domains.contracts.router import contract_router, dependency_router, subscription_router
 from app.domains.tenants.router import (
     admin_tenant_router,
     bu_router,
@@ -22,7 +22,7 @@ from app.domains.tenants.router import (
     user_router,
 )
 from app.domains.ingestion.router import ingestion_router
-from app.domains.vendors.router import product_router, vendor_router
+from app.domains.vendors.router import capability_router, product_router, vendor_router
 from app.domains.renewals.router import renewal_router
 from app.domains.overlaps.router import overlap_router
 from app.domains.usage.router import usage_router
@@ -115,10 +115,12 @@ def create_app() -> FastAPI:
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)
     app.include_router(product_router)
+    app.include_router(capability_router)
 
     # Contract & Subscription management (tenant-scoped)
     app.include_router(contract_router)
     app.include_router(subscription_router)
+    app.include_router(dependency_router)
 
     # Data ingestion pipeline (tenant-scoped)
     app.include_router(ingestion_router)
