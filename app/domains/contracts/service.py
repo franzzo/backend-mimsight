@@ -1372,3 +1372,150 @@ async def delete_subscription_dependency(
         entity_type="SUBSCRIPTION_DEPENDENCY",
         entity_id=dependency_id,
     )
+
+
+# ─── Phase 9A: Contract Ownership ─────────────────────────────────────────
+
+
+async def get_contracts_by_owner(
+    session: AsyncSession,
+    owner_id: UUID,
+    *,
+    tenant_id: UUID,
+) -> list[Contract]:
+    """Return all active contracts owned by a specific user."""
+    return await repo.list_contracts_by_owner(session, owner_id, tenant_id=tenant_id)
+
+
+async def get_ownership_directory(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> dict:
+    """Build ownership directory: owner → contracts with counts and values.
+
+    Returns a dict with 'entries' (list of owner summaries) and
+    'unowned_contract_count'.
+    """
+    from decimal import Decimal
+
+    contracts, _ = await repo.list_contracts(session, limit=10000, offset=0)
+    active_contracts = [c for c in contracts if c.deleted_at is None]
+
+    # Group by primary owner
+    owner_map: dict[UUID, dict] = {}
+    backup_map: dict[UUID, list[UUID]] = {}
+    unowned_count = 0
+
+    for c in active_contracts:
+        if c.internal_owner_id is None:
+            unowned_count += 1
+        else:
+            oid = c.internal_owner_id
+            if oid not in owner_map:
+                owner_map[oid] = {
+                    "owner_id": oid,
+                    "owner_name": None,
+                    "owned_contract_ids": [],
+                    "contract_count": 0,
+                    "total_annual_value": Decimal("0"),
+                    "backup_for_contract_ids": [],
+                }
+            owner_map[oid]["owned_contract_ids"].append(c.contract_id)
+            owner_map[oid]["contract_count"] += 1
+            owner_map[oid]["total_annual_value"] += c.annual_contract_value
+
+        if c.backup_owner_id is not None:
+            bid = c.backup_owner_id
+            if bid not in backup_map:
+                backup_map[bid] = []
+            backup_map[bid].append(c.contract_id)
+
+    # Attach backup mappings
+    for oid, entry in owner_map.items():
+        entry["backup_for_contract_ids"] = backup_map.get(oid, [])
+
+    # Resolve owner names in a single batch query
+    from app.domains.tenants import repository as tenant_repo
+    owner_ids = list(owner_map.keys())
+    users = await tenant_repo.get_users_by_ids(session, owner_ids)
+    user_name_map = {u.user_id: u.full_name for u in users}
+    for oid, entry in owner_map.items():
+        entry["owner_name"] = user_name_map.get(oid, str(oid))
+
+    return {
+        "entries": list(owner_map.values()),
+        "unowned_contract_count": unowned_count,
+    }
+
+
+async def get_raci_matrix(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> dict:
+    """Return RACI matrix — one row per contract with owner and RACI role."""
+    contracts, total = await repo.list_contracts(session, limit=10000, offset=0)
+    active_contracts = [c for c in contracts if c.deleted_at is None]
+
+    entries = []
+    for c in active_contracts:
+        entries.append({
+            "contract_id": c.contract_id,
+            "contract_reference": c.contract_reference,
+            "vendor_name": c.vendor_name,
+            "annual_contract_value": c.annual_contract_value,
+            "owner_id": c.internal_owner_id,
+            "owner_name": None,
+            "backup_owner_id": c.backup_owner_id,
+            "backup_owner_name": c.backup_owner_name,
+            "ownership_role": c.ownership_role.value if c.ownership_role else "RESPONSIBLE",
+        })
+
+    # Resolve primary owner names in a single batch query
+    from app.domains.tenants import repository as tenant_repo
+    owner_ids = list({e["owner_id"] for e in entries if e["owner_id"] is not None})
+    users = await tenant_repo.get_users_by_ids(session, owner_ids)
+    user_name_map = {u.user_id: u.full_name for u in users}
+    for entry in entries:
+        if entry["owner_id"] is not None:
+            entry["owner_name"] = user_name_map.get(entry["owner_id"], str(entry["owner_id"]))
+
+    return {"entries": entries, "total": len(entries)}
+
+
+async def reassign_owner(
+    session: AsyncSession,
+    contract_id: UUID,
+    new_owner_id: UUID,
+    reason: str | None,
+    current_user: CurrentUser,
+) -> Contract:
+    """Reassign the primary owner of a contract with audit trail."""
+    contract = await get_contract(session, contract_id)
+    old_owner_id = contract.internal_owner_id
+
+    # Validate new owner exists
+    from app.domains.tenants import repository as tenant_repo
+    new_owner = await tenant_repo.get_user_by_id(session, new_owner_id)
+    if not new_owner:
+        raise EntityNotFound("User (new_owner)", new_owner_id)
+
+    old = model_to_dict(contract)
+    contract = await repo.update_contract(session, contract, {
+        "internal_owner_id": new_owner_id,
+    })
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="contract.owner_reassign",
+        entity_type="CONTRACT",
+        entity_id=contract_id,
+        old_values={**old, "reason": reason},
+        new_values={
+            "internal_owner_id": str(new_owner_id),
+            "previous_owner_id": str(old_owner_id) if old_owner_id else None,
+            "reason": reason,
+        },
+    )
+    return contract

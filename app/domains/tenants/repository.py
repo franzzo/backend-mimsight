@@ -323,6 +323,21 @@ async def get_user_by_id(
     return result.scalar_one_or_none()
 
 
+async def get_users_by_ids(
+    session: AsyncSession, user_ids: list[UUID]
+) -> list["UserAccount"]:
+    """Fetch multiple users in a single IN query. Returns only active users."""
+    if not user_ids:
+        return []
+    result = await session.execute(
+        select(UserAccount).where(
+            UserAccount.user_id.in_(user_ids),
+            UserAccount.deleted_at.is_(None),
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def get_user_by_email(
     session: AsyncSession, email: str
 ) -> UserAccount | None:

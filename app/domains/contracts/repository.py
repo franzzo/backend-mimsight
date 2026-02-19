@@ -890,3 +890,23 @@ async def delete_subscription_dependency(
         await session.flush()
         return True
     return False
+
+
+# ─── Phase 9A: Contract Ownership Queries ──────────────────────────────────
+
+
+async def list_contracts_by_owner(
+    session: AsyncSession,
+    owner_id: UUID,
+    *,
+    tenant_id: UUID,
+) -> list[Contract]:
+    """Return all non-deleted contracts owned by a specific user within a tenant."""
+    result = await session.execute(
+        select(Contract).where(
+            Contract.tenant_id == tenant_id,
+            Contract.internal_owner_id == owner_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    return list(result.scalars().all())

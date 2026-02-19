@@ -1,14 +1,16 @@
 """OptimisationScenario and ScenarioAction models."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import (
+    ActionStatus,
     ImplementationRisk,
     SavingsConfidence,
     ScenarioActionType,
@@ -120,8 +122,32 @@ class ScenarioAction(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # Phase 9A: implementation tracking & ROI verification
+    action_status: Mapped[ActionStatus] = mapped_column(
+        nullable=False, default=ActionStatus.PENDING,
+    )
+    implemented_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    implemented_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    actual_savings: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    variance_notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
 
     scenario: Mapped["OptimisationScenario"] = relationship(
         back_populates="actions",
         lazy="selectin",
     )
+    implementer: Mapped["UserAccount | None"] = relationship(  # noqa: F821
+        foreign_keys=[implemented_by], lazy="selectin",
+    )
+
+    @hybrid_property
+    def implementer_name(self) -> str | None:
+        """Denormalized name of the user who implemented this action."""
+        return self.implementer.full_name if self.implementer else None

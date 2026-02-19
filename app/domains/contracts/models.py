@@ -30,6 +30,7 @@ from app.shared.enums import (
     Criticality,
     DependencyType,
     EscalationType,
+    OwnershipRole,
     PaymentFrequency,
     RenewalRelevance,
     SubscriptionStatus,
@@ -97,6 +98,16 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     internal_owner_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
+    # Phase 9A: structured contract ownership
+    backup_owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    ownership_role: Mapped[OwnershipRole] = mapped_column(
+        nullable=False, default=OwnershipRole.RESPONSIBLE,
+    )
+    owner_name_legacy: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")  # noqa: F821
     subscriptions: Mapped[list["Subscription"]] = relationship(
@@ -106,6 +117,9 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
     renewal_milestones: Mapped[list["RenewalMilestone"]] = relationship(  # noqa: F821
         back_populates="contract", lazy="selectin",
+    )
+    backup_owner: Mapped["UserAccount | None"] = relationship(  # noqa: F821
+        foreign_keys=[backup_owner_id], lazy="selectin",
     )
 
     @hybrid_property
@@ -124,6 +138,11 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         if not self.subscriptions:
             return Decimal("0")
         return sum(sub.annual_cost for sub in self.subscriptions)
+
+    @hybrid_property
+    def backup_owner_name(self) -> str | None:
+        """Denormalized name of backup owner."""
+        return self.backup_owner.full_name if self.backup_owner else None
 
 
 class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):

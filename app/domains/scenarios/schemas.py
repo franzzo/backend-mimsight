@@ -1,6 +1,6 @@
 """Pydantic v2 schemas for OptimisationScenario and ScenarioAction."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 from app.shared.enums import (
+    ActionStatus,
     ImplementationRisk,
     SavingsConfidence,
     ScenarioActionType,
@@ -87,6 +88,10 @@ class ScenarioActionUpdate(BaseModel):
     affected_users_count: int | None = Field(None, ge=0)
     affected_business_unit_id: UUID | None = None
     action_notes: str | None = None
+    # Phase 9A: implementation tracking
+    action_status: ActionStatus | None = None
+    implemented_date: date | None = None
+    implemented_by: UUID | None = None
 
 
 class ScenarioActionRead(ReadBaseModel):
@@ -106,6 +111,65 @@ class ScenarioActionRead(ReadBaseModel):
     affected_business_unit_id: UUID | None
     action_notes: str | None
     created_at: datetime
+    # Phase 9A: implementation tracking & ROI
+    action_status: ActionStatus
+    implemented_date: date | None
+    implemented_by: UUID | None
+    implementer_name: str | None
+    actual_savings: Decimal | None
+    variance_notes: str | None
+
+
+# ─── Phase 9A: Actual Savings Update ───────────────────────────────────────
+
+
+class ActualSavingsUpdate(BaseModel):
+    """Record post-implementation actual savings for a scenario action."""
+    actual_savings: Decimal = Field(..., description="Actual savings achieved (negative = cost increase)")
+    variance_notes: str | None = Field(None, description="Explanation if actual differs from estimated")
+    action_status: ActionStatus = Field(ActionStatus.COMPLETED, description="Updated action status")
+    implemented_date: date | None = None
+    implemented_by: UUID | None = None
+
+
+# ─── Phase 9A: ROI Dashboard & Savings Variance ────────────────────────────
+
+
+class ActionROISummary(ApiResponseModel):
+    """ROI summary for a single action within the dashboard."""
+    action_id: UUID
+    scenario_id: UUID
+    scenario_name: str
+    action_type: str
+    subscription_id: UUID
+    estimated_savings: Decimal
+    actual_savings: Decimal | None
+    variance: Decimal | None  # actual - estimated
+    variance_pct: Decimal | None  # (actual - estimated) / estimated * 100
+    action_status: str
+    implemented_date: date | None
+    variance_notes: str | None
+
+
+class ROIDashboardRead(ApiResponseModel):
+    """Estimated vs. actual savings across all implemented scenarios."""
+    total_estimated_savings: Decimal
+    total_actual_savings: Decimal
+    total_variance: Decimal
+    total_variance_pct: Decimal | None
+    implemented_action_count: int
+    pending_action_count: int
+    actions: list[ActionROISummary]
+
+
+class SavingsVarianceRead(ApiResponseModel):
+    """Per-action savings variance report for a single scenario."""
+    scenario_id: UUID
+    scenario_name: str
+    estimated_annual_savings: Decimal
+    actual_annual_savings: Decimal | None
+    variance: Decimal | None
+    actions: list[ActionROISummary]
 
 
 # ─── Detail Schema ─────────────────────────────────────────────────────────

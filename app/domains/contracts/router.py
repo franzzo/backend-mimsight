@@ -18,6 +18,7 @@ from app.domains.contracts.schemas import (
     ClauseUpdate,
     ContractCreate,
     ContractDetailRead,
+    ContractOwnerUpdate,
     ContractRead,
     ContractUpdate,
     CostComponentCreate,
@@ -28,6 +29,8 @@ from app.domains.contracts.schemas import (
     EscalationTermCreate,
     EscalationTermRead,
     EscalationTermUpdate,
+    OwnershipDirectoryRead,
+    RaciMatrixRead,
     SubscriptionCreate,
     SubscriptionDependencyCreate,
     SubscriptionDependencyRead,
@@ -129,6 +132,31 @@ async def get_clause_analysis(
     return await service.get_clause_analysis(session, clause_type)
 
 
+# ─── Phase 9A: Contract Ownership Endpoints ─────────────────────────────────
+# NOTE: These static routes MUST be declared before GET /{contract_id} so that
+# Starlette's registration-order routing does not swallow them as UUID params.
+
+
+@contract_router.get("/ownership-directory", response_model=OwnershipDirectoryRead)
+async def get_ownership_directory(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Owner directory with contract counts and values per owner."""
+    result = await service.get_ownership_directory(session, current_user.tenant_id)
+    return OwnershipDirectoryRead(**result)
+
+
+@contract_router.get("/raci-matrix", response_model=RaciMatrixRead)
+async def get_raci_matrix(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: RACI matrix of contracts × ownership roles."""
+    result = await service.get_raci_matrix(session, current_user.tenant_id)
+    return RaciMatrixRead(**result)
+
+
 @contract_router.get("/{contract_id}", response_model=ContractDetailRead)
 async def get_contract(
     contract_id: UUID,
@@ -176,6 +204,21 @@ async def delete_contract(
     await service.delete_contract(session, contract_id, current_user)
     await session.commit()
     return MessageResponse(detail="Contract deleted")
+
+
+@contract_router.patch("/{contract_id}/owner", response_model=ContractRead)
+async def reassign_contract_owner(
+    contract_id: UUID,
+    body: ContractOwnerUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Reassign contract ownership with audit trail."""
+    contract = await service.reassign_owner(
+        session, contract_id, body.new_owner_id, body.reason, current_user
+    )
+    await session.commit()
+    return contract
 
 
 # ─── Subscription Router ────────────────────────────────────────────────────

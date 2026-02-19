@@ -13,6 +13,9 @@ from app.domains.scenarios import service
 from app.domains.scenarios import tco_service
 from app.domains.tenants import repository as tenant_repo
 from app.domains.scenarios.schemas import (
+    ActualSavingsUpdate,
+    ROIDashboardRead,
+    SavingsVarianceRead,
     ScenarioActionCreate,
     ScenarioActionRead,
     ScenarioActionUpdate,
@@ -66,6 +69,16 @@ async def get_opportunity_score(
     """R-CST-05: Total optimisation opportunity score."""
     bu_ids = await _resolve_bu_ids(session, current_user)
     return await service.get_opportunity_score(session, current_user, bu_ids=bu_ids)
+
+
+@scenario_router.get("/roi-dashboard", response_model=ROIDashboardRead)
+async def get_roi_dashboard(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Estimated vs. actual savings across all implemented scenario actions."""
+    result = await service.get_roi_dashboard(session, current_user)
+    return ROIDashboardRead(**result)
 
 
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────
@@ -283,3 +296,40 @@ async def delete_action(
     )
     await session.commit()
     return MessageResponse(detail="Action removed")
+
+
+# ─── Phase 9A: Savings Verification & ROI ──────────────────────────────────
+
+
+@scenario_router.post(
+    "/{scenario_id}/actions/{action_id}/actual-savings",
+    response_model=ScenarioActionRead,
+)
+async def record_actual_savings(
+    scenario_id: UUID,
+    action_id: UUID,
+    body: ActualSavingsUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Record post-implementation actual savings for a scenario action."""
+    action = await service.record_actual_savings(
+        session, scenario_id, action_id, body, current_user
+    )
+    await session.commit()
+    return action
+
+
+@scenario_router.get(
+    "/{scenario_id}/savings-variance", response_model=SavingsVarianceRead
+)
+async def get_savings_variance(
+    scenario_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Per-action estimated vs. actual savings comparison for a scenario."""
+    result = await service.get_savings_variance_report(
+        session, scenario_id, current_user
+    )
+    return SavingsVarianceRead(**result)

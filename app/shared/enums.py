@@ -242,6 +242,7 @@ class ScenarioActionType(str, enum.Enum):
     CONSOLIDATE_VENDOR = "CONSOLIDATE_VENDOR"
     RENEGOTIATE_PRICE = "RENEGOTIATE_PRICE"
     DOWNGRADE_TIER = "DOWNGRADE_TIER"
+    ADD_SEATS = "ADD_SEATS"  # Phase 9A: seat transfer from Vendor A to Vendor B (negative savings)
 
 
 class SavingsConfidence(str, enum.Enum):
@@ -610,3 +611,67 @@ class BatnaStrength(str, enum.Enum):
     STRONG = "STRONG"
     MODERATE = "MODERATE"
     WEAK = "WEAK"
+
+
+# ─── Phase 9A: Approval Workflows, Attestation, Contract Ownership, ROI ───────
+
+class ActionStatus(str, enum.Enum):
+    """Implementation status for individual scenario actions."""
+    PENDING = "PENDING"
+    IN_PROGRESS = "IN_PROGRESS"
+    COMPLETED = "COMPLETED"
+    BLOCKED = "BLOCKED"
+    DEFERRED = "DEFERRED"
+
+
+class OwnershipRole(str, enum.Enum):
+    """RACI ownership role for contract owners."""
+    RESPONSIBLE = "RESPONSIBLE"
+    ACCOUNTABLE = "ACCOUNTABLE"
+    CONSULTED = "CONSULTED"
+    INFORMED = "INFORMED"
+
+
+class ApprovalEntityType(str, enum.Enum):
+    """Types of entities that can go through an approval workflow."""
+    SCENARIO = "SCENARIO"
+    CONTRACT = "CONTRACT"
+    BUDGET = "BUDGET"
+
+
+class ApprovalStatus(str, enum.Enum):
+    """Overall status of an approval request."""
+    PENDING = "PENDING"
+    IN_PROGRESS = "IN_PROGRESS"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    WITHDRAWN = "WITHDRAWN"
+
+
+class ApprovalDecisionType(str, enum.Enum):
+    """Decision made by an approver at a given step."""
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    APPROVED_WITH_CONDITIONS = "APPROVED_WITH_CONDITIONS"
+
+
+class AttestationCampaignType(str, enum.Enum):
+    """Type of business-user attestation campaign."""
+    QUARTERLY_REVIEW = "QUARTERLY_REVIEW"
+    PRE_RENEWAL = "PRE_RENEWAL"
+    AD_HOC = "AD_HOC"
+
+
+class AttestationCampaignStatus(str, enum.Enum):
+    """Lifecycle status of an attestation campaign."""
+    DRAFT = "DRAFT"
+    ACTIVE = "ACTIVE"
+    CLOSED = "CLOSED"
+    CANCELLED = "CANCELLED"
+
+
+class CriticalityAssessment(str, enum.Enum):
+    """Business user assessment of subscription criticality."""
+    YES_NO_ALTERNATIVE = "YES_NO_ALTERNATIVE"
+    PARTIALLY_HAVE_ALTERNATIVES = "PARTIALLY_HAVE_ALTERNATIVES"
+    NO_COULD_DO_WITHOUT = "NO_COULD_DO_WITHOUT"

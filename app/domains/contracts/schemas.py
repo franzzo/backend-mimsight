@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.shared.schemas import ReadBaseModel
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 from app.shared.enums import (
     AccessFrequency,
@@ -18,6 +18,7 @@ from app.shared.enums import (
     Criticality,
     DependencyType,
     EscalationType,
+    OwnershipRole,
     PaymentFrequency,
     RenewalRelevance,
     SubscriptionStatus,
@@ -43,6 +44,9 @@ class ContractCreate(BaseModel):
     price_escalation_clause: str | None = None
     contract_notes: str | None = None
     internal_owner_id: UUID | None = None
+    # Phase 9A: ownership
+    backup_owner_id: UUID | None = None
+    ownership_role: OwnershipRole = OwnershipRole.RESPONSIBLE
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -73,6 +77,9 @@ class ContractUpdate(BaseModel):
     price_escalation_clause: str | None = None
     contract_notes: str | None = None
     internal_owner_id: UUID | None = None
+    # Phase 9A: ownership
+    backup_owner_id: UUID | None = None
+    ownership_role: OwnershipRole | None = None
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -102,8 +109,57 @@ class ContractRead(ReadBaseModel):
     price_escalation_clause: str | None
     contract_notes: str | None
     internal_owner_id: UUID | None
+    # Phase 9A: ownership
+    backup_owner_id: UUID | None
+    backup_owner_name: str | None
+    ownership_role: OwnershipRole
+    owner_name_legacy: str | None
     created_at: datetime
     updated_at: datetime
+
+
+# ─── Phase 9A: Contract Ownership Schemas ───────────────────────────────────
+
+
+class ContractOwnerUpdate(BaseModel):
+    """Reassign the primary owner of a contract."""
+    new_owner_id: UUID
+    reason: str | None = Field(None, description="Reason for reassignment (audit trail)")
+
+
+class OwnershipDirectoryEntry(ApiResponseModel):
+    """A single owner's contract portfolio summary."""
+    owner_id: UUID
+    owner_name: str | None
+    owned_contract_ids: list[UUID]
+    contract_count: int
+    total_annual_value: Decimal
+    backup_for_contract_ids: list[UUID]  # contracts where this user is backup owner
+
+
+class OwnershipDirectoryRead(ApiResponseModel):
+    """Full ownership directory for a tenant."""
+    entries: list[OwnershipDirectoryEntry]
+    unowned_contract_count: int  # contracts with no internal_owner_id
+
+
+class RaciEntry(ApiResponseModel):
+    """A single row in the RACI matrix."""
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str | None
+    annual_contract_value: Decimal
+    owner_id: UUID | None
+    owner_name: str | None
+    backup_owner_id: UUID | None
+    backup_owner_name: str | None
+    ownership_role: str
+
+
+class RaciMatrixRead(ApiResponseModel):
+    """RACI matrix of contracts × ownership roles."""
+    entries: list[RaciEntry]
+    total: int
 
 
 # ─── Subscription ───────────────────────────────────────────────────────────

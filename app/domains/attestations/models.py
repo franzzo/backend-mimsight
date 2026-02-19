@@ -1,0 +1,135 @@
+"""AttestationCampaign and AttestationResponse models (Phase 9A)."""
+
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.shared.enums import (
+    AccessFrequency,
+    AttestationCampaignStatus,
+    AttestationCampaignType,
+    CriticalityAssessment,
+)
+from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
+
+
+class AttestationCampaign(TenantScopedMixin, TimestampMixin, Base):
+    """A campaign asking business users to attest their subscription usage.
+
+    Campaigns collect structured feedback from users about how much they use
+    specific subscriptions, enabling data-driven renewal and rationalisation decisions.
+    target_subscriptions and target_business_units are stored as JSONB-backed
+    UUID arrays for portability.
+    """
+    __tablename__ = "attestation_campaigns"
+
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    campaign_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    campaign_type: Mapped[AttestationCampaignType] = mapped_column(
+        nullable=False,
+    )
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=False,
+    )
+    target_subscriptions: Mapped[list[str]] = mapped_column(
+        ARRAY(String(36)), nullable=False, default=list,
+    )
+    target_business_units: Mapped[list[str] | None] = mapped_column(
+        ARRAY(String(36)), nullable=True,
+    )
+    due_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    status: Mapped[AttestationCampaignStatus] = mapped_column(
+        nullable=False, default=AttestationCampaignStatus.DRAFT,
+    )
+    response_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+    )
+    total_recipients: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    creator: Mapped["UserAccount"] = relationship(  # noqa: F821
+        foreign_keys=[created_by], lazy="selectin",
+    )
+    responses: Mapped[list["AttestationResponse"]] = relationship(
+        back_populates="campaign", lazy="selectin",
+    )
+
+    @hybrid_property
+    def creator_name(self) -> str | None:
+        """Denormalized creator full name."""
+        return self.creator.full_name if self.creator else None
+
+    @hybrid_property
+    def response_rate_pct(self) -> float | None:
+        """Response rate as a percentage."""
+        if self.total_recipients and self.total_recipients > 0:
+            return round((self.response_count / self.total_recipients) * 100, 1)
+        return None
+
+
+class AttestationResponse(TenantScopedMixin, TimestampMixin, Base):
+    """A single business user's attestation for a subscription in a campaign."""
+    __tablename__ = "attestation_responses"
+
+    response_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("attestation_campaigns.campaign_id"), nullable=False, index=True,
+    )
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id"), nullable=False, index=True,
+    )
+    respondent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=False,
+    )
+    usage_frequency: Mapped[AccessFrequency] = mapped_column(
+        nullable=False,
+    )
+    is_critical: Mapped[CriticalityAssessment] = mapped_column(
+        nullable=False,
+    )
+    would_recommend_renewal: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True,
+    )
+    comments: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    responded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+
+    campaign: Mapped["AttestationCampaign"] = relationship(
+        back_populates="responses", lazy="selectin",
+    )
+    respondent: Mapped["UserAccount"] = relationship(  # noqa: F821
+        foreign_keys=[respondent_id], lazy="selectin",
+    )
+    subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def respondent_name(self) -> str | None:
+        """Denormalized respondent full name."""
+        return self.respondent.full_name if self.respondent else None
+
+    @hybrid_property
+    def subscription_product_name(self) -> str | None:
+        """Denormalized product name via subscription."""
+        if self.subscription and self.subscription.product:
+            return self.subscription.product.product_name
+        return None

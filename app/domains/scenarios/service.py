@@ -29,7 +29,7 @@ from app.domains.scenarios.schemas import (
 )
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import ScenarioActionType, ScenarioStatus
+from app.shared.enums import ActionStatus, ScenarioActionType, ScenarioStatus
 
 
 # ─── Status Workflow ───────────────────────────────────────────────────────
@@ -798,3 +798,168 @@ async def get_opportunity_score(
     from app.domains.costs.service import get_optimisation_opportunity
 
     return await get_optimisation_opportunity(session, current_user)
+
+
+# ─── Phase 9A: Savings Verification (ROI Tracking) ─────────────────────────
+
+
+async def record_actual_savings(
+    session: AsyncSession,
+    scenario_id: UUID,
+    action_id: UUID,
+    data,  # ActualSavingsUpdate schema
+    current_user: CurrentUser,
+) -> "ScenarioAction":
+    """Record post-implementation actual savings for a scenario action."""
+    action = await get_action(session, scenario_id, action_id)
+    old = model_to_dict(action)
+
+    updates = {
+        "actual_savings": data.actual_savings,
+        "action_status": data.action_status,
+        "variance_notes": data.variance_notes,
+    }
+    if data.implemented_date is not None:
+        updates["implemented_date"] = data.implemented_date
+    if data.implemented_by is not None:
+        updates["implemented_by"] = data.implemented_by
+
+    action = await repo.update_action(session, action, updates)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="scenario_action.actual_savings_recorded",
+        entity_type="SCENARIO_ACTION",
+        entity_id=action_id,
+        old_values=old,
+        new_values={
+            "actual_savings": str(data.actual_savings),
+            "action_status": data.action_status.value,
+        },
+    )
+    return action
+
+
+async def get_roi_dashboard(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> dict:
+    """Estimated vs. actual savings across all implemented scenario actions for a tenant."""
+    from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
+    from sqlalchemy import select
+
+    result = await session.execute(
+        select(ScenarioAction, OptimisationScenario)
+        .join(OptimisationScenario, ScenarioAction.scenario_id == OptimisationScenario.scenario_id)
+        .where(OptimisationScenario.tenant_id == current_user.tenant_id)
+    )
+    rows = result.all()
+
+    actions_summary = []
+    total_estimated = Decimal("0")
+    total_actual = Decimal("0")
+    implemented_count = 0
+    pending_count = 0
+
+    for action, scenario in rows:
+        estimated = action.savings_amount or Decimal("0")
+        actual = action.actual_savings
+
+        if action.action_status in {ActionStatus.COMPLETED}:
+            implemented_count += 1
+            total_estimated += estimated
+            if actual is not None:
+                total_actual += actual
+        else:
+            pending_count += 1
+
+        variance = (actual - estimated) if actual is not None else None
+        variance_pct = None
+        if variance is not None and estimated != 0:
+            variance_pct = ((variance / estimated) * 100).quantize(Decimal("0.01"))
+
+        actions_summary.append({
+            "action_id": action.action_id,
+            "scenario_id": scenario.scenario_id,
+            "scenario_name": scenario.scenario_name,
+            "action_type": action.action_type.value if hasattr(action.action_type, "value") else action.action_type,
+            "subscription_id": action.subscription_id,
+            "estimated_savings": estimated,
+            "actual_savings": actual,
+            "variance": variance,
+            "variance_pct": variance_pct,
+            "action_status": action.action_status.value if hasattr(action.action_status, "value") else action.action_status,
+            "implemented_date": action.implemented_date,
+            "variance_notes": action.variance_notes,
+        })
+
+    total_variance = total_actual - total_estimated
+    total_variance_pct = None
+    if total_estimated != 0:
+        total_variance_pct = ((total_variance / total_estimated) * 100).quantize(Decimal("0.01"))
+
+    return {
+        "total_estimated_savings": total_estimated,
+        "total_actual_savings": total_actual,
+        "total_variance": total_variance,
+        "total_variance_pct": total_variance_pct,
+        "implemented_action_count": implemented_count,
+        "pending_action_count": pending_count,
+        "actions": actions_summary,
+    }
+
+
+async def get_savings_variance_report(
+    session: AsyncSession,
+    scenario_id: UUID,
+    current_user: CurrentUser,
+) -> dict:
+    """Per-action savings variance report for a specific scenario."""
+    scenario = await get_scenario(session, scenario_id)
+
+    actions_summary = []
+    total_estimated = Decimal("0")
+    total_actual = Decimal("0")
+    has_actual = False
+
+    for action in scenario.actions:
+        estimated = action.savings_amount or Decimal("0")
+        actual = action.actual_savings
+
+        total_estimated += estimated
+        if actual is not None:
+            total_actual += actual
+            has_actual = True
+
+        variance = (actual - estimated) if actual is not None else None
+        variance_pct = None
+        if variance is not None and estimated != 0:
+            variance_pct = ((variance / estimated) * 100).quantize(Decimal("0.01"))
+
+        actions_summary.append({
+            "action_id": action.action_id,
+            "scenario_id": scenario.scenario_id,
+            "scenario_name": scenario.scenario_name,
+            "action_type": action.action_type.value if hasattr(action.action_type, "value") else action.action_type,
+            "subscription_id": action.subscription_id,
+            "estimated_savings": estimated,
+            "actual_savings": actual,
+            "variance": variance,
+            "variance_pct": variance_pct,
+            "action_status": action.action_status.value if hasattr(action.action_status, "value") else action.action_status,
+            "implemented_date": action.implemented_date,
+            "variance_notes": action.variance_notes,
+        })
+
+    total_variance = (total_actual - total_estimated) if has_actual else None
+
+    return {
+        "scenario_id": scenario.scenario_id,
+        "scenario_name": scenario.scenario_name,
+        "estimated_annual_savings": total_estimated,
+        "actual_annual_savings": total_actual if has_actual else None,
+        "variance": total_variance,
+        "actions": actions_summary,
+    }
