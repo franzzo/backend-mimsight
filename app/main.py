@@ -32,6 +32,11 @@ from app.domains.reporting.router import admin_router as admin_jobs_router
 from app.domains.reporting.router import dashboard_router, report_router
 from app.domains.notifications.router import notification_router
 from app.domains.budget.router import budget_router, forecast_router
+from app.domains.negotiation.router import (
+    contract_negotiation_router,
+    negotiation_router,
+    vendor_negotiation_router,
+)
 from app.shared.reference_router import router as reference_router
 
 
@@ -144,6 +149,11 @@ def create_app() -> FastAPI:
     app.include_router(report_router)
     app.include_router(notification_router)
     app.include_router(admin_jobs_router)
+
+    # Phase 7: Vendor Negotiation Intelligence (tenant-scoped)
+    app.include_router(negotiation_router)
+    app.include_router(contract_negotiation_router)
+    app.include_router(vendor_negotiation_router)
 
     # --- Lifecycle events -----------------------------------------------------
 

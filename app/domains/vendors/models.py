@@ -1,25 +1,27 @@
-"""Vendor, VendorProduct, ProductCoverage, and TenantVendorNote models."""
+"""Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore models."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String, Text, Uuid
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import (
+    CapabilityType,
     CommodityCoverageDepth,
+    ContactRole,
     DatatypeCoverageDepth,
     DeliveryMethod,
     GeographyCoverageDepth,
     PricingModel,
     ProductCategory,
+    StrategicImportance,
     UpdateFrequency,
     VendorNoteType,
     VendorType,
-    CapabilityType,
 )
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
@@ -319,3 +321,119 @@ class ProductCapability(TimestampMixin, Base):
         if self.product and self.product.vendor:
             return self.product.vendor.vendor_name
         return None
+
+
+# ─── VendorContact (Phase 7) ──────────────────────────────────────────────────
+
+
+class VendorContact(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """Vendor contact person for a specific tenant.
+
+    Tracks account managers, sales directors, and other key contacts
+    used during negotiation and relationship management.
+    """
+    __tablename__ = "vendor_contacts"
+
+    contact_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id"), nullable=False, index=True,
+    )
+    contact_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    contact_title: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    contact_email: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    contact_phone: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    contact_role: Mapped[ContactRole] = mapped_column(
+        nullable=False,
+    )
+    is_primary: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    vendor: Mapped["Vendor"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name."""
+        return self.vendor.vendor_name if self.vendor else None
+
+
+# ─── VendorRelationshipScore (Phase 7) ────────────────────────────────────────
+
+
+class VendorRelationshipScore(TenantScopedMixin, TimestampMixin, Base):
+    """Periodic relationship health assessment for a vendor.
+
+    Captures 5-dimension scoring: responsiveness, flexibility,
+    product quality, value for money, and an overall composite score.
+    """
+    __tablename__ = "vendor_relationship_scores"
+    __table_args__ = (
+        CheckConstraint("overall_score BETWEEN 1 AND 5", name="ck_vrs_overall_score"),
+        CheckConstraint("responsiveness_score BETWEEN 1 AND 5", name="ck_vrs_responsiveness"),
+        CheckConstraint("flexibility_score BETWEEN 1 AND 5", name="ck_vrs_flexibility"),
+        CheckConstraint("product_quality_score BETWEEN 1 AND 5", name="ck_vrs_quality"),
+        CheckConstraint("value_for_money_score BETWEEN 1 AND 5", name="ck_vrs_value"),
+    )
+
+    score_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id"), nullable=False, index=True,
+    )
+    assessment_date: Mapped[date] = mapped_column(
+        Date, nullable=False,
+    )
+    assessed_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=False,
+    )
+    overall_score: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    responsiveness_score: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    flexibility_score: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    product_quality_score: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    value_for_money_score: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    strategic_importance: Mapped[StrategicImportance] = mapped_column(
+        nullable=False,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+
+    vendor: Mapped["Vendor"] = relationship(lazy="selectin")
+    assessor: Mapped["UserAccount"] = relationship(lazy="selectin")  # noqa: F821
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name."""
+        return self.vendor.vendor_name if self.vendor else None
+
+    @hybrid_property
+    def assessed_by_name(self) -> str | None:
+        """Denormalized assessor full name."""
+        return self.assessor.full_name if self.assessor else None

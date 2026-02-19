@@ -1,4 +1,4 @@
-"""Routers for Vendor, VendorProduct, ProductCoverage, TenantVendorNote."""
+"""Routers for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
 
 from uuid import UUID
 
@@ -25,11 +25,18 @@ from app.domains.vendors.schemas import (
     ProductDetailRead,
     ProductRead,
     ProductUpdate,
+    RelationshipSummaryRead,
+    RelationshipTrendRead,
     TenantVendorNoteCreate,
     TenantVendorNoteRead,
+    VendorContactCreate,
+    VendorContactRead,
+    VendorContactUpdate,
     VendorCreate,
     VendorDetailRead,
     VendorRead,
+    VendorRelationshipScoreCreate,
+    VendorRelationshipScoreRead,
     VendorUpdate,
 )
 from app.shared.schemas import MessageResponse, PaginatedResponse
@@ -399,3 +406,137 @@ async def delete_product_capability(
     await service.delete_product_capability(session, capability_id, current_user)
     await session.commit()
     return MessageResponse(detail="Product capability deleted")
+
+
+# ─── Vendor Contacts (Phase 7, tenant-scoped) ────────────────────────────────
+
+
+@vendor_router.get(
+    "/{vendor_id}/contacts", response_model=PaginatedResponse[VendorContactRead]
+)
+async def list_vendor_contacts(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List all contacts for a vendor (tenant-scoped)."""
+    items, total = await service.list_vendor_contacts(
+        session, vendor_id, current_user, limit=limit, offset=offset
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@vendor_router.post(
+    "/{vendor_id}/contacts", response_model=VendorContactRead, status_code=201
+)
+async def create_vendor_contact(
+    vendor_id: UUID,
+    body: VendorContactCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Add a contact for a vendor."""
+    contact = await service.create_vendor_contact(
+        session, vendor_id, body, current_user
+    )
+    await session.commit()
+    return contact
+
+
+@vendor_router.put(
+    "/{vendor_id}/contacts/{contact_id}", response_model=VendorContactRead
+)
+async def update_vendor_contact(
+    vendor_id: UUID,
+    contact_id: UUID,
+    body: VendorContactUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a vendor contact."""
+    contact = await service.update_vendor_contact(session, vendor_id, contact_id, body, current_user)
+    await session.commit()
+    return contact
+
+
+@vendor_router.delete(
+    "/{vendor_id}/contacts/{contact_id}", response_model=MessageResponse
+)
+async def delete_vendor_contact(
+    vendor_id: UUID,
+    contact_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Remove a vendor contact (soft delete)."""
+    await service.delete_vendor_contact(session, vendor_id, contact_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Vendor contact removed")
+
+
+# ─── Vendor Relationship Scores (Phase 7, tenant-scoped) ─────────────────────
+
+
+@vendor_router.get(
+    "/{vendor_id}/relationship-scores",
+    response_model=PaginatedResponse[VendorRelationshipScoreRead],
+)
+async def list_relationship_scores(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List relationship scores for a vendor."""
+    items, total = await service.list_relationship_scores(
+        session, vendor_id, current_user, limit=limit, offset=offset
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@vendor_router.post(
+    "/{vendor_id}/relationship-scores",
+    response_model=VendorRelationshipScoreRead,
+    status_code=201,
+)
+async def create_relationship_score(
+    vendor_id: UUID,
+    body: VendorRelationshipScoreCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Add a relationship score assessment for a vendor."""
+    score = await service.create_relationship_score(
+        session, vendor_id, body, current_user
+    )
+    await session.commit()
+    return score
+
+
+@vendor_router.get(
+    "/{vendor_id}/relationship-trend", response_model=RelationshipTrendRead
+)
+async def get_relationship_trend(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get trend of relationship scores over time for a vendor."""
+    return await service.get_relationship_trend(session, vendor_id, current_user)
+
+
+# ─── Relationship Summary (all vendors) ─────────────────────────────────────
+
+
+@vendor_router.get(
+    "/relationship-summary", response_model=RelationshipSummaryRead
+)
+async def get_relationship_summary(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get latest relationship scores for all assessed vendors."""
+    return await service.get_relationship_summary(session, current_user)

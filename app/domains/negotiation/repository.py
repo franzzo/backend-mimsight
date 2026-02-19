@@ -1,0 +1,305 @@
+"""Repository layer for NegotiationPlaybook, NegotiationEvent, NegotiationOutcome.
+
+All SQL lives here.
+"""
+
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domains.negotiation.models import (
+    NegotiationEvent,
+    NegotiationOutcome,
+    NegotiationPlaybook,
+)
+
+
+# ─── NegotiationPlaybook ─────────────────────────────────────────────────────
+
+
+async def list_playbooks(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    scenario_type: str | None = None,
+    is_template: bool | None = None,
+    vendor_id: UUID | None = None,
+) -> tuple[list[NegotiationPlaybook], int]:
+    base = select(NegotiationPlaybook).where(
+        NegotiationPlaybook.tenant_id == tenant_id,
+        NegotiationPlaybook.is_active.is_(True),
+    )
+    count_q = select(func.count()).select_from(NegotiationPlaybook).where(
+        NegotiationPlaybook.tenant_id == tenant_id,
+        NegotiationPlaybook.is_active.is_(True),
+    )
+
+    if scenario_type:
+        base = base.where(NegotiationPlaybook.scenario_type == scenario_type)
+        count_q = count_q.where(NegotiationPlaybook.scenario_type == scenario_type)
+
+    if is_template is not None:
+        base = base.where(NegotiationPlaybook.is_template == is_template)
+        count_q = count_q.where(NegotiationPlaybook.is_template == is_template)
+
+    if vendor_id is not None:
+        base = base.where(NegotiationPlaybook.vendor_id == vendor_id)
+        count_q = count_q.where(NegotiationPlaybook.vendor_id == vendor_id)
+
+    total = (await session.execute(count_q)).scalar_one()
+    items = (
+        await session.execute(
+            base.order_by(NegotiationPlaybook.playbook_name).offset(offset).limit(limit)
+        )
+    ).scalars().all()
+    return list(items), total
+
+
+async def get_playbook_by_id(
+    session: AsyncSession, playbook_id: UUID, tenant_id: UUID
+) -> NegotiationPlaybook | None:
+    result = await session.execute(
+        select(NegotiationPlaybook).where(
+            NegotiationPlaybook.playbook_id == playbook_id,
+            NegotiationPlaybook.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_system_templates(
+    session: AsyncSession, tenant_id: UUID
+) -> list[NegotiationPlaybook]:
+    result = await session.execute(
+        select(NegotiationPlaybook).where(
+            NegotiationPlaybook.tenant_id == tenant_id,
+            NegotiationPlaybook.is_template.is_(True),
+            NegotiationPlaybook.is_active.is_(True),
+        ).order_by(NegotiationPlaybook.playbook_name)
+    )
+    return list(result.scalars().all())
+
+
+async def create_playbook(
+    session: AsyncSession, playbook: NegotiationPlaybook
+) -> NegotiationPlaybook:
+    session.add(playbook)
+    await session.flush()
+    await session.refresh(playbook)
+    return playbook
+
+
+async def update_playbook(
+    session: AsyncSession,
+    playbook: NegotiationPlaybook,
+    updates: dict,
+) -> NegotiationPlaybook:
+    for key, val in updates.items():
+        setattr(playbook, key, val)
+    await session.flush()
+    await session.refresh(playbook)
+    return playbook
+
+
+async def delete_playbook(
+    session: AsyncSession, playbook: NegotiationPlaybook
+) -> None:
+    playbook.is_active = False
+    await session.flush()
+
+
+# ─── NegotiationEvent ────────────────────────────────────────────────────────
+
+
+async def list_events(
+    session: AsyncSession,
+    tenant_id: UUID,
+    contract_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[NegotiationEvent], int]:
+    base = select(NegotiationEvent).where(
+        NegotiationEvent.tenant_id == tenant_id,
+        NegotiationEvent.contract_id == contract_id,
+    )
+    count_q = select(func.count()).select_from(NegotiationEvent).where(
+        NegotiationEvent.tenant_id == tenant_id,
+        NegotiationEvent.contract_id == contract_id,
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    items = (
+        await session.execute(
+            base.order_by(NegotiationEvent.event_date.desc()).offset(offset).limit(limit)
+        )
+    ).scalars().all()
+    return list(items), total
+
+
+async def get_event_by_id(
+    session: AsyncSession, event_id: UUID, tenant_id: UUID
+) -> NegotiationEvent | None:
+    result = await session.execute(
+        select(NegotiationEvent).where(
+            NegotiationEvent.event_id == event_id,
+            NegotiationEvent.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_event(
+    session: AsyncSession, event: NegotiationEvent
+) -> NegotiationEvent:
+    session.add(event)
+    await session.flush()
+    await session.refresh(event)
+    return event
+
+
+async def update_event(
+    session: AsyncSession,
+    event: NegotiationEvent,
+    updates: dict,
+) -> NegotiationEvent:
+    for key, val in updates.items():
+        setattr(event, key, val)
+    await session.flush()
+    await session.refresh(event)
+    return event
+
+
+async def get_recent_events(
+    session: AsyncSession,
+    tenant_id: UUID,
+    contract_id: UUID,
+    limit: int = 5,
+) -> list[NegotiationEvent]:
+    result = await session.execute(
+        select(NegotiationEvent)
+        .where(
+            NegotiationEvent.tenant_id == tenant_id,
+            NegotiationEvent.contract_id == contract_id,
+        )
+        .order_by(NegotiationEvent.event_date.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+async def count_events_for_contract(
+    session: AsyncSession, tenant_id: UUID, contract_id: UUID
+) -> int:
+    result = await session.execute(
+        select(func.count()).select_from(NegotiationEvent).where(
+            NegotiationEvent.tenant_id == tenant_id,
+            NegotiationEvent.contract_id == contract_id,
+        )
+    )
+    return result.scalar_one()
+
+
+# ─── NegotiationOutcome ──────────────────────────────────────────────────────
+
+
+async def list_outcomes(
+    session: AsyncSession,
+    tenant_id: UUID,
+    contract_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[NegotiationOutcome], int]:
+    base = select(NegotiationOutcome).where(
+        NegotiationOutcome.tenant_id == tenant_id,
+        NegotiationOutcome.contract_id == contract_id,
+    )
+    count_q = select(func.count()).select_from(NegotiationOutcome).where(
+        NegotiationOutcome.tenant_id == tenant_id,
+        NegotiationOutcome.contract_id == contract_id,
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    items = (
+        await session.execute(
+            base.order_by(NegotiationOutcome.negotiation_year.desc()).offset(offset).limit(limit)
+        )
+    ).scalars().all()
+    return list(items), total
+
+
+async def get_outcome_by_id(
+    session: AsyncSession, outcome_id: UUID, tenant_id: UUID
+) -> NegotiationOutcome | None:
+    result = await session.execute(
+        select(NegotiationOutcome).where(
+            NegotiationOutcome.outcome_id == outcome_id,
+            NegotiationOutcome.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_latest_outcome_for_contract(
+    session: AsyncSession, tenant_id: UUID, contract_id: UUID
+) -> NegotiationOutcome | None:
+    result = await session.execute(
+        select(NegotiationOutcome)
+        .where(
+            NegotiationOutcome.tenant_id == tenant_id,
+            NegotiationOutcome.contract_id == contract_id,
+        )
+        .order_by(NegotiationOutcome.negotiation_year.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_outcome(
+    session: AsyncSession, outcome: NegotiationOutcome
+) -> NegotiationOutcome:
+    session.add(outcome)
+    await session.flush()
+    await session.refresh(outcome)
+    return outcome
+
+
+async def update_outcome(
+    session: AsyncSession,
+    outcome: NegotiationOutcome,
+    updates: dict,
+) -> NegotiationOutcome:
+    for key, val in updates.items():
+        setattr(outcome, key, val)
+    await session.flush()
+    await session.refresh(outcome)
+    return outcome
+
+
+async def get_vendor_negotiation_outcomes(
+    session: AsyncSession, tenant_id: UUID, vendor_id: UUID
+) -> list[NegotiationOutcome]:
+    result = await session.execute(
+        select(NegotiationOutcome)
+        .where(
+            NegotiationOutcome.tenant_id == tenant_id,
+            NegotiationOutcome.vendor_id == vendor_id,
+        )
+        .order_by(NegotiationOutcome.negotiation_year.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_all_outcomes_for_tenant(
+    session: AsyncSession, tenant_id: UUID
+) -> list[NegotiationOutcome]:
+    """Retrieve all outcomes for leverage tactic effectiveness analysis."""
+    result = await session.execute(
+        select(NegotiationOutcome).where(
+            NegotiationOutcome.tenant_id == tenant_id,
+        )
+    )
+    return list(result.scalars().all())

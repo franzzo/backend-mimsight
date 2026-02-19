@@ -1,4 +1,4 @@
-"""Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote."""
+"""Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -16,7 +16,9 @@ from app.domains.vendors.models import (
     ProductGeographyCoverage,
     TenantVendorNote,
     Vendor,
+    VendorContact,
     VendorProduct,
+    VendorRelationshipScore,
 )
 from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
@@ -26,8 +28,14 @@ from app.domains.vendors.schemas import (
     ProductCapabilityUpdate,
     ProductCreate,
     ProductUpdate,
+    RelationshipSummaryEntry,
+    RelationshipSummaryRead,
+    RelationshipTrendRead,
     TenantVendorNoteCreate,
+    VendorContactCreate,
+    VendorContactUpdate,
     VendorCreate,
+    VendorRelationshipScoreCreate,
     VendorUpdate,
 )
 from app.shared.audit import model_to_dict, write_audit_log
@@ -479,4 +487,197 @@ async def delete_product_capability(
         action="product_capability.delete",
         entity_type="PRODUCT_CAPABILITY",
         entity_id=capability_id,
+    )
+
+
+# ─── VendorContactService (Phase 7) ──────────────────────────────────────────
+
+
+async def list_vendor_contacts(
+    session: AsyncSession,
+    vendor_id: UUID,
+    current_user: CurrentUser,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[VendorContact], int]:
+    await get_vendor(session, vendor_id)
+    return await repo.list_vendor_contacts(
+        session, vendor_id, current_user.tenant_id, limit=limit, offset=offset
+    )
+
+
+async def get_vendor_contact(
+    session: AsyncSession, contact_id: UUID, current_user: CurrentUser
+) -> VendorContact:
+    contact = await repo.get_vendor_contact_by_id(
+        session, contact_id, current_user.tenant_id
+    )
+    if not contact:
+        raise EntityNotFound("VendorContact", contact_id)
+    return contact
+
+
+async def get_primary_contact(
+    session: AsyncSession, vendor_id: UUID, current_user: CurrentUser
+) -> VendorContact | None:
+    return await repo.get_primary_contact(session, vendor_id, current_user.tenant_id)
+
+
+async def create_vendor_contact(
+    session: AsyncSession,
+    vendor_id: UUID,
+    data: VendorContactCreate,
+    current_user: CurrentUser,
+) -> VendorContact:
+    await get_vendor(session, vendor_id)
+    contact = VendorContact(
+        tenant_id=current_user.tenant_id,
+        vendor_id=vendor_id,
+        **data.model_dump(),
+    )
+    contact = await repo.create_vendor_contact(session, contact)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="vendor_contact.create",
+        entity_type="VENDOR_CONTACT",
+        entity_id=contact.contact_id,
+        new_values=model_to_dict(contact),
+    )
+    return contact
+
+
+async def update_vendor_contact(
+    session: AsyncSession,
+    vendor_id: UUID,
+    contact_id: UUID,
+    data: VendorContactUpdate,
+    current_user: CurrentUser,
+) -> VendorContact:
+    contact = await get_vendor_contact(session, contact_id, current_user)
+    if contact.vendor_id != vendor_id:
+        raise EntityNotFound("VendorContact", contact_id)
+    old = model_to_dict(contact)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return contact
+    contact = await repo.update_vendor_contact(session, contact, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="vendor_contact.update",
+        entity_type="VENDOR_CONTACT",
+        entity_id=contact.contact_id,
+        old_values=old,
+        new_values=model_to_dict(contact),
+    )
+    return contact
+
+
+async def delete_vendor_contact(
+    session: AsyncSession,
+    vendor_id: UUID,
+    contact_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    contact = await get_vendor_contact(session, contact_id, current_user)
+    if contact.vendor_id != vendor_id:
+        raise EntityNotFound("VendorContact", contact_id)
+    await repo.soft_delete_vendor_contact(session, contact)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="vendor_contact.delete",
+        entity_type="VENDOR_CONTACT",
+        entity_id=contact_id,
+    )
+
+
+# ─── VendorRelationshipService (Phase 7) ─────────────────────────────────────
+
+
+async def list_relationship_scores(
+    session: AsyncSession,
+    vendor_id: UUID,
+    current_user: CurrentUser,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[VendorRelationshipScore], int]:
+    await get_vendor(session, vendor_id)
+    return await repo.list_relationship_scores(
+        session, vendor_id, current_user.tenant_id, limit=limit, offset=offset
+    )
+
+
+async def create_relationship_score(
+    session: AsyncSession,
+    vendor_id: UUID,
+    data: VendorRelationshipScoreCreate,
+    current_user: CurrentUser,
+) -> VendorRelationshipScore:
+    await get_vendor(session, vendor_id)
+    score = VendorRelationshipScore(
+        tenant_id=current_user.tenant_id,
+        vendor_id=vendor_id,
+        assessed_by=current_user.user_id,
+        **data.model_dump(),
+    )
+    score = await repo.create_relationship_score(session, score)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="vendor_relationship_score.create",
+        entity_type="VENDOR_RELATIONSHIP_SCORE",
+        entity_id=score.score_id,
+        new_values=model_to_dict(score),
+    )
+    return score
+
+
+async def get_relationship_trend(
+    session: AsyncSession,
+    vendor_id: UUID,
+    current_user: CurrentUser,
+) -> RelationshipTrendRead:
+    """Return all scores for a vendor ordered by date descending (trend)."""
+    vendor = await get_vendor(session, vendor_id)
+    scores, _ = await repo.list_relationship_scores(
+        session, vendor_id, current_user.tenant_id, limit=200, offset=0
+    )
+    return RelationshipTrendRead(
+        vendor_id=vendor_id,
+        vendor_name=vendor.vendor_name,
+        scores=scores,
+    )
+
+
+async def get_relationship_summary(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> RelationshipSummaryRead:
+    """Return latest score for every vendor that has been assessed.
+
+    Uses a single bulk query (get_latest_scores_per_vendor) instead of
+    N+1 individual lookups. Vendor name is read from the loaded relationship.
+    """
+    latest_scores = await repo.get_latest_scores_per_vendor(
+        session, current_user.tenant_id
+    )
+    entries: list[RelationshipSummaryEntry] = [
+        RelationshipSummaryEntry(
+            vendor_id=score.vendor_id,
+            vendor_name=score.vendor_name,
+            latest_score=score,
+        )
+        for score in latest_scores
+    ]
+    return RelationshipSummaryRead(
+        tenant_id=current_user.tenant_id,
+        vendors=entries,
     )

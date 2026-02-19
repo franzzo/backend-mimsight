@@ -1,4 +1,4 @@
-"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote.
+"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore.
 
 All SQL lives here.
 """
@@ -16,7 +16,9 @@ from app.domains.vendors.models import (
     ProductGeographyCoverage,
     TenantVendorNote,
     Vendor,
+    VendorContact,
     VendorProduct,
+    VendorRelationshipScore,
 )
 
 
@@ -517,3 +519,201 @@ async def get_vendor_enrichment(
         "tenant_spend": tenant_spend if tenant_spend > 0 else None,
         "tenant_subscription_count": subscription_count if subscription_count > 0 else None,
     }
+
+
+# ─── VendorContact (Phase 7) ──────────────────────────────────────────────────
+
+
+async def list_vendor_contacts(
+    session: AsyncSession,
+    vendor_id: UUID,
+    tenant_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[VendorContact], int]:
+    base = select(VendorContact).where(
+        VendorContact.vendor_id == vendor_id,
+        VendorContact.tenant_id == tenant_id,
+        VendorContact.deleted_at.is_(None),
+    )
+    count_q = select(func.count()).select_from(VendorContact).where(
+        VendorContact.vendor_id == vendor_id,
+        VendorContact.tenant_id == tenant_id,
+        VendorContact.deleted_at.is_(None),
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    items = (
+        await session.execute(
+            base.order_by(VendorContact.is_primary.desc(), VendorContact.contact_name)
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    return list(items), total
+
+
+async def get_vendor_contact_by_id(
+    session: AsyncSession, contact_id: UUID, tenant_id: UUID
+) -> VendorContact | None:
+    result = await session.execute(
+        select(VendorContact).where(
+            VendorContact.contact_id == contact_id,
+            VendorContact.tenant_id == tenant_id,
+            VendorContact.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_primary_contact(
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID
+) -> VendorContact | None:
+    result = await session.execute(
+        select(VendorContact).where(
+            VendorContact.vendor_id == vendor_id,
+            VendorContact.tenant_id == tenant_id,
+            VendorContact.is_primary.is_(True),
+            VendorContact.deleted_at.is_(None),
+        ).limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_vendor_contact(
+    session: AsyncSession, contact: VendorContact
+) -> VendorContact:
+    session.add(contact)
+    await session.flush()
+    await session.refresh(contact)
+    return contact
+
+
+async def update_vendor_contact(
+    session: AsyncSession,
+    contact: VendorContact,
+    updates: dict,
+) -> VendorContact:
+    for key, val in updates.items():
+        setattr(contact, key, val)
+    await session.flush()
+    await session.refresh(contact)
+    return contact
+
+
+async def soft_delete_vendor_contact(
+    session: AsyncSession, contact: VendorContact
+) -> None:
+    contact.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+# ─── VendorRelationshipScore (Phase 7) ────────────────────────────────────────
+
+
+async def list_relationship_scores(
+    session: AsyncSession,
+    vendor_id: UUID,
+    tenant_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[VendorRelationshipScore], int]:
+    base = select(VendorRelationshipScore).where(
+        VendorRelationshipScore.vendor_id == vendor_id,
+        VendorRelationshipScore.tenant_id == tenant_id,
+    )
+    count_q = select(func.count()).select_from(VendorRelationshipScore).where(
+        VendorRelationshipScore.vendor_id == vendor_id,
+        VendorRelationshipScore.tenant_id == tenant_id,
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    items = (
+        await session.execute(
+            base.order_by(VendorRelationshipScore.assessment_date.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    return list(items), total
+
+
+async def get_relationship_score_by_id(
+    session: AsyncSession, score_id: UUID, tenant_id: UUID
+) -> VendorRelationshipScore | None:
+    result = await session.execute(
+        select(VendorRelationshipScore).where(
+            VendorRelationshipScore.score_id == score_id,
+            VendorRelationshipScore.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_latest_relationship_score(
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID
+) -> VendorRelationshipScore | None:
+    result = await session.execute(
+        select(VendorRelationshipScore)
+        .where(
+            VendorRelationshipScore.vendor_id == vendor_id,
+            VendorRelationshipScore.tenant_id == tenant_id,
+        )
+        .order_by(VendorRelationshipScore.assessment_date.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_relationship_score(
+    session: AsyncSession, score: VendorRelationshipScore
+) -> VendorRelationshipScore:
+    session.add(score)
+    await session.flush()
+    await session.refresh(score)
+    return score
+
+
+async def get_all_vendor_ids_with_scores(
+    session: AsyncSession, tenant_id: UUID
+) -> list[UUID]:
+    """Get distinct vendor IDs that have at least one relationship score."""
+    result = await session.execute(
+        select(VendorRelationshipScore.vendor_id)
+        .where(VendorRelationshipScore.tenant_id == tenant_id)
+        .distinct()
+    )
+    return list(result.scalars().all())
+
+
+async def get_latest_scores_per_vendor(
+    session: AsyncSession, tenant_id: UUID
+) -> list[VendorRelationshipScore]:
+    """Get the latest relationship score for every vendor in a single query.
+
+    Uses a GROUP BY subquery to find the max assessment_date per vendor,
+    then joins back to retrieve the full row. Replaces the N+1 loop in
+    get_relationship_summary.
+    """
+    subq = (
+        select(
+            VendorRelationshipScore.vendor_id,
+            func.max(VendorRelationshipScore.assessment_date).label("max_date"),
+        )
+        .where(VendorRelationshipScore.tenant_id == tenant_id)
+        .group_by(VendorRelationshipScore.vendor_id)
+        .subquery()
+    )
+    result = await session.execute(
+        select(VendorRelationshipScore)
+        .join(
+            subq,
+            and_(
+                VendorRelationshipScore.vendor_id == subq.c.vendor_id,
+                VendorRelationshipScore.assessment_date == subq.c.max_date,
+            ),
+        )
+        .where(VendorRelationshipScore.tenant_id == tenant_id)
+        .order_by(VendorRelationshipScore.vendor_id)
+    )
+    return list(result.scalars().all())

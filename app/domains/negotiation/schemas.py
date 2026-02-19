@@ -1,0 +1,269 @@
+"""Pydantic v2 schemas for NegotiationPlaybook, NegotiationEvent, NegotiationOutcome."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from app.shared.enums import (
+    BatnaStrength,
+    NegotiationEventType,
+    OutcomeAssessment,
+)
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
+
+
+# ─── NegotiationPlaybook ─────────────────────────────────────────────────────
+
+
+class PlaybookStepSchema(BaseModel):
+    """Single step in a negotiation playbook."""
+    milestone_offset_days: int
+    action: str = Field(..., min_length=1, max_length=500)
+    responsible_role: str = Field(..., min_length=1, max_length=100)
+    deliverable: str | None = Field(None, max_length=500)
+    notes: str | None = None
+
+
+class NegotiationPlaybookCreate(BaseModel):
+    vendor_id: UUID | None = None
+    scenario_type: str = Field(..., min_length=1, max_length=100)
+    playbook_name: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    is_template: bool = False
+    steps: list[PlaybookStepSchema] = Field(default_factory=list)
+
+
+class NegotiationPlaybookUpdate(BaseModel):
+    vendor_id: UUID | None = None
+    scenario_type: str | None = Field(None, min_length=1, max_length=100)
+    playbook_name: str | None = Field(None, min_length=1, max_length=255)
+    description: str | None = None
+    is_template: bool | None = None
+    steps: list[PlaybookStepSchema] | None = None
+    is_active: bool | None = None
+
+
+class NegotiationPlaybookRead(ReadBaseModel):
+    playbook_id: UUID
+    tenant_id: UUID
+    vendor_id: UUID | None
+    vendor_name: str | None
+    scenario_type: str
+    playbook_name: str
+    description: str | None
+    is_template: bool
+    steps: list[Any]
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── NegotiationEvent ────────────────────────────────────────────────────────
+
+
+class NegotiationEventCreate(BaseModel):
+    event_type: NegotiationEventType
+    event_date: date
+    vendor_contact_id: UUID | None = None
+    vendor_initial_ask: Decimal | None = None
+    our_target: Decimal | None = None
+    agreed_amount: Decimal | None = None
+    discount_achieved_pct: Decimal | None = None
+    leverage_used: list[str] = Field(default_factory=list)
+    outcome_assessment: OutcomeAssessment | None = None
+    notes: str | None = None
+    lessons_learned: str | None = None
+    linked_scenario_id: UUID | None = None
+
+
+class NegotiationEventUpdate(BaseModel):
+    event_type: NegotiationEventType | None = None
+    event_date: date | None = None
+    vendor_contact_id: UUID | None = None
+    vendor_initial_ask: Decimal | None = None
+    our_target: Decimal | None = None
+    agreed_amount: Decimal | None = None
+    discount_achieved_pct: Decimal | None = None
+    leverage_used: list[str] | None = None
+    outcome_assessment: OutcomeAssessment | None = None
+    notes: str | None = None
+    lessons_learned: str | None = None
+    linked_scenario_id: UUID | None = None
+
+
+class NegotiationEventRead(ReadBaseModel):
+    event_id: UUID
+    tenant_id: UUID
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str | None
+    event_type: NegotiationEventType
+    event_date: date
+    conducted_by: UUID
+    conducted_by_name: str | None
+    vendor_contact_id: UUID | None
+    vendor_contact_name: str | None
+    vendor_initial_ask: Decimal | None
+    our_target: Decimal | None
+    agreed_amount: Decimal | None
+    discount_achieved_pct: Decimal | None
+    leverage_used: list[str]
+    outcome_assessment: OutcomeAssessment | None
+    notes: str | None
+    lessons_learned: str | None
+    linked_scenario_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── NegotiationOutcome ──────────────────────────────────────────────────────
+
+
+class NegotiationOutcomeCreate(BaseModel):
+    vendor_id: UUID
+    negotiation_year: int = Field(..., ge=2000, le=2100)
+    starting_position: Decimal | None = None
+    target_position: Decimal | None = None
+    final_outcome: Decimal | None = None
+    discount_from_ask_pct: Decimal | None = None
+    discount_from_list_pct: Decimal | None = None
+    tactics_used: list[str] = Field(default_factory=list)
+    vendor_concessions: str | None = None
+    duration_days: int | None = Field(None, ge=0)
+    batna_strength_at_start: BatnaStrength | None = None
+    outcome_rating: OutcomeAssessment
+    playbook_id: UUID | None = None
+    lessons_learned: str | None = None
+
+
+class NegotiationOutcomeUpdate(BaseModel):
+    starting_position: Decimal | None = None
+    target_position: Decimal | None = None
+    final_outcome: Decimal | None = None
+    discount_from_ask_pct: Decimal | None = None
+    discount_from_list_pct: Decimal | None = None
+    tactics_used: list[str] | None = None
+    vendor_concessions: str | None = None
+    duration_days: int | None = Field(None, ge=0)
+    batna_strength_at_start: BatnaStrength | None = None
+    outcome_rating: OutcomeAssessment | None = None
+    playbook_id: UUID | None = None
+    lessons_learned: str | None = None
+
+
+class NegotiationOutcomeRead(ReadBaseModel):
+    outcome_id: UUID
+    tenant_id: UUID
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_id: UUID
+    vendor_name: str | None
+    negotiation_year: int
+    starting_position: Decimal | None
+    target_position: Decimal | None
+    final_outcome: Decimal | None
+    discount_from_ask_pct: Decimal | None
+    discount_from_list_pct: Decimal | None
+    tactics_used: list[str]
+    vendor_concessions: str | None
+    duration_days: int | None
+    batna_strength_at_start: BatnaStrength | None
+    outcome_rating: OutcomeAssessment
+    conducted_by: UUID
+    conducted_by_name: str | None
+    playbook_id: UUID | None
+    playbook_name: str | None
+    lessons_learned: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Analysis Response Schemas ───────────────────────────────────────────────
+
+
+class BatnaScoreRead(ApiResponseModel):
+    """BATNA strength computation result."""
+    contract_id: UUID
+    batna_score: float
+    batna_strength: BatnaStrength
+    viable_alternatives_count: int
+    overlap_score: float | None
+    has_lock_in_clause: bool
+    switching_cost_estimate: Decimal | None
+    has_high_dependency: bool
+    rationale: str
+
+
+class LeverageTacticStat(ApiResponseModel):
+    """Effectiveness statistics for a single leverage tactic."""
+    tactic: str
+    times_used: int
+    excellent_or_good_count: int
+    success_rate_pct: float
+
+
+class LeverageEffectivenessRead(ApiResponseModel):
+    """Aggregated leverage tactic effectiveness for a tenant."""
+    tenant_id: UUID
+    tactics: list[LeverageTacticStat]
+
+
+class RenewalDecisionPackRead(ApiResponseModel):
+    """Aggregated renewal decision data for a contract."""
+    contract_id: UUID
+    vendor_name: str | None
+    contract_reference: str | None
+    annual_contract_value: Decimal | None
+    contract_end_date: date | None
+    notice_deadline_date: date | None
+    latest_relationship_score: int | None
+    strategic_importance: str | None
+    overlap_count: int
+    scenario_count: int
+    negotiation_event_count: int
+    latest_outcome: NegotiationOutcomeRead | None
+    batna: BatnaScoreRead | None
+    recent_events: list[NegotiationEventRead]
+
+
+class VendorNegotiationSummary(ApiResponseModel):
+    """Negotiation history summary for a vendor across all contracts."""
+    vendor_id: UUID
+    vendor_name: str | None
+    total_negotiations: int
+    avg_discount_from_ask_pct: float | None
+    best_discount_from_ask_pct: float | None
+    most_effective_tactics: list[str]
+    outcomes: list[NegotiationOutcomeRead]
+
+
+# ─── Playbook Instantiation ───────────────────────────────────────────────────
+
+
+class InstantiatePlaybookRequest(BaseModel):
+    """Request body for instantiating a playbook against a specific contract."""
+    contract_id: UUID
+
+
+class InstantiatedPlaybookStepRead(ApiResponseModel):
+    """A single playbook step with its computed action date."""
+    milestone_offset_days: int
+    action_date: date | None
+    action: str
+    responsible_role: str
+    deliverable: str | None
+    notes: str | None
+
+
+class InstantiatedPlaybookRead(ApiResponseModel):
+    """Concrete action timeline produced by applying a playbook to a contract."""
+    playbook_id: UUID
+    playbook_name: str
+    scenario_type: str
+    contract_id: UUID
+    contract_reference: str | None
+    contract_end_date: date | None
+    steps: list[InstantiatedPlaybookStepRead]

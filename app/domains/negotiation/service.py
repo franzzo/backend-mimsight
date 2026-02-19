@@ -1,0 +1,687 @@
+"""Service layer for NegotiationPlaybook, NegotiationEvent, NegotiationOutcome."""
+
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import distinct, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import EntityNotFound
+from app.core.security import CurrentUser
+from app.domains.negotiation import repository as repo
+from app.domains.negotiation.models import (
+    NegotiationEvent,
+    NegotiationOutcome,
+    NegotiationPlaybook,
+)
+from app.domains.negotiation.schemas import (
+    BatnaScoreRead,
+    LeverageEffectivenessRead,
+    LeverageTacticStat,
+    NegotiationEventCreate,
+    NegotiationEventUpdate,
+    NegotiationOutcomeCreate,
+    NegotiationOutcomeUpdate,
+    NegotiationPlaybookCreate,
+    NegotiationPlaybookUpdate,
+    RenewalDecisionPackRead,
+    VendorNegotiationSummary,
+)
+from app.shared.audit import model_to_dict, write_audit_log
+from app.shared.enums import BatnaStrength, ClauseType, Criticality, OutcomeAssessment
+
+
+# ─── NegotiationPlaybookService ──────────────────────────────────────────────
+
+
+async def list_playbooks(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    scenario_type: str | None = None,
+    is_template: bool | None = None,
+    vendor_id: UUID | None = None,
+) -> tuple[list[NegotiationPlaybook], int]:
+    return await repo.list_playbooks(
+        session, current_user.tenant_id,
+        limit=limit, offset=offset,
+        scenario_type=scenario_type, is_template=is_template, vendor_id=vendor_id,
+    )
+
+
+async def get_playbook(
+    session: AsyncSession, playbook_id: UUID, current_user: CurrentUser
+) -> NegotiationPlaybook:
+    playbook = await repo.get_playbook_by_id(session, playbook_id, current_user.tenant_id)
+    if not playbook:
+        raise EntityNotFound("NegotiationPlaybook", playbook_id)
+    return playbook
+
+
+async def get_system_templates(
+    session: AsyncSession, current_user: CurrentUser
+) -> list[NegotiationPlaybook]:
+    return await repo.get_system_templates(session, current_user.tenant_id)
+
+
+async def create_playbook(
+    session: AsyncSession,
+    data: NegotiationPlaybookCreate,
+    current_user: CurrentUser,
+) -> NegotiationPlaybook:
+    steps_raw = [s.model_dump() for s in data.steps]
+    playbook = NegotiationPlaybook(
+        tenant_id=current_user.tenant_id,
+        vendor_id=data.vendor_id,
+        scenario_type=data.scenario_type,
+        playbook_name=data.playbook_name,
+        description=data.description,
+        is_template=data.is_template,
+        steps=steps_raw,
+    )
+    playbook = await repo.create_playbook(session, playbook)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_playbook.create",
+        entity_type="NEGOTIATION_PLAYBOOK",
+        entity_id=playbook.playbook_id,
+        new_values=model_to_dict(playbook),
+    )
+    return playbook
+
+
+async def update_playbook(
+    session: AsyncSession,
+    playbook_id: UUID,
+    data: NegotiationPlaybookUpdate,
+    current_user: CurrentUser,
+) -> NegotiationPlaybook:
+    playbook = await get_playbook(session, playbook_id, current_user)
+    old = model_to_dict(playbook)
+    updates = data.model_dump(exclude_unset=True)
+    if "steps" in updates and updates["steps"] is not None:
+        updates["steps"] = [s.model_dump() if hasattr(s, "model_dump") else s for s in data.steps]
+    if not updates:
+        return playbook
+    playbook = await repo.update_playbook(session, playbook, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_playbook.update",
+        entity_type="NEGOTIATION_PLAYBOOK",
+        entity_id=playbook.playbook_id,
+        old_values=old,
+        new_values=model_to_dict(playbook),
+    )
+    return playbook
+
+
+async def delete_playbook(
+    session: AsyncSession, playbook_id: UUID, current_user: CurrentUser
+) -> None:
+    playbook = await get_playbook(session, playbook_id, current_user)
+    await repo.delete_playbook(session, playbook)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_playbook.delete",
+        entity_type="NEGOTIATION_PLAYBOOK",
+        entity_id=playbook_id,
+    )
+
+
+async def instantiate_playbook(
+    session: AsyncSession,
+    playbook_id: UUID,
+    contract_id: UUID,
+    current_user: CurrentUser,
+) -> "InstantiatedPlaybookRead":
+    """Compute a concrete action timeline by applying a playbook to a contract.
+
+    Each step's action_date is calculated as:
+        contract_end_date + timedelta(days=milestone_offset_days)
+
+    Returns the computed timeline without persisting anything. If the contract
+    has no end date, action_date values are returned as None.
+    """
+    from datetime import timedelta
+    from app.domains.contracts.models import Contract
+    from app.domains.negotiation.schemas import (
+        InstantiatedPlaybookRead,
+        InstantiatedPlaybookStepRead,
+    )
+
+    playbook = await get_playbook(session, playbook_id, current_user)
+
+    contract_result = await session.execute(
+        select(Contract).where(
+            Contract.contract_id == contract_id,
+            Contract.tenant_id == current_user.tenant_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    contract = contract_result.scalar_one_or_none()
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+
+    end_date = contract.contract_end_date
+    instantiated_steps = [
+        InstantiatedPlaybookStepRead(
+            milestone_offset_days=step.get("milestone_offset_days", 0),
+            action_date=(
+                end_date + timedelta(days=step.get("milestone_offset_days", 0))
+                if end_date else None
+            ),
+            action=step.get("action", ""),
+            responsible_role=step.get("responsible_role", ""),
+            deliverable=step.get("deliverable"),
+            notes=step.get("notes"),
+        )
+        for step in (playbook.steps or [])
+    ]
+
+    return InstantiatedPlaybookRead(
+        playbook_id=playbook.playbook_id,
+        playbook_name=playbook.playbook_name,
+        scenario_type=playbook.scenario_type,
+        contract_id=contract_id,
+        contract_reference=contract.contract_reference,
+        contract_end_date=end_date,
+        steps=instantiated_steps,
+    )
+
+
+# ─── NegotiationIntelligenceService ──────────────────────────────────────────
+
+
+async def list_events(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    contract_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[NegotiationEvent], int]:
+    return await repo.list_events(
+        session, current_user.tenant_id, contract_id, limit=limit, offset=offset
+    )
+
+
+async def get_event(
+    session: AsyncSession, event_id: UUID, current_user: CurrentUser
+) -> NegotiationEvent:
+    event = await repo.get_event_by_id(session, event_id, current_user.tenant_id)
+    if not event:
+        raise EntityNotFound("NegotiationEvent", event_id)
+    return event
+
+
+async def create_event(
+    session: AsyncSession,
+    contract_id: UUID,
+    data: NegotiationEventCreate,
+    current_user: CurrentUser,
+) -> NegotiationEvent:
+    event = NegotiationEvent(
+        tenant_id=current_user.tenant_id,
+        contract_id=contract_id,
+        conducted_by=current_user.user_id,
+        **data.model_dump(),
+    )
+    event = await repo.create_event(session, event)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_event.create",
+        entity_type="NEGOTIATION_EVENT",
+        entity_id=event.event_id,
+        new_values=model_to_dict(event),
+    )
+    return event
+
+
+async def update_event(
+    session: AsyncSession,
+    event_id: UUID,
+    contract_id: UUID,
+    data: NegotiationEventUpdate,
+    current_user: CurrentUser,
+) -> NegotiationEvent:
+    event = await get_event(session, event_id, current_user)
+    if event.contract_id != contract_id:
+        raise EntityNotFound("NegotiationEvent", event_id)
+    old = model_to_dict(event)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return event
+    event = await repo.update_event(session, event, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_event.update",
+        entity_type="NEGOTIATION_EVENT",
+        entity_id=event.event_id,
+        old_values=old,
+        new_values=model_to_dict(event),
+    )
+    return event
+
+
+async def list_outcomes(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    contract_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[NegotiationOutcome], int]:
+    return await repo.list_outcomes(
+        session, current_user.tenant_id, contract_id, limit=limit, offset=offset
+    )
+
+
+async def get_outcome(
+    session: AsyncSession, outcome_id: UUID, current_user: CurrentUser
+) -> NegotiationOutcome:
+    outcome = await repo.get_outcome_by_id(session, outcome_id, current_user.tenant_id)
+    if not outcome:
+        raise EntityNotFound("NegotiationOutcome", outcome_id)
+    return outcome
+
+
+async def create_outcome(
+    session: AsyncSession,
+    contract_id: UUID,
+    data: NegotiationOutcomeCreate,
+    current_user: CurrentUser,
+) -> NegotiationOutcome:
+    outcome = NegotiationOutcome(
+        tenant_id=current_user.tenant_id,
+        contract_id=contract_id,
+        conducted_by=current_user.user_id,
+        **data.model_dump(),
+    )
+    outcome = await repo.create_outcome(session, outcome)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_outcome.create",
+        entity_type="NEGOTIATION_OUTCOME",
+        entity_id=outcome.outcome_id,
+        new_values=model_to_dict(outcome),
+    )
+    return outcome
+
+
+async def update_outcome(
+    session: AsyncSession,
+    outcome_id: UUID,
+    contract_id: UUID,
+    data: NegotiationOutcomeUpdate,
+    current_user: CurrentUser,
+) -> NegotiationOutcome:
+    outcome = await get_outcome(session, outcome_id, current_user)
+    if outcome.contract_id != contract_id:
+        raise EntityNotFound("NegotiationOutcome", outcome_id)
+    old = model_to_dict(outcome)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return outcome
+    outcome = await repo.update_outcome(session, outcome, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_outcome.update",
+        entity_type="NEGOTIATION_OUTCOME",
+        entity_id=outcome.outcome_id,
+        old_values=old,
+        new_values=model_to_dict(outcome),
+    )
+    return outcome
+
+
+async def get_vendor_negotiation_summary(
+    session: AsyncSession,
+    vendor_id: UUID,
+    current_user: CurrentUser,
+) -> VendorNegotiationSummary:
+    """Summarise all negotiation outcomes for a vendor."""
+    outcomes = await repo.get_vendor_negotiation_outcomes(
+        session, current_user.tenant_id, vendor_id
+    )
+    vendor_name = outcomes[0].vendor_name if outcomes else None
+    total = len(outcomes)
+    discounts = [
+        float(o.discount_from_ask_pct)
+        for o in outcomes
+        if o.discount_from_ask_pct is not None
+    ]
+    avg_discount = sum(discounts) / len(discounts) if discounts else None
+    best_discount = max(discounts) if discounts else None
+
+    # Count tactic frequency across all outcomes
+    tactic_counts: dict[str, int] = {}
+    for o in outcomes:
+        for t in (o.tactics_used or []):
+            tactic_counts[t] = tactic_counts.get(t, 0) + 1
+    most_effective = sorted(tactic_counts, key=lambda x: -tactic_counts[x])[:3]
+
+    return VendorNegotiationSummary(
+        vendor_id=vendor_id,
+        vendor_name=vendor_name,
+        total_negotiations=total,
+        avg_discount_from_ask_pct=avg_discount,
+        best_discount_from_ask_pct=best_discount,
+        most_effective_tactics=most_effective,
+        outcomes=outcomes,
+    )
+
+
+async def compute_batna_score(
+    session: AsyncSession,
+    contract_id: UUID,
+    current_user: CurrentUser,
+) -> BatnaScoreRead:
+    """Compute BATNA strength for a contract.
+
+    Factors considered:
+    - Number of viable alternatives (other subscriptions with overlap)
+    - Highest overlap score with alternatives
+    - Lock-in contract clauses (termination restrictions)
+    - Switching cost estimates from SubscriptionDependency
+    - High-criticality dependency flag
+    """
+    from app.domains.contracts.models import Contract, ContractClause, Subscription, SubscriptionDependency
+    from app.domains.overlaps.models import OverlapAnalysis
+
+    # Fetch contract
+    contract_result = await session.execute(
+        select(Contract).where(
+            Contract.contract_id == contract_id,
+            Contract.tenant_id == current_user.tenant_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    contract = contract_result.scalar_one_or_none()
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+
+    # Collect product IDs under this contract
+    product_ids = [sub.product_id for sub in (contract.subscriptions or [])]
+
+    # Count viable alternatives via overlap analyses
+    viable_count = 0
+    max_overlap_score: float | None = None
+    if product_ids:
+        # or_ already imported at module level
+        overlap_result = await session.execute(
+            select(OverlapAnalysis).where(
+                OverlapAnalysis.tenant_id == current_user.tenant_id,
+                or_(
+                    OverlapAnalysis.product_a_id.in_(product_ids),
+                    OverlapAnalysis.product_b_id.in_(product_ids),
+                ),
+            )
+        )
+        overlaps = overlap_result.scalars().all()
+        viable_count = len(overlaps)
+        if overlaps:
+            max_overlap_score = float(max(o.composite_overlap_score for o in overlaps))
+
+    # Check for lock-in clauses (AUTO_RENEWAL, VOLUME_COMMITMENT, EXCLUSIVITY)
+    lock_in_types = {
+        ClauseType.AUTO_RENEWAL,
+        ClauseType.VOLUME_COMMITMENT,
+        ClauseType.EXCLUSIVITY,
+    }
+    clause_result = await session.execute(
+        select(ContractClause).where(
+            ContractClause.contract_id == contract_id,
+            ContractClause.tenant_id == current_user.tenant_id,
+            ContractClause.deleted_at.is_(None),
+            ContractClause.clause_type.in_([c.value for c in lock_in_types]),
+        )
+    )
+    lock_in_clauses = clause_result.scalars().all()
+    has_lock_in = len(lock_in_clauses) > 0
+
+    # Switching cost from dependencies
+    total_switching_cost: Decimal | None = None
+    has_high_dependency = False
+    if product_ids:
+        sub_result = await session.execute(
+            select(Subscription).where(
+                Subscription.contract_id == contract_id,
+                Subscription.tenant_id == current_user.tenant_id,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        subscriptions = sub_result.scalars().all()
+        sub_ids = [s.subscription_id for s in subscriptions]
+        if sub_ids:
+            dep_result = await session.execute(
+                select(SubscriptionDependency).where(
+                    SubscriptionDependency.subscription_id.in_(sub_ids),
+                    SubscriptionDependency.tenant_id == current_user.tenant_id,
+                )
+            )
+            dependencies = dep_result.scalars().all()
+            costs = [
+                d.switchover_cost_estimate
+                for d in dependencies
+                if d.switchover_cost_estimate is not None
+            ]
+            if costs:
+                total_switching_cost = sum(costs)
+            has_high_dependency = any(
+                d.criticality == Criticality.MISSION_CRITICAL for d in dependencies
+            )
+
+    # Score computation (0–100, higher = stronger BATNA)
+    score = 0.0
+
+    # Alternatives factor (0–40 points): more alternatives = stronger
+    alt_points = min(viable_count * 10.0, 40.0)
+    score += alt_points
+
+    # Overlap score factor (0–20 points): high overlap with alternative = stronger
+    if max_overlap_score is not None:
+        score += max_overlap_score * 20.0
+
+    # Lock-in penalty (−20 points)
+    if has_lock_in:
+        score -= 20.0
+
+    # Switching cost penalty (0 to −20 points, capped)
+    if total_switching_cost is not None and total_switching_cost > 0:
+        # Treat >500k as maximum penalty
+        penalty = min(float(total_switching_cost) / 500_000 * 20.0, 20.0)
+        score -= penalty
+
+    # High dependency penalty (−10 points)
+    if has_high_dependency:
+        score -= 10.0
+
+    # Normalize to 0–100
+    score = max(0.0, min(score, 100.0))
+
+    # Map to BatnaStrength
+    if score >= 55:
+        strength = BatnaStrength.STRONG
+    elif score >= 25:
+        strength = BatnaStrength.MODERATE
+    else:
+        strength = BatnaStrength.WEAK
+
+    rationale_parts = [
+        f"{viable_count} viable alternative(s) identified via overlap analysis.",
+    ]
+    if max_overlap_score is not None:
+        rationale_parts.append(f"Highest overlap score: {max_overlap_score:.0%}.")
+    if has_lock_in:
+        rationale_parts.append("Lock-in clause detected (auto-renewal/volume/exclusivity).")
+    if total_switching_cost:
+        rationale_parts.append(f"Estimated switching cost: {total_switching_cost:,.0f}.")
+    if has_high_dependency:
+        rationale_parts.append("Mission-critical dependency detected.")
+
+    return BatnaScoreRead(
+        contract_id=contract_id,
+        batna_score=round(score, 1),
+        batna_strength=strength,
+        viable_alternatives_count=viable_count,
+        overlap_score=max_overlap_score,
+        has_lock_in_clause=has_lock_in,
+        switching_cost_estimate=total_switching_cost,
+        has_high_dependency=has_high_dependency,
+        rationale=" ".join(rationale_parts),
+    )
+
+
+async def get_leverage_tactic_effectiveness(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> LeverageEffectivenessRead:
+    """Compute success rate of each leverage tactic across all outcomes."""
+    outcomes = await repo.get_all_outcomes_for_tenant(session, current_user.tenant_id)
+
+    tactic_uses: dict[str, int] = {}
+    tactic_wins: dict[str, int] = {}
+
+    for outcome in outcomes:
+        is_win = outcome.outcome_rating in (
+            OutcomeAssessment.EXCELLENT, OutcomeAssessment.GOOD
+        )
+        for tactic in (outcome.tactics_used or []):
+            tactic_uses[tactic] = tactic_uses.get(tactic, 0) + 1
+            if is_win:
+                tactic_wins[tactic] = tactic_wins.get(tactic, 0) + 1
+
+    tactic_stats = [
+        LeverageTacticStat(
+            tactic=tactic,
+            times_used=uses,
+            excellent_or_good_count=tactic_wins.get(tactic, 0),
+            success_rate_pct=round(tactic_wins.get(tactic, 0) / uses * 100, 1),
+        )
+        for tactic, uses in sorted(tactic_uses.items(), key=lambda x: -x[1])
+    ]
+
+    return LeverageEffectivenessRead(
+        tenant_id=current_user.tenant_id,
+        tactics=tactic_stats,
+    )
+
+
+async def get_renewal_decision_pack(
+    session: AsyncSession,
+    contract_id: UUID,
+    current_user: CurrentUser,
+) -> RenewalDecisionPackRead:
+    """Aggregate all relevant data for a contract renewal decision."""
+    from app.domains.contracts.models import Contract
+    from app.domains.vendors.models import VendorRelationshipScore
+    from app.domains.overlaps.models import OverlapAnalysis
+    from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
+
+    # Fetch contract
+    contract_result = await session.execute(
+        select(Contract).where(
+            Contract.contract_id == contract_id,
+            Contract.tenant_id == current_user.tenant_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    contract = contract_result.scalar_one_or_none()
+    if not contract:
+        raise EntityNotFound("Contract", contract_id)
+
+    product_ids = [sub.product_id for sub in (contract.subscriptions or [])]
+    sub_ids = [sub.subscription_id for sub in (contract.subscriptions or [])]
+
+    # Latest relationship score for vendor
+    latest_score_result = await session.execute(
+        select(VendorRelationshipScore)
+        .where(
+            VendorRelationshipScore.tenant_id == current_user.tenant_id,
+            VendorRelationshipScore.vendor_id == contract.vendor_id,
+        )
+        .order_by(VendorRelationshipScore.assessment_date.desc())
+        .limit(1)
+    )
+    latest_score = latest_score_result.scalar_one_or_none()
+
+    # Count overlaps involving this contract's products
+    overlap_count = 0
+    if product_ids:
+        overlap_count_result = await session.execute(
+            select(func.count()).select_from(OverlapAnalysis).where(
+                OverlapAnalysis.tenant_id == current_user.tenant_id,
+                or_(
+                    OverlapAnalysis.product_a_id.in_(product_ids),
+                    OverlapAnalysis.product_b_id.in_(product_ids),
+                ),
+            )
+        )
+        overlap_count = overlap_count_result.scalar_one()
+
+    # Count distinct scenarios that have at least one action targeting this contract's subscriptions
+    scenario_count = 0
+    if sub_ids:
+        scenario_count_result = await session.execute(
+            select(func.count(distinct(OptimisationScenario.scenario_id)))
+            .select_from(OptimisationScenario)
+            .join(ScenarioAction, ScenarioAction.scenario_id == OptimisationScenario.scenario_id)
+            .where(
+                OptimisationScenario.tenant_id == current_user.tenant_id,
+                OptimisationScenario.deleted_at.is_(None),
+                ScenarioAction.subscription_id.in_(sub_ids),
+            )
+        )
+        scenario_count = scenario_count_result.scalar_one()
+
+    # Negotiation events count + recent events
+    event_count = await repo.count_events_for_contract(
+        session, current_user.tenant_id, contract_id
+    )
+    recent_events = await repo.get_recent_events(
+        session, current_user.tenant_id, contract_id, limit=5
+    )
+
+    # Latest outcome
+    latest_outcome = await repo.get_latest_outcome_for_contract(
+        session, current_user.tenant_id, contract_id
+    )
+
+    # BATNA score
+    try:
+        batna = await compute_batna_score(session, contract_id, current_user)
+    except Exception:
+        batna = None
+
+    return RenewalDecisionPackRead(
+        contract_id=contract_id,
+        vendor_name=contract.vendor_name,
+        contract_reference=contract.contract_reference,
+        annual_contract_value=contract.annual_contract_value,
+        contract_end_date=contract.contract_end_date,
+        notice_deadline_date=contract.notice_deadline_date,
+        latest_relationship_score=latest_score.overall_score if latest_score else None,
+        strategic_importance=latest_score.strategic_importance.value if latest_score else None,
+        overlap_count=overlap_count,
+        scenario_count=scenario_count,
+        negotiation_event_count=event_count,
+        latest_outcome=latest_outcome,
+        batna=batna,
+        recent_events=recent_events,
+    )

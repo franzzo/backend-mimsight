@@ -568,3 +568,45 @@ class ForecastBasis(str, enum.Enum):
     CONTRACTUAL = "CONTRACTUAL"
     ESTIMATED = "ESTIMATED"
     BUDGET_PLACEHOLDER = "BUDGET_PLACEHOLDER"
+
+
+# ─── Vendor Negotiation Intelligence (Phase 7) ───────────────────────────────
+
+class ContactRole(str, enum.Enum):
+    ACCOUNT_MANAGER = "ACCOUNT_MANAGER"
+    SALES_DIRECTOR = "SALES_DIRECTOR"
+    SUPPORT = "SUPPORT"
+    LEGAL = "LEGAL"
+    EXECUTIVE = "EXECUTIVE"
+    TECHNICAL = "TECHNICAL"
+
+
+class StrategicImportance(str, enum.Enum):
+    CRITICAL = "CRITICAL"
+    IMPORTANT = "IMPORTANT"
+    STANDARD = "STANDARD"
+    MARGINAL = "MARGINAL"
+
+
+class NegotiationEventType(str, enum.Enum):
+    INITIAL_OFFER = "INITIAL_OFFER"
+    COUNTER_OFFER = "COUNTER_OFFER"
+    FINAL_AGREEMENT = "FINAL_AGREEMENT"
+    WALK_AWAY = "WALK_AWAY"
+    ESCALATION_TO_LEADERSHIP = "ESCALATION_TO_LEADERSHIP"
+    RFI_ISSUED = "RFI_ISSUED"
+    ALTERNATIVE_PRESENTED = "ALTERNATIVE_PRESENTED"
+    INTENT_TO_NOT_RENEW = "INTENT_TO_NOT_RENEW"
+
+
+class OutcomeAssessment(str, enum.Enum):
+    EXCELLENT = "EXCELLENT"
+    GOOD = "GOOD"
+    ACCEPTABLE = "ACCEPTABLE"
+    POOR = "POOR"
+
+
+class BatnaStrength(str, enum.Enum):
+    STRONG = "STRONG"
+    MODERATE = "MODERATE"
+    WEAK = "WEAK"

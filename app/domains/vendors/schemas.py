@@ -1,6 +1,6 @@
-"""Pydantic v2 schemas for Vendor, VendorProduct, ProductCoverage, TenantVendorNote."""
+"""Pydantic v2 schemas for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -9,16 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.shared.enums import (
     CapabilityType,
     CommodityCoverageDepth,
+    ContactRole,
     DatatypeCoverageDepth,
     DeliveryMethod,
     GeographyCoverageDepth,
     PricingModel,
     ProductCategory,
+    StrategicImportance,
     UpdateFrequency,
     VendorNoteType,
     VendorType,
 )
-from app.shared.schemas import ReadBaseModel
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 
 # ─── Vendor ──────────────────────────────────────────────────────────────────
@@ -246,3 +248,98 @@ class ProductCapabilityRead(ReadBaseModel):
     vendor_name: str | None
     created_at: datetime
     updated_at: datetime
+
+
+# ─── VendorContact (Phase 7) ─────────────────────────────────────────────────
+
+
+class VendorContactCreate(BaseModel):
+    contact_name: str = Field(..., min_length=1, max_length=255)
+    contact_title: str | None = Field(None, max_length=255)
+    contact_email: str | None = Field(None, max_length=255)
+    contact_phone: str | None = Field(None, max_length=50)
+    contact_role: ContactRole
+    is_primary: bool = False
+    is_active: bool = True
+    notes: str | None = None
+
+
+class VendorContactUpdate(BaseModel):
+    contact_name: str | None = Field(None, min_length=1, max_length=255)
+    contact_title: str | None = Field(None, max_length=255)
+    contact_email: str | None = Field(None, max_length=255)
+    contact_phone: str | None = Field(None, max_length=50)
+    contact_role: ContactRole | None = None
+    is_primary: bool | None = None
+    is_active: bool | None = None
+    notes: str | None = None
+
+
+class VendorContactRead(ReadBaseModel):
+    contact_id: UUID
+    tenant_id: UUID
+    vendor_id: UUID
+    vendor_name: str | None
+    contact_name: str
+    contact_title: str | None
+    contact_email: str | None
+    contact_phone: str | None
+    contact_role: ContactRole
+    is_primary: bool
+    is_active: bool
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── VendorRelationshipScore (Phase 7) ───────────────────────────────────────
+
+
+class VendorRelationshipScoreCreate(BaseModel):
+    assessment_date: date
+    overall_score: int = Field(..., ge=1, le=5)
+    responsiveness_score: int = Field(..., ge=1, le=5)
+    flexibility_score: int = Field(..., ge=1, le=5)
+    product_quality_score: int = Field(..., ge=1, le=5)
+    value_for_money_score: int = Field(..., ge=1, le=5)
+    strategic_importance: StrategicImportance
+    notes: str | None = None
+
+
+class VendorRelationshipScoreRead(ReadBaseModel):
+    score_id: UUID
+    tenant_id: UUID
+    vendor_id: UUID
+    vendor_name: str | None
+    assessment_date: date
+    assessed_by: UUID
+    assessed_by_name: str | None
+    overall_score: int
+    responsiveness_score: int
+    flexibility_score: int
+    product_quality_score: int
+    value_for_money_score: int
+    strategic_importance: StrategicImportance
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RelationshipTrendRead(ApiResponseModel):
+    """Trend of relationship scores over time for a vendor."""
+    vendor_id: UUID
+    vendor_name: str | None
+    scores: list[VendorRelationshipScoreRead]
+
+
+class RelationshipSummaryEntry(ApiResponseModel):
+    """Latest relationship score entry for a single vendor."""
+    vendor_id: UUID
+    vendor_name: str | None
+    latest_score: VendorRelationshipScoreRead | None
+
+
+class RelationshipSummaryRead(ApiResponseModel):
+    """All vendors with their latest relationship scores."""
+    tenant_id: UUID
+    vendors: list[RelationshipSummaryEntry]
