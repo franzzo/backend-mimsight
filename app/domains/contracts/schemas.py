@@ -177,6 +177,7 @@ class SubscriptionRead(ReadBaseModel):
     internal_owner_id: UUID | None
     business_justification: str | None
     notes: str | None
+    highest_criticality: Criticality | None = None
     created_at: datetime
     updated_at: datetime
 

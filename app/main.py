@@ -31,6 +31,7 @@ from app.domains.scenarios.router import scenario_router
 from app.domains.reporting.router import admin_router as admin_jobs_router
 from app.domains.reporting.router import dashboard_router, report_router
 from app.domains.notifications.router import notification_router
+from app.domains.budget.router import budget_router, forecast_router
 from app.shared.reference_router import router as reference_router
 
 
@@ -133,6 +134,10 @@ def create_app() -> FastAPI:
 
     # Phase 6: Scenario modelling (tenant-scoped)
     app.include_router(scenario_router)
+
+    # Phase 6: Budget & Financial Planning (tenant-scoped)
+    app.include_router(budget_router)
+    app.include_router(forecast_router)
 
     # Phase 7: Dashboards, Reporting, Notifications (tenant-scoped)
     app.include_router(dashboard_router)

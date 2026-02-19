@@ -185,6 +185,25 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     usage_records: Mapped[list["UsageRecord"]] = relationship(  # noqa: F821
         back_populates="subscription", lazy="selectin",
     )
+    dependencies: Mapped[list["SubscriptionDependency"]] = relationship(
+        "SubscriptionDependency",
+        foreign_keys="[SubscriptionDependency.subscription_id]",
+        back_populates="subscription",
+        lazy="selectin",
+    )
+
+    _CRITICALITY_ORDER = [Criticality.MISSION_CRITICAL, Criticality.IMPORTANT, Criticality.NICE_TO_HAVE]
+
+    @hybrid_property
+    def highest_criticality(self) -> Criticality | None:
+        """Highest dependency criticality across all dependencies for this subscription."""
+        if not self.dependencies:
+            return None
+        dep_levels = {d.criticality for d in self.dependencies}
+        for level in self._CRITICALITY_ORDER:
+            if level in dep_levels:
+                return level
+        return None
 
     @hybrid_property
     def vendor_name(self) -> str | None:
@@ -544,7 +563,7 @@ class SubscriptionDependency(TenantScopedMixin, TimestampMixin, Base):
     )
 
     subscription: Mapped["Subscription"] = relationship(
-        foreign_keys=[subscription_id], lazy="selectin",
+        foreign_keys=[subscription_id], back_populates="dependencies", lazy="selectin",
     )
     business_unit: Mapped["BusinessUnit"] = relationship(  # noqa: F821
         foreign_keys=[dependent_business_unit_id], lazy="selectin",

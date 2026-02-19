@@ -554,3 +554,17 @@ class Criticality(str, enum.Enum):
     MISSION_CRITICAL = "MISSION_CRITICAL"
     IMPORTANT = "IMPORTANT"
     NICE_TO_HAVE = "NICE_TO_HAVE"
+
+
+# ─── Budget & Forecast (Phase 6) ─────────────────────────────────────────────
+
+class BudgetStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
+    APPROVED = "APPROVED"
+    LOCKED = "LOCKED"
+
+
+class ForecastBasis(str, enum.Enum):
+    CONTRACTUAL = "CONTRACTUAL"
+    ESTIMATED = "ESTIMATED"
+    BUDGET_PLACEHOLDER = "BUDGET_PLACEHOLDER"

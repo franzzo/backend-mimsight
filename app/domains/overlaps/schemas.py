@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -219,6 +219,45 @@ class CancellationImpactRead(ApiResponseModel):
     mission_critical_dependencies: list[dict] = []
     total_items_affected: int
     coverage_loss_percentage: Decimal
+
+    # ── Computed aggregate fields (populated by model_validator) ──────────────
+    # Combined list for frontend rendering (all items with their status field)
+    coverage_items: list[CoverageImpactItem] = []
+    # Total counts
+    maintained_count: int = 0
+    degraded_count: int = 0
+    lost_count: int = 0
+    # mission_critical_lost: True when at least one MC item has status LOST
+    mission_critical_lost: bool = False
+    # Per-status MC counts for accurate missionCriticalPct computation
+    mc_maintained_count: int = 0
+    mc_degraded_count: int = 0
+    mc_lost_count: int = 0
+
+    @model_validator(mode="after")
+    def _compute_aggregates(self) -> "CancellationImpactRead":
+        """Derive aggregate fields from the per-status item lists."""
+        self.coverage_items = (
+            self.coverage_items_maintained
+            + self.coverage_items_degraded
+            + self.coverage_items_lost
+        )
+        self.maintained_count = len(self.coverage_items_maintained)
+        self.degraded_count = len(self.coverage_items_degraded)
+        self.lost_count = len(self.coverage_items_lost)
+        self.mission_critical_lost = any(
+            item.is_mission_critical for item in self.coverage_items_lost
+        )
+        self.mc_maintained_count = sum(
+            1 for item in self.coverage_items_maintained if item.is_mission_critical
+        )
+        self.mc_degraded_count = sum(
+            1 for item in self.coverage_items_degraded if item.is_mission_critical
+        )
+        self.mc_lost_count = sum(
+            1 for item in self.coverage_items_lost if item.is_mission_critical
+        )
+        return self
 
 
 class AlternativeProduct(BaseModel):

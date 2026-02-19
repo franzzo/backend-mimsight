@@ -55,6 +55,7 @@ from app.domains.ingestion.models import (  # noqa: F401
 )
 from app.domains.notifications.models import Notification  # noqa: F401
 from app.domains.reporting.models import ReportExport  # noqa: F401
+from app.domains.budget.models import BudgetAllocation, SpendForecast  # noqa: F401
 
 
 config = context.config
