@@ -423,6 +423,26 @@ async def delete_product_capability(
 
 
 @vendor_router.get(
+    "/{vendor_id}/contacts/primary", response_model=VendorContactRead
+)
+async def get_primary_vendor_contact(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get the designated primary contact for a vendor.
+
+    Returns 404 if no contact has been marked is_primary=True for this vendor.
+    Use GET /vendors/{vendor_id}/contacts to list all contacts.
+    """
+    from app.core.exceptions import EntityNotFound
+    contact = await service.get_primary_contact(session, vendor_id, current_user)
+    if not contact:
+        raise EntityNotFound("primary VendorContact for vendor", vendor_id)
+    return contact
+
+
+@vendor_router.get(
     "/{vendor_id}/contacts", response_model=PaginatedResponse[VendorContactRead]
 )
 async def list_vendor_contacts(
