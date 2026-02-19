@@ -19,7 +19,6 @@ from app.domains.negotiation.schemas import (
     NegotiationEventUpdate,
     NegotiationOutcomeCreate,
     NegotiationOutcomeRead,
-    NegotiationOutcomeUpdate,
     NegotiationPlaybookCreate,
     NegotiationPlaybookRead,
     NegotiationPlaybookUpdate,
@@ -222,21 +221,6 @@ async def create_negotiation_outcome(
     await session.commit()
     return outcome
 
-
-@contract_negotiation_router.put(
-    "/negotiation-outcomes/{outcome_id}", response_model=NegotiationOutcomeRead
-)
-async def update_negotiation_outcome(
-    contract_id: UUID,
-    outcome_id: UUID,
-    body: NegotiationOutcomeUpdate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_current_tenant_session),
-):
-    """Update a negotiation outcome."""
-    outcome = await service.update_outcome(session, outcome_id, contract_id, body, current_user)
-    await session.commit()
-    return outcome
 
 
 @contract_negotiation_router.get(

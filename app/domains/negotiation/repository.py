@@ -66,6 +66,7 @@ async def get_playbook_by_id(
         select(NegotiationPlaybook).where(
             NegotiationPlaybook.playbook_id == playbook_id,
             NegotiationPlaybook.tenant_id == tenant_id,
+            NegotiationPlaybook.is_active.is_(True),
         )
     )
     return result.scalar_one_or_none()
@@ -266,17 +267,6 @@ async def create_outcome(
     await session.refresh(outcome)
     return outcome
 
-
-async def update_outcome(
-    session: AsyncSession,
-    outcome: NegotiationOutcome,
-    updates: dict,
-) -> NegotiationOutcome:
-    for key, val in updates.items():
-        setattr(outcome, key, val)
-    await session.flush()
-    await session.refresh(outcome)
-    return outcome
 
 
 async def get_vendor_negotiation_outcomes(

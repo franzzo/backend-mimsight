@@ -645,11 +645,17 @@ async def get_relationship_trend(
     vendor_id: UUID,
     current_user: CurrentUser,
 ) -> RelationshipTrendRead:
-    """Return all scores for a vendor ordered by date descending (trend)."""
+    """Return all scores for a vendor in ascending chronological order (oldest → newest).
+
+    The repository list query returns DESC (newest-first, correct for paginated
+    lists). Here we reverse so the frontend receives data in time-series order
+    suitable for rendering a left-to-right trend chart.
+    """
     vendor = await get_vendor(session, vendor_id)
     scores, _ = await repo.list_relationship_scores(
         session, vendor_id, current_user.tenant_id, limit=200, offset=0
     )
+    scores.reverse()  # ASC chronological order for trend chart
     return RelationshipTrendRead(
         vendor_id=vendor_id,
         vendor_name=vendor.vendor_name,

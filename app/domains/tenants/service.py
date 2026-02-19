@@ -96,6 +96,10 @@ async def create_tenant_admin(
         entity_id=config.tenant_id,
         new_values=model_to_dict(config),
     )
+    # Seed the 3 built-in negotiation playbook templates for the new tenant.
+    # Local import avoids a circular dependency at module level.
+    from app.domains.negotiation.service import seed_system_playbooks_for_tenant
+    await seed_system_playbooks_for_tenant(session, tenant.tenant_id)
     return tenant
 
 

@@ -139,21 +139,6 @@ class NegotiationOutcomeCreate(BaseModel):
     lessons_learned: str | None = None
 
 
-class NegotiationOutcomeUpdate(BaseModel):
-    starting_position: Decimal | None = None
-    target_position: Decimal | None = None
-    final_outcome: Decimal | None = None
-    discount_from_ask_pct: Decimal | None = None
-    discount_from_list_pct: Decimal | None = None
-    tactics_used: list[str] | None = None
-    vendor_concessions: str | None = None
-    duration_days: int | None = Field(None, ge=0)
-    batna_strength_at_start: BatnaStrength | None = None
-    outcome_rating: OutcomeAssessment | None = None
-    playbook_id: UUID | None = None
-    lessons_learned: str | None = None
-
-
 class NegotiationOutcomeRead(ReadBaseModel):
     outcome_id: UUID
     tenant_id: UUID

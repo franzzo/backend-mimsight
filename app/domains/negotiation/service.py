@@ -21,7 +21,6 @@ from app.domains.negotiation.schemas import (
     NegotiationEventCreate,
     NegotiationEventUpdate,
     NegotiationOutcomeCreate,
-    NegotiationOutcomeUpdate,
     NegotiationPlaybookCreate,
     NegotiationPlaybookUpdate,
     RenewalDecisionPackRead,
@@ -29,6 +28,235 @@ from app.domains.negotiation.schemas import (
 )
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import BatnaStrength, ClauseType, Criticality, OutcomeAssessment
+
+
+# ─── System Playbook Template Definitions ────────────────────────────────────
+# Authoritative source for the 3 built-in templates. The standalone
+# seed_negotiation_templates.py script imports-equivalent data for backfilling
+# existing environments; new tenants are seeded automatically via
+# seed_system_playbooks_for_tenant() called from create_tenant_admin.
+
+SYSTEM_PLAYBOOK_TEMPLATES: list[dict] = [
+    {
+        "scenario_type": "VENDOR_CONSOLIDATION",
+        "playbook_name": "Vendor Consolidation Playbook",
+        "description": (
+            "Systematic approach for consolidating overlapping vendor subscriptions. "
+            "Use when overlap analysis reveals >60% coverage duplication."
+        ),
+        "steps": [
+            {
+                "milestone_offset_days": -270,
+                "action": "Run overlap analysis and identify consolidation candidates",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Overlap analysis report with consolidation shortlist",
+                "notes": "Use the platform overlap dashboard to pull current scores",
+            },
+            {
+                "milestone_offset_days": -240,
+                "action": "Assess subscription dependencies and switching costs",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Dependency impact assessment per subscription",
+                "notes": "Focus on MISSION_CRITICAL and IMPORTANT dependencies",
+            },
+            {
+                "milestone_offset_days": -210,
+                "action": "Issue RFI to 2–3 alternative vendors",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "RFI document and vendor responses",
+                "notes": "Use product comparison data to frame RFI questions",
+            },
+            {
+                "milestone_offset_days": -180,
+                "action": "Present consolidation scenario to business units",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Stakeholder sign-off document",
+                "notes": "Address coverage gaps and transition timelines",
+            },
+            {
+                "milestone_offset_days": -150,
+                "action": "Issue formal RFP to shortlisted vendors",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "RFP responses and scoring matrix",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": -120,
+                "action": "Open negotiations with preferred vendor using volume commitment leverage",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Initial negotiation position paper",
+                "notes": "Leverage consolidated volume; target 15–25% discount vs. current split spend",
+            },
+            {
+                "milestone_offset_days": -90,
+                "action": "Finalise contract terms and SLA commitments",
+                "responsible_role": "LEGAL",
+                "deliverable": "Redlined contract draft",
+                "notes": "Ensure MFN, termination-for-convenience, and audit rights clauses",
+            },
+            {
+                "milestone_offset_days": -60,
+                "action": "Plan parallel run period and transition timeline",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Transition plan with cutover dates",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": -30,
+                "action": "Serve notice on cancelled subscriptions",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Notice letters to discontinued vendors",
+                "notes": "Verify notice period obligations per contract clauses",
+            },
+            {
+                "milestone_offset_days": 0,
+                "action": "Execute new consolidated contract and document lessons learned",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Signed contract; negotiation outcome record",
+                "notes": None,
+            },
+        ],
+    },
+    {
+        "scenario_type": "STANDARD_RENEWAL",
+        "playbook_name": "Standard Renewal Playbook",
+        "description": (
+            "Standard 6-month renewal process for existing vendor contracts. "
+            "Suitable for STANDARD and IMPORTANT strategic importance vendors."
+        ),
+        "steps": [
+            {
+                "milestone_offset_days": -180,
+                "action": "Review current contract terms and usage data",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Contract review summary",
+                "notes": "Check usage trends for underutilised seats",
+            },
+            {
+                "milestone_offset_days": -150,
+                "action": "Assess relationship score and vendor satisfaction",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Relationship score update",
+                "notes": "Log latest vendor relationship score in the platform",
+            },
+            {
+                "milestone_offset_days": -120,
+                "action": "Benchmark vendor pricing against market alternatives",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Pricing benchmark report",
+                "notes": "Use MARKET_BENCHMARK leverage tactic in negotiations",
+            },
+            {
+                "milestone_offset_days": -90,
+                "action": "Open renewal discussions with vendor account manager",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Initial renewal proposal from vendor",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": -60,
+                "action": "Counter-propose pricing using usage data and benchmark evidence",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Counter-proposal document",
+                "notes": "Use USAGE_DATA and BUDGET_CONSTRAINT leverage tactics",
+            },
+            {
+                "milestone_offset_days": -30,
+                "action": "Finalise renewal terms and legal review",
+                "responsible_role": "LEGAL",
+                "deliverable": "Approved renewal amendment",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": 0,
+                "action": "Sign renewal; record outcome and lessons learned",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Signed renewal; negotiation outcome record",
+                "notes": None,
+            },
+        ],
+    },
+    {
+        "scenario_type": "COMPETITIVE_BID",
+        "playbook_name": "Competitive Bid Playbook",
+        "description": (
+            "Full competitive bid process when incumbent vendor is not delivering value "
+            "or when BATNA strength is STRONG. Targets 20–35% cost reduction."
+        ),
+        "steps": [
+            {
+                "milestone_offset_days": -270,
+                "action": "Confirm BATNA: validate alternative products can meet requirements",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "BATNA assessment report",
+                "notes": "Use the platform BATNA score endpoint to confirm strength",
+            },
+            {
+                "milestone_offset_days": -240,
+                "action": "Notify incumbent of intent to run competitive process",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Intent-to-bid letter",
+                "notes": "Use INTENT_TO_NOT_RENEW leverage tactic",
+            },
+            {
+                "milestone_offset_days": -210,
+                "action": "Issue RFP to 3–4 alternative vendors",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "RFP with detailed scoring criteria",
+                "notes": "Include coverage, SLA, pricing, and support criteria",
+            },
+            {
+                "milestone_offset_days": -180,
+                "action": "Evaluate RFP responses and shortlist to 2 finalists",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Vendor evaluation scorecard",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": -150,
+                "action": "Present competitive alternatives to incumbent; request best offer",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Incumbent best-and-final offer",
+                "notes": "Use COMPETITIVE_ALTERNATIVE leverage tactic",
+            },
+            {
+                "milestone_offset_days": -120,
+                "action": "Run finalist negotiations in parallel",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Final bid comparison matrix",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": -90,
+                "action": "Select preferred vendor; notify unsuccessful bidders",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Award decision memo",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": -60,
+                "action": "Legal contract negotiation with preferred vendor",
+                "responsible_role": "LEGAL",
+                "deliverable": "Executed contract draft",
+                "notes": "Insist on MFN, termination-for-convenience, and price-protection clauses",
+            },
+            {
+                "milestone_offset_days": -30,
+                "action": "Plan parallel run and transition; serve notice on incumbent if switching",
+                "responsible_role": "PROCUREMENT_ANALYST",
+                "deliverable": "Transition plan",
+                "notes": None,
+            },
+            {
+                "milestone_offset_days": 0,
+                "action": "Execute new contract; document outcome and lessons learned",
+                "responsible_role": "PROCUREMENT_MANAGER",
+                "deliverable": "Signed contract; negotiation outcome record",
+                "notes": None,
+            },
+        ],
+    },
+]
 
 
 # ─── NegotiationPlaybookService ──────────────────────────────────────────────
@@ -228,6 +456,33 @@ async def create_event(
     data: NegotiationEventCreate,
     current_user: CurrentUser,
 ) -> NegotiationEvent:
+    from app.domains.contracts.models import Contract
+
+    # Guard: contract must belong to the current tenant.
+    contract_result = await session.execute(
+        select(Contract).where(
+            Contract.contract_id == contract_id,
+            Contract.tenant_id == current_user.tenant_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    if not contract_result.scalar_one_or_none():
+        raise EntityNotFound("Contract", contract_id)
+
+    # Guard: vendor_contact_id must belong to the current tenant to prevent
+    # cross-tenant data leakage via the selectin-loaded vendor_contact relationship.
+    if data.vendor_contact_id is not None:
+        from app.domains.vendors.models import VendorContact
+        contact_result = await session.execute(
+            select(VendorContact).where(
+                VendorContact.contact_id == data.vendor_contact_id,
+                VendorContact.tenant_id == current_user.tenant_id,
+                VendorContact.deleted_at.is_(None),
+            )
+        )
+        if not contact_result.scalar_one_or_none():
+            raise EntityNotFound("VendorContact", data.vendor_contact_id)
+
     event = NegotiationEvent(
         tenant_id=current_user.tenant_id,
         contract_id=contract_id,
@@ -303,6 +558,19 @@ async def create_outcome(
     data: NegotiationOutcomeCreate,
     current_user: CurrentUser,
 ) -> NegotiationOutcome:
+    from app.domains.contracts.models import Contract
+
+    # Guard: contract must belong to the current tenant.
+    contract_result = await session.execute(
+        select(Contract).where(
+            Contract.contract_id == contract_id,
+            Contract.tenant_id == current_user.tenant_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    if not contract_result.scalar_one_or_none():
+        raise EntityNotFound("Contract", contract_id)
+
     outcome = NegotiationOutcome(
         tenant_id=current_user.tenant_id,
         contract_id=contract_id,
@@ -322,33 +590,6 @@ async def create_outcome(
     return outcome
 
 
-async def update_outcome(
-    session: AsyncSession,
-    outcome_id: UUID,
-    contract_id: UUID,
-    data: NegotiationOutcomeUpdate,
-    current_user: CurrentUser,
-) -> NegotiationOutcome:
-    outcome = await get_outcome(session, outcome_id, current_user)
-    if outcome.contract_id != contract_id:
-        raise EntityNotFound("NegotiationOutcome", outcome_id)
-    old = model_to_dict(outcome)
-    updates = data.model_dump(exclude_unset=True)
-    if not updates:
-        return outcome
-    outcome = await repo.update_outcome(session, outcome, updates)
-    await write_audit_log(
-        session,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id,
-        action="negotiation_outcome.update",
-        entity_type="NEGOTIATION_OUTCOME",
-        entity_id=outcome.outcome_id,
-        old_values=old,
-        new_values=model_to_dict(outcome),
-    )
-    return outcome
-
 
 async def get_vendor_negotiation_summary(
     session: AsyncSession,
@@ -356,10 +597,22 @@ async def get_vendor_negotiation_summary(
     current_user: CurrentUser,
 ) -> VendorNegotiationSummary:
     """Summarise all negotiation outcomes for a vendor."""
+    from app.domains.vendors.models import Vendor
+
+    vendor_result = await session.execute(
+        select(Vendor).where(
+            Vendor.vendor_id == vendor_id,
+            Vendor.deleted_at.is_(None),
+        )
+    )
+    vendor = vendor_result.scalar_one_or_none()
+    if not vendor:
+        raise EntityNotFound("Vendor", vendor_id)
+
     outcomes = await repo.get_vendor_negotiation_outcomes(
         session, current_user.tenant_id, vendor_id
     )
-    vendor_name = outcomes[0].vendor_name if outcomes else None
+    vendor_name = vendor.vendor_name
     total = len(outcomes)
     discounts = [
         float(o.discount_from_ask_pct)
@@ -495,8 +748,9 @@ async def compute_batna_score(
     score += alt_points
 
     # Overlap score factor (0–20 points): high overlap with alternative = stronger
+    # composite_overlap_score is stored as 0–100 (percentage), so divide by 100 first
     if max_overlap_score is not None:
-        score += max_overlap_score * 20.0
+        score += (max_overlap_score / 100.0) * 20.0
 
     # Lock-in penalty (−20 points)
     if has_lock_in:
@@ -527,7 +781,7 @@ async def compute_batna_score(
         f"{viable_count} viable alternative(s) identified via overlap analysis.",
     ]
     if max_overlap_score is not None:
-        rationale_parts.append(f"Highest overlap score: {max_overlap_score:.0%}.")
+        rationale_parts.append(f"Highest overlap score: {max_overlap_score:.0f}%.")
     if has_lock_in:
         rationale_parts.append("Lock-in clause detected (auto-renewal/volume/exclusivity).")
     if total_switching_cost:
@@ -644,7 +898,6 @@ async def get_renewal_decision_pack(
             .join(ScenarioAction, ScenarioAction.scenario_id == OptimisationScenario.scenario_id)
             .where(
                 OptimisationScenario.tenant_id == current_user.tenant_id,
-                OptimisationScenario.deleted_at.is_(None),
                 ScenarioAction.subscription_id.in_(sub_ids),
             )
         )
@@ -685,3 +938,43 @@ async def get_renewal_decision_pack(
         batna=batna,
         recent_events=recent_events,
     )
+
+
+# ─── System Template Seeding ─────────────────────────────────────────────────
+
+
+async def seed_system_playbooks_for_tenant(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> None:
+    """Create the 3 built-in negotiation playbook templates for a new tenant.
+
+    Called automatically inside create_tenant_admin so every tenant starts
+    with Vendor Consolidation, Standard Renewal, and Competitive Bid playbooks
+    available without requiring a manual seed script run.
+
+    Idempotent: skips any template that already exists for the tenant
+    (identified by playbook_name + is_template=True).
+    """
+    for template_data in SYSTEM_PLAYBOOK_TEMPLATES:
+        existing_result = await session.execute(
+            select(NegotiationPlaybook).where(
+                NegotiationPlaybook.tenant_id == tenant_id,
+                NegotiationPlaybook.playbook_name == template_data["playbook_name"],
+                NegotiationPlaybook.is_template.is_(True),
+            )
+        )
+        if existing_result.scalar_one_or_none():
+            continue  # already seeded for this tenant
+
+        playbook = NegotiationPlaybook(
+            tenant_id=tenant_id,
+            vendor_id=None,
+            scenario_type=template_data["scenario_type"],
+            playbook_name=template_data["playbook_name"],
+            description=template_data["description"],
+            is_template=True,
+            steps=template_data["steps"],
+            is_active=True,
+        )
+        await repo.create_playbook(session, playbook)

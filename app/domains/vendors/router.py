@@ -64,6 +64,17 @@ async def list_vendors(
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
 
+@vendor_router.get(
+    "/relationship-summary", response_model=RelationshipSummaryRead
+)
+async def get_relationship_summary(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get latest relationship scores for all assessed vendors."""
+    return await service.get_relationship_summary(session, current_user)
+
+
 @vendor_router.get("/{vendor_id}", response_model=VendorDetailRead)
 async def get_vendor(
     vendor_id: UUID,
@@ -528,15 +539,3 @@ async def get_relationship_trend(
     return await service.get_relationship_trend(session, vendor_id, current_user)
 
 
-# ─── Relationship Summary (all vendors) ─────────────────────────────────────
-
-
-@vendor_router.get(
-    "/relationship-summary", response_model=RelationshipSummaryRead
-)
-async def get_relationship_summary(
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_current_tenant_session),
-):
-    """Get latest relationship scores for all assessed vendors."""
-    return await service.get_relationship_summary(session, current_user)

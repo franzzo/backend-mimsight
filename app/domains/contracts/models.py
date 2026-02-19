@@ -100,7 +100,9 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")  # noqa: F821
     subscriptions: Mapped[list["Subscription"]] = relationship(
-        back_populates="contract", lazy="selectin",
+        back_populates="contract",
+        lazy="selectin",
+        primaryjoin="and_(Contract.contract_id == Subscription.contract_id, Subscription.deleted_at == None)",
     )
     renewal_milestones: Mapped[list["RenewalMilestone"]] = relationship(  # noqa: F821
         back_populates="contract", lazy="selectin",
