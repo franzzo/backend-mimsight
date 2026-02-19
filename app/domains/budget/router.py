@@ -22,7 +22,7 @@ from app.domains.budget.schemas import (
 from app.shared.schemas import MessageResponse
 
 budget_router = APIRouter(prefix="/budgets", tags=["budgets"])
-forecast_router = APIRouter(prefix="/forecasts", tags=["forecasts"])
+forecast_router = APIRouter(prefix="/costs/forecast", tags=["forecasts"])
 
 
 # ─── Budget CRUD ─────────────────────────────────────────────────────────────
@@ -112,13 +112,13 @@ async def get_chargeback_view(
 # ─── Spend Forecasts ─────────────────────────────────────────────────────────
 
 
-@forecast_router.get("", response_model=list[SpendForecastRead])
+@forecast_router.get("/records", response_model=list[SpendForecastRead])
 async def list_forecasts(
     fiscal_year: int | None = Query(None, ge=2000, le=2100),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """List spend forecasts for the tenant."""
+    """List spend forecast records for the tenant."""
     from app.domains.budget import repository as repo
     return await repo.list_forecasts(session, fiscal_year=fiscal_year)
 

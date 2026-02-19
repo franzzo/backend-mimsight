@@ -138,7 +138,7 @@ async def get_budget_variance_by_bu(
         variance = forecast - budget_amount
         variance_pct = (variance / budget_amount * 100) if budget_amount > 0 else 0.0
 
-        if variance_pct <= 5:
+        if variance_pct <= 0:
             status = "under"
         elif variance_pct <= 15:
             status = "on_track"
@@ -333,7 +333,7 @@ async def get_forecast_with_scenario(
     Returns baseline forecast total and scenario-adjusted total.
     """
     from sqlalchemy import select
-    from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
+    from app.domains.scenarios.models import OptimisationScenario
 
     forecasts = await repository.list_forecasts(session, fiscal_year=fiscal_year)
     baseline = sum(float(f.forecast_amount) for f in forecasts)

@@ -21,10 +21,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import BudgetStatus, ConfidenceLevel, ForecastBasis
-from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 
-class BudgetAllocation(TimestampMixin, TenantScopedMixin, Base):
+class BudgetAllocation(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     """Annual budget allocation — optionally scoped to a business unit.
 
     A null business_unit_id represents a company-wide budget.
