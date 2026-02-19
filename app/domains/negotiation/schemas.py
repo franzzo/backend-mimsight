@@ -179,6 +179,7 @@ class BatnaScoreRead(ApiResponseModel):
     has_lock_in_clause: bool
     switching_cost_estimate: Decimal | None
     has_high_dependency: bool
+    avg_utilisation_pct: float | None
     rationale: str
 
 

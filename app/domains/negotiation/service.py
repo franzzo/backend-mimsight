@@ -708,9 +708,10 @@ async def compute_batna_score(
     lock_in_clauses = clause_result.scalars().all()
     has_lock_in = len(lock_in_clauses) > 0
 
-    # Switching cost from dependencies
+    # Switching cost from dependencies + usage dependency level
     total_switching_cost: Decimal | None = None
     has_high_dependency = False
+    avg_utilisation_pct: float | None = None
     if product_ids:
         sub_result = await session.execute(
             select(Subscription).where(
@@ -740,6 +741,21 @@ async def compute_batna_score(
                 d.criticality == Criticality.MISSION_CRITICAL for d in dependencies
             )
 
+            # Usage dependency level: query avg utilisation_pct across subscriptions.
+            # Low utilisation = easy to walk away (stronger BATNA).
+            # High utilisation = users rely on the product (weaker BATNA).
+            from app.domains.usage.models import UsageRecord
+            util_result = await session.execute(
+                select(func.avg(UsageRecord.utilisation_pct)).where(
+                    UsageRecord.subscription_id.in_(sub_ids),
+                    UsageRecord.tenant_id == current_user.tenant_id,
+                    UsageRecord.utilisation_pct.is_not(None),
+                )
+            )
+            raw_avg = util_result.scalar_one_or_none()
+            if raw_avg is not None:
+                avg_utilisation_pct = float(raw_avg)
+
     # Score computation (0–100, higher = stronger BATNA)
     score = 0.0
 
@@ -766,6 +782,16 @@ async def compute_batna_score(
     if has_high_dependency:
         score -= 10.0
 
+    # Usage dependency factor (−10 to +10 points):
+    #   <30% utilisation → underused, low switching cost → +10
+    #   >70% utilisation → heavily used, risky to exit   → −10
+    #   No data         → neutral (0)
+    if avg_utilisation_pct is not None:
+        if avg_utilisation_pct < 30.0:
+            score += 10.0
+        elif avg_utilisation_pct > 70.0:
+            score -= 10.0
+
     # Normalize to 0–100
     score = max(0.0, min(score, 100.0))
 
@@ -788,6 +814,17 @@ async def compute_batna_score(
         rationale_parts.append(f"Estimated switching cost: {total_switching_cost:,.0f}.")
     if has_high_dependency:
         rationale_parts.append("Mission-critical dependency detected.")
+    if avg_utilisation_pct is not None:
+        util_label = (
+            "low – easy to exit"
+            if avg_utilisation_pct < 30.0
+            else "high – dependency risk"
+            if avg_utilisation_pct > 70.0
+            else "moderate"
+        )
+        rationale_parts.append(
+            f"Average utilisation: {avg_utilisation_pct:.0f}% ({util_label})."
+        )
 
     return BatnaScoreRead(
         contract_id=contract_id,
@@ -798,6 +835,7 @@ async def compute_batna_score(
         has_lock_in_clause=has_lock_in,
         switching_cost_estimate=total_switching_cost,
         has_high_dependency=has_high_dependency,
+        avg_utilisation_pct=avg_utilisation_pct,
         rationale=" ".join(rationale_parts),
     )
 

@@ -691,29 +691,20 @@ async def get_latest_scores_per_vendor(
 ) -> list[VendorRelationshipScore]:
     """Get the latest relationship score for every vendor in a single query.
 
-    Uses a GROUP BY subquery to find the max assessment_date per vendor,
-    then joins back to retrieve the full row. Replaces the N+1 loop in
-    get_relationship_summary.
+    Uses PostgreSQL DISTINCT ON (vendor_id) ordered by assessment_date DESC,
+    created_at DESC so the single most recent row per vendor is always returned.
+    The previous GROUP BY + join approach returned multiple rows when two scores
+    shared the same assessment_date for the same vendor, producing duplicate
+    vendor entries in RelationshipSummaryRead.
     """
-    subq = (
-        select(
-            VendorRelationshipScore.vendor_id,
-            func.max(VendorRelationshipScore.assessment_date).label("max_date"),
-        )
-        .where(VendorRelationshipScore.tenant_id == tenant_id)
-        .group_by(VendorRelationshipScore.vendor_id)
-        .subquery()
-    )
     result = await session.execute(
         select(VendorRelationshipScore)
-        .join(
-            subq,
-            and_(
-                VendorRelationshipScore.vendor_id == subq.c.vendor_id,
-                VendorRelationshipScore.assessment_date == subq.c.max_date,
-            ),
-        )
+        .distinct(VendorRelationshipScore.vendor_id)
         .where(VendorRelationshipScore.tenant_id == tenant_id)
-        .order_by(VendorRelationshipScore.vendor_id)
+        .order_by(
+            VendorRelationshipScore.vendor_id,
+            VendorRelationshipScore.assessment_date.desc(),
+            VendorRelationshipScore.created_at.desc(),
+        )
     )
     return list(result.scalars().all())
