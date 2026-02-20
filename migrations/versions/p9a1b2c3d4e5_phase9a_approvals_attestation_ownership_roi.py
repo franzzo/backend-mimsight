@@ -20,6 +20,7 @@ from typing import Union
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import ENUM
 
 revision: str = 'p9a1b2c3d4e5'
 down_revision: Union[str, tuple, None] = 'p7a1b2c3d4e5'
@@ -32,23 +33,13 @@ def upgrade() -> None:
     # Add ADD_SEATS to existing scenarioactiontype enum
     op.execute("ALTER TYPE scenarioactiontype ADD VALUE IF NOT EXISTS 'ADD_SEATS'")
 
-    # Create actionstatus enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'actionstatus') THEN
-                CREATE TYPE actionstatus AS ENUM (
-                    'PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED', 'DEFERRED'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
+    # actionstatus is new. op.add_column() never auto-creates the PG type, so we
+    # create it explicitly with raw SQL first, then reference it with create_type=False.
+    op.execute("CREATE TYPE actionstatus AS ENUM ('PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED', 'DEFERRED')")
     op.add_column('scenario_actions', sa.Column(
         'action_status',
-        sa.Enum('PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED', 'DEFERRED',
-                name='actionstatus', create_type=False),
+        ENUM('PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED', 'DEFERRED',
+             name='actionstatus', create_type=False),
         nullable=False,
         server_default='PENDING',
     ))
@@ -71,26 +62,15 @@ def upgrade() -> None:
     )
 
     # ── 9A.2: Alter contracts — add ownership fields ──────────────────────────
-    # Create ownershiprole enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'ownershiprole') THEN
-                CREATE TYPE ownershiprole AS ENUM (
-                    'RESPONSIBLE', 'ACCOUNTABLE', 'CONSULTED', 'INFORMED'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
+    # ownershiprole is new — same pattern: create explicitly, reference with create_type=False.
+    op.execute("CREATE TYPE ownershiprole AS ENUM ('RESPONSIBLE', 'ACCOUNTABLE', 'CONSULTED', 'INFORMED')")
     op.add_column('contracts', sa.Column(
         'backup_owner_id', sa.Uuid(), nullable=True,
     ))
     op.add_column('contracts', sa.Column(
         'ownership_role',
-        sa.Enum('RESPONSIBLE', 'ACCOUNTABLE', 'CONSULTED', 'INFORMED',
-                name='ownershiprole', create_type=False),
+        ENUM('RESPONSIBLE', 'ACCOUNTABLE', 'CONSULTED', 'INFORMED',
+             name='ownershiprole', create_type=False),
         nullable=False,
         server_default='RESPONSIBLE',
     ))
@@ -104,17 +84,8 @@ def upgrade() -> None:
     )
 
     # ── 9A.3: Create approval_chains ─────────────────────────────────────────
-    # Create approvalentitytype enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'approvalentitytype') THEN
-                CREATE TYPE approvalentitytype AS ENUM ('SCENARIO', 'CONTRACT', 'BUDGET');
-            END IF;
-        END
-        $$;
-    """)
-
+    # approvalentitytype is new. op.create_table() with sa.Enum (no create_type=False)
+    # lets SQLAlchemy emit CREATE TYPE automatically before CREATE TABLE.
     op.create_table(
         'approval_chains',
         sa.Column('tenant_id', sa.Uuid(), nullable=False),
@@ -124,8 +95,7 @@ def upgrade() -> None:
         sa.Column('chain_name', sa.String(255), nullable=False),
         sa.Column(
             'entity_type',
-            sa.Enum('SCENARIO', 'CONTRACT', 'BUDGET',
-                    name='approvalentitytype', create_type=False),
+            sa.Enum('SCENARIO', 'CONTRACT', 'BUDGET', name='approvalentitytype'),
             nullable=False,
         ),
         sa.Column('value_threshold_min', sa.Numeric(15, 2), nullable=True),
@@ -143,19 +113,7 @@ def upgrade() -> None:
     op.create_index('ix_approval_chains_tenant_id', 'approval_chains', ['tenant_id'])
 
     # ── 9A.3: Create approval_requests ───────────────────────────────────────
-    # Create approvalstatus enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'approvalstatus') THEN
-                CREATE TYPE approvalstatus AS ENUM (
-                    'PENDING', 'IN_PROGRESS', 'APPROVED', 'REJECTED', 'WITHDRAWN'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
+    # approvalstatus is new — sa.Enum creates it automatically via op.create_table.
     op.create_table(
         'approval_requests',
         sa.Column('tenant_id', sa.Uuid(), nullable=False),
@@ -170,7 +128,7 @@ def upgrade() -> None:
         sa.Column(
             'overall_status',
             sa.Enum('PENDING', 'IN_PROGRESS', 'APPROVED', 'REJECTED', 'WITHDRAWN',
-                    name='approvalstatus', create_type=False),
+                    name='approvalstatus'),
             nullable=False,
             server_default='PENDING',
         ),
@@ -187,19 +145,7 @@ def upgrade() -> None:
     op.create_index('ix_approval_requests_entity_id', 'approval_requests', ['entity_id'])
 
     # ── 9A.3: Create approval_decisions ──────────────────────────────────────
-    # Create approvaldecisiontype enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'approvaldecisiontype') THEN
-                CREATE TYPE approvaldecisiontype AS ENUM (
-                    'APPROVED', 'REJECTED', 'APPROVED_WITH_CONDITIONS'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
+    # approvaldecisiontype is new — sa.Enum creates it automatically via op.create_table.
     op.create_table(
         'approval_decisions',
         sa.Column('tenant_id', sa.Uuid(), nullable=False),
@@ -212,7 +158,7 @@ def upgrade() -> None:
         sa.Column(
             'decision',
             sa.Enum('APPROVED', 'REJECTED', 'APPROVED_WITH_CONDITIONS',
-                    name='approvaldecisiontype', create_type=False),
+                    name='approvaldecisiontype'),
             nullable=False,
         ),
         sa.Column('conditions', sa.Text(), nullable=True),
@@ -227,32 +173,8 @@ def upgrade() -> None:
     op.create_index('ix_approval_decisions_request_id', 'approval_decisions', ['request_id'])
 
     # ── 9A.4: Create attestation_campaigns ───────────────────────────────────
-    # Create attestationcampaigntype enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'attestationcampaigntype') THEN
-                CREATE TYPE attestationcampaigntype AS ENUM (
-                    'QUARTERLY_REVIEW', 'PRE_RENEWAL', 'AD_HOC'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
-    # Create attestationcampaignstatus enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'attestationcampaignstatus') THEN
-                CREATE TYPE attestationcampaignstatus AS ENUM (
-                    'DRAFT', 'ACTIVE', 'CLOSED', 'CANCELLED'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
+    # Both attestationcampaigntype and attestationcampaignstatus are new —
+    # sa.Enum creates them automatically via op.create_table.
     op.create_table(
         'attestation_campaigns',
         sa.Column('tenant_id', sa.Uuid(), nullable=False),
@@ -263,7 +185,7 @@ def upgrade() -> None:
         sa.Column(
             'campaign_type',
             sa.Enum('QUARTERLY_REVIEW', 'PRE_RENEWAL', 'AD_HOC',
-                    name='attestationcampaigntype', create_type=False),
+                    name='attestationcampaigntype'),
             nullable=False,
         ),
         sa.Column('created_by', sa.Uuid(), nullable=False),
@@ -282,7 +204,7 @@ def upgrade() -> None:
         sa.Column(
             'status',
             sa.Enum('DRAFT', 'ACTIVE', 'CLOSED', 'CANCELLED',
-                    name='attestationcampaignstatus', create_type=False),
+                    name='attestationcampaignstatus'),
             nullable=False,
             server_default='DRAFT',
         ),
@@ -296,21 +218,9 @@ def upgrade() -> None:
     op.create_index('ix_attestation_campaigns_tenant_id', 'attestation_campaigns', ['tenant_id'])
 
     # ── 9A.4: Create attestation_responses ───────────────────────────────────
-    # Create criticalityassessment enum
-    op.execute("""
-        DO $$
-        BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'criticalityassessment') THEN
-                CREATE TYPE criticalityassessment AS ENUM (
-                    'YES_NO_ALTERNATIVE',
-                    'PARTIALLY_HAVE_ALTERNATIVES',
-                    'NO_COULD_DO_WITHOUT'
-                );
-            END IF;
-        END
-        $$;
-    """)
-
+    # accessfrequency already exists in DB — use postgresql.ENUM(create_type=False)
+    # which correctly skips type creation (unlike sa.Enum which ignores create_type=False).
+    # criticalityassessment is new — sa.Enum creates it automatically.
     op.create_table(
         'attestation_responses',
         sa.Column('tenant_id', sa.Uuid(), nullable=False),
@@ -322,14 +232,14 @@ def upgrade() -> None:
         sa.Column('respondent_id', sa.Uuid(), nullable=False),
         sa.Column(
             'usage_frequency',
-            sa.Enum('DAILY', 'WEEKLY', 'MONTHLY', 'RARELY', 'NEVER',
-                    name='accessfrequency', create_type=False),
+            ENUM('DAILY', 'WEEKLY', 'MONTHLY', 'RARELY', 'NEVER',
+                 name='accessfrequency', create_type=False),
             nullable=False,
         ),
         sa.Column(
             'is_critical',
             sa.Enum('YES_NO_ALTERNATIVE', 'PARTIALLY_HAVE_ALTERNATIVES', 'NO_COULD_DO_WITHOUT',
-                    name='criticalityassessment', create_type=False),
+                    name='criticalityassessment'),
             nullable=False,
         ),
         sa.Column('would_recommend_renewal', sa.Boolean(), nullable=True),

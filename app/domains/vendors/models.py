@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -304,7 +305,7 @@ class ProductCapability(TimestampMixin, Base):
     is_included: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,
     )
-    add_on_cost: Mapped[float | None] = mapped_column(
+    add_on_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
 

@@ -35,6 +35,7 @@ class OverlapRead(ReadBaseModel):
     potential_savings_high: Decimal | None
     is_excluded: bool
     exclusion_reason: str | None
+    exclusion_reason_type: OverlapExclusionReason | None
     last_computed_at: datetime
     created_at: datetime
 

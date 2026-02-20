@@ -101,7 +101,7 @@ class AttestationResponse(TenantScopedMixin, TimestampMixin, Base):
     usage_frequency: Mapped[AccessFrequency] = mapped_column(
         nullable=False,
     )
-    is_critical: Mapped[CriticalityAssessment] = mapped_column(
+    criticality_assessment: Mapped[CriticalityAssessment] = mapped_column(
         nullable=False,
     )
     would_recommend_renewal: Mapped[bool | None] = mapped_column(

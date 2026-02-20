@@ -10,7 +10,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.shared.enums import DepthComparison, OverlapDimension, OverlapSeverity
+from app.shared.enums import DepthComparison, OverlapDimension, OverlapExclusionReason, OverlapSeverity
 from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 
@@ -61,6 +61,9 @@ class OverlapAnalysis(TenantScopedMixin, Base):
     )
     exclusion_reason: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    exclusion_reason_type: Mapped[OverlapExclusionReason | None] = mapped_column(
+        nullable=True,
     )
     last_computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,

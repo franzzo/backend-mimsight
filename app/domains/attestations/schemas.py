@@ -65,7 +65,7 @@ class AttestationCampaignRead(ReadBaseModel):
 class AttestationResponseCreate(BaseModel):
     subscription_id: UUID
     usage_frequency: AccessFrequency
-    is_critical: CriticalityAssessment
+    criticality_assessment: CriticalityAssessment
     would_recommend_renewal: bool | None = None
     comments: str | None = None
 
@@ -79,7 +79,7 @@ class AttestationResponseRead(ReadBaseModel):
     respondent_id: UUID
     respondent_name: str | None
     usage_frequency: AccessFrequency
-    is_critical: CriticalityAssessment
+    criticality_assessment: CriticalityAssessment
     would_recommend_renewal: bool | None
     comments: str | None
     responded_at: datetime

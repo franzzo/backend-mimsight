@@ -158,7 +158,7 @@ async def submit_response(
         subscription_id=data.subscription_id,
         respondent_id=current_user.user_id,
         usage_frequency=data.usage_frequency,
-        is_critical=data.is_critical,
+        criticality_assessment=data.criticality_assessment,
         would_recommend_renewal=data.would_recommend_renewal,
         comments=data.comments,
         responded_at=_utcnow(),
@@ -181,7 +181,7 @@ async def submit_response(
             "campaign_id": str(campaign_id),
             "subscription_id": str(data.subscription_id),
             "usage_frequency": data.usage_frequency.value,
-            "is_critical": data.is_critical.value,
+            "criticality_assessment": data.criticality_assessment.value,
         },
     )
     return response
@@ -206,7 +206,7 @@ async def get_campaign_summary(
 
     for r in responses:
         freq_key = r.usage_frequency.value if hasattr(r.usage_frequency, "value") else r.usage_frequency
-        crit_key = r.is_critical.value if hasattr(r.is_critical, "value") else r.is_critical
+        crit_key = r.criticality_assessment.value if hasattr(r.criticality_assessment, "value") else r.criticality_assessment
         if freq_key in freq_counts:
             freq_counts[freq_key] += 1
         if crit_key in crit_counts:
@@ -276,7 +276,7 @@ async def get_attestation_signal(
         }
 
     freq_val = latest.usage_frequency.value if hasattr(latest.usage_frequency, "value") else latest.usage_frequency
-    crit_val = latest.is_critical.value if hasattr(latest.is_critical, "value") else latest.is_critical
+    crit_val = latest.criticality_assessment.value if hasattr(latest.criticality_assessment, "value") else latest.criticality_assessment
 
     return {
         "subscription_id": subscription_id,

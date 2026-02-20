@@ -417,6 +417,7 @@ async def exclude_overlap(
         {
             "is_excluded": True,
             "exclusion_reason": exclusion_text,
+            "exclusion_reason_type": data.reason,
         },
     )
 

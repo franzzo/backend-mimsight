@@ -111,6 +111,7 @@ class ScenarioActionRead(ReadBaseModel):
     affected_business_unit_id: UUID | None
     action_notes: str | None
     created_at: datetime
+    updated_at: datetime
     # Phase 9A: implementation tracking & ROI
     action_status: ActionStatus
     implemented_date: date | None

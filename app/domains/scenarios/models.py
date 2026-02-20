@@ -122,6 +122,9 @@ class ScenarioAction(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
+    )
     # Phase 9A: implementation tracking & ROI verification
     action_status: Mapped[ActionStatus] = mapped_column(
         nullable=False, default=ActionStatus.PENDING,
