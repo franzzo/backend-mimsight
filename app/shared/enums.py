@@ -675,3 +675,13 @@ class CriticalityAssessment(str, enum.Enum):
     YES_NO_ALTERNATIVE = "YES_NO_ALTERNATIVE"
     PARTIALLY_HAVE_ALTERNATIVES = "PARTIALLY_HAVE_ALTERNATIVES"
     NO_COULD_DO_WITHOUT = "NO_COULD_DO_WITHOUT"
+
+
+# ─── Phase 10: Benchmark Pricing Network ─────────────────────────────────────
+
+class CompanySizeBand(str, enum.Enum):
+    """Company size classification for benchmark anonymisation."""
+    SME = "SME"
+    MID = "MID"
+    LARGE = "LARGE"
+    ENTERPRISE = "ENTERPRISE"
