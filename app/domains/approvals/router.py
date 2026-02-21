@@ -19,11 +19,12 @@ from app.domains.approvals.schemas import (
     RecordDecisionRequest,
     SubmitForApprovalRequest,
 )
-from app.shared.enums import ApprovalEntityType
-from app.shared.schemas import MessageResponse
+from app.shared.enums import ApprovalEntityType, ApprovalStatus
+from app.shared.schemas import MessageResponse, PaginatedResponse
 
 approval_router = APIRouter(prefix="/approvals", tags=["approvals"])
 approval_chain_router = APIRouter(prefix="/approval-chains", tags=["approval-chains"])
+approval_request_router = APIRouter(prefix="/approval-requests", tags=["approval-requests"])
 
 
 # ─── Approval Workflow Endpoints ─────────────────────────────────────────────
@@ -108,6 +109,16 @@ async def create_chain(
     return chain
 
 
+@approval_chain_router.get("/{chain_id}", response_model=ApprovalChainRead)
+async def get_chain(
+    chain_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Get a single approval chain by ID."""
+    return await service.get_chain(session, chain_id)
+
+
 @approval_chain_router.put("/{chain_id}", response_model=ApprovalChainRead)
 async def update_chain(
     chain_id: UUID,
@@ -131,3 +142,41 @@ async def delete_chain(
     await service.delete_chain(session, chain_id, current_user)
     await session.commit()
     return MessageResponse(detail="Approval chain deleted")
+
+
+# ─── Approval Requests List ───────────────────────────────────────────────────
+
+
+@approval_request_router.get("/{request_id}", response_model=ApprovalRequestRead)
+async def get_approval_request(
+    request_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get a single approval request by ID."""
+    return await service.get_approval_request(session, request_id)
+
+
+@approval_request_router.get("", response_model=PaginatedResponse[ApprovalRequestRead])
+async def list_approval_requests(
+    status: ApprovalStatus | None = None,
+    entity_type: ApprovalEntityType | None = None,
+    entity_id: UUID | None = None,
+    assignee_id: UUID | None = None,
+    limit: int = Query(100, le=500),
+    offset: int = 0,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """List approval requests for the tenant with optional filters."""
+    items, total = await service.list_approval_requests(
+        session,
+        current_user,
+        status=status,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        requested_by=assignee_id,
+        limit=limit,
+        offset=offset,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)

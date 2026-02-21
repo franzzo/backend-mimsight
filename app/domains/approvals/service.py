@@ -282,6 +282,37 @@ async def record_decision(
     return request
 
 
+async def get_approval_request(session: AsyncSession, request_id: UUID) -> ApprovalRequest:
+    request = await repo.get_request_by_id(session, request_id)
+    if not request:
+        raise EntityNotFound("ApprovalRequest", request_id)
+    return request
+
+
+async def list_approval_requests(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    status: ApprovalStatus | None = None,
+    entity_type: ApprovalEntityType | None = None,
+    entity_id: UUID | None = None,
+    requested_by: UUID | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[ApprovalRequest], int]:
+    """List approval requests for the tenant with optional filters."""
+    return await repo.list_approval_requests(
+        session,
+        current_user.tenant_id,
+        status=status,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        requested_by=requested_by,
+        limit=limit,
+        offset=offset,
+    )
+
+
 async def get_pending_approvals(
     session: AsyncSession,
     current_user: CurrentUser,

@@ -46,8 +46,8 @@ class ApprovalChainRead(ReadBaseModel):
     tenant_id: UUID
     chain_name: str
     entity_type: ApprovalEntityType
-    value_threshold_min: Decimal | None
-    value_threshold_max: Decimal | None
+    threshold_amount: Decimal | None = Field(None, validation_alias='value_threshold_min')
+    threshold_currency: str | None = None
     is_active: bool
     steps: list[dict[str, Any]]
     created_at: datetime
@@ -67,30 +67,28 @@ class SubmitForApprovalRequest(BaseModel):
 class ApprovalDecisionRead(ReadBaseModel):
     decision_id: UUID
     request_id: UUID
-    tenant_id: UUID
     step_order: int
-    approver_id: UUID
-    approver_name: str | None
+    decided_by_id: UUID = Field(validation_alias='approver_id')
+    decided_by_name: str | None = Field(None, validation_alias='approver_name')
     decision: ApprovalDecisionType
-    conditions: str | None
-    comments: str | None
+    comment: str | None = Field(None, validation_alias='comments')
     decided_at: datetime
 
 
 class ApprovalRequestRead(ReadBaseModel):
     request_id: UUID
     tenant_id: UUID
-    chain_id: UUID
+    chain_id: UUID | None
     chain_name: str | None
     entity_type: str
     entity_id: UUID
-    requested_by: UUID
-    requester_name: str | None
+    entity_name: str | None = None
+    requested_by_id: UUID = Field(validation_alias='requested_by')
+    requested_by_name: str | None = Field(None, validation_alias='requester_name')
     current_step: int
-    overall_status: ApprovalStatus
-    submitted_at: datetime
-    completed_at: datetime | None
-    notes: str | None
+    total_steps: int
+    status: str = Field(validation_alias='overall_status')
+    expires_at: str | None = None
     decisions: list[ApprovalDecisionRead] = []
     created_at: datetime
     updated_at: datetime
