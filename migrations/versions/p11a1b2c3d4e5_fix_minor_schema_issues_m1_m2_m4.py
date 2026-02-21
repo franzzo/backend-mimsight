@@ -3,9 +3,16 @@
 Changes:
   - M1: overlap_analyses — add exclusion_reason_type enum column alongside existing
         exclusion_reason text column. Backfills from existing string data.
-  - M2: attestation_responses — rename is_critical column to criticality_assessment.
-        Repairs the silent bug where the frontend expected criticality_assessment
-        but the backend was sending is_critical (always undefined on the frontend).
+  - M2: attestation_responses — three sub-fixes:
+        (a) rename is_critical column to criticality_assessment (column-name bug)
+        (b) rename criticalityassessment enum values from the p9 placeholders
+            (YES_NO_ALTERNATIVE / PARTIALLY_HAVE_ALTERNATIVES / NO_COULD_DO_WITHOUT)
+            to the values the Python model actually uses
+            (MISSION_CRITICAL / IMPORTANT / NICE_TO_HAVE) and add NOT_NEEDED.
+        (c) replace would_recommend_renewal Boolean column with renewal_recommendation
+            enum column (renewalrecommendation type: RENEW / RENEGOTIATE / CANCEL /
+            UNSURE). Without (b) and (c) every INSERT to attestation_responses
+            would fail with a PostgreSQL invalid-enum-value error.
   - M4: scenario_actions — add updated_at TIMESTAMPTZ column for action-level
         audit trails on implementation tracking changes.
 
@@ -79,15 +86,55 @@ def upgrade() -> None:
         WHERE is_excluded = TRUE AND exclusion_reason IS NOT NULL
     """)
 
-    # ── M2: Rename is_critical → criticality_assessment in attestation_responses ──
-    # This fixes the silent bug: the frontend type expects criticality_assessment
-    # but the DB column was named is_critical, so the field was always undefined
-    # after JSON deserialization on the frontend.
+    # ── M2a: Rename is_critical → criticality_assessment ─────────────────────
+    # Fixes the silent API-contract bug: the frontend type expected criticality_assessment
+    # but the DB column was named is_critical (always undefined after deserialization).
     op.alter_column(
         'attestation_responses',
         'is_critical',
         new_column_name='criticality_assessment',
     )
+
+    # ── M2b: Update criticalityassessment enum values ─────────────────────────
+    # The p9 migration created this enum with placeholder values that were later
+    # replaced in the Python model. Rename each old value to the current one,
+    # then add the fourth value (NOT_NEEDED) which did not exist in p9.
+    # NOTE: ALTER TYPE … RENAME VALUE requires PostgreSQL ≥ 10.
+    op.execute("ALTER TYPE criticalityassessment RENAME VALUE 'YES_NO_ALTERNATIVE' TO 'MISSION_CRITICAL'")
+    op.execute("ALTER TYPE criticalityassessment RENAME VALUE 'PARTIALLY_HAVE_ALTERNATIVES' TO 'IMPORTANT'")
+    op.execute("ALTER TYPE criticalityassessment RENAME VALUE 'NO_COULD_DO_WITHOUT' TO 'NICE_TO_HAVE'")
+    op.execute("ALTER TYPE criticalityassessment ADD VALUE IF NOT EXISTS 'NOT_NEEDED'")
+
+    # ── M2c: Replace would_recommend_renewal (Boolean) with renewal_recommendation (Enum) ──
+    # The p9 migration created would_recommend_renewal as a Boolean, but the Python
+    # model defines renewal_recommendation as a RenewalRecommendation enum
+    # (RENEW / RENEGOTIATE / CANCEL / UNSURE). The model attribute name does not match
+    # the DB column name, and the type is wrong — both cause runtime failures.
+    op.execute(
+        "CREATE TYPE renewalrecommendation AS ENUM "
+        "('RENEW', 'RENEGOTIATE', 'CANCEL', 'UNSURE')"
+    )
+    op.add_column(
+        'attestation_responses',
+        sa.Column(
+            'renewal_recommendation',
+            sa.Enum(
+                'RENEW', 'RENEGOTIATE', 'CANCEL', 'UNSURE',
+                name='renewalrecommendation',
+                create_type=False,
+            ),
+            nullable=True,
+        ),
+    )
+    # Best-effort backfill: True → RENEW, False/NULL → NULL.
+    op.execute("""
+        UPDATE attestation_responses
+        SET renewal_recommendation = CASE
+            WHEN would_recommend_renewal = TRUE THEN 'RENEW'::renewalrecommendation
+            ELSE NULL
+        END
+    """)
+    op.drop_column('attestation_responses', 'would_recommend_renewal')
 
     # ── M4: Add updated_at to scenario_actions ───────────────────────────────
     # ScenarioAction gained mutable Phase 9A fields (action_status, actual_savings,
@@ -108,7 +155,33 @@ def downgrade() -> None:
     # ── M4: Remove updated_at from scenario_actions ──────────────────────────
     op.drop_column('scenario_actions', 'updated_at')
 
-    # ── M2: Rename criticality_assessment → is_critical ──────────────────────
+    # ── M2c: Restore would_recommend_renewal Boolean ─────────────────────────
+    op.add_column(
+        'attestation_responses',
+        sa.Column('would_recommend_renewal', sa.Boolean(), nullable=True),
+    )
+    # Best-effort reverse backfill: RENEW → True, anything else → NULL.
+    op.execute("""
+        UPDATE attestation_responses
+        SET would_recommend_renewal = CASE
+            WHEN renewal_recommendation = 'RENEW' THEN TRUE
+            ELSE NULL
+        END
+    """)
+    op.drop_column('attestation_responses', 'renewal_recommendation')
+    op.execute("DROP TYPE IF EXISTS renewalrecommendation")
+
+    # ── M2b: Restore criticalityassessment enum values ────────────────────────
+    # Rename the three values we changed back to their p9 originals.
+    # NOTE: PostgreSQL does not support removing enum values once added, so
+    # NOT_NEEDED cannot be dropped here. This is acceptable for downgrade in
+    # development — a fresh `alembic downgrade base && upgrade head` restores
+    # a clean state via the p9 migration which recreates the type from scratch.
+    op.execute("ALTER TYPE criticalityassessment RENAME VALUE 'MISSION_CRITICAL' TO 'YES_NO_ALTERNATIVE'")
+    op.execute("ALTER TYPE criticalityassessment RENAME VALUE 'IMPORTANT' TO 'PARTIALLY_HAVE_ALTERNATIVES'")
+    op.execute("ALTER TYPE criticalityassessment RENAME VALUE 'NICE_TO_HAVE' TO 'NO_COULD_DO_WITHOUT'")
+
+    # ── M2a: Rename criticality_assessment → is_critical ─────────────────────
     op.alter_column(
         'attestation_responses',
         'criticality_assessment',

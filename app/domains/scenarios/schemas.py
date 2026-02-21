@@ -152,15 +152,49 @@ class ActionROISummary(ApiResponseModel):
     variance_notes: str | None
 
 
+class ROISavingsMonth(ApiResponseModel):
+    """Aggregated savings for a single calendar month."""
+    month: str  # ISO format: "YYYY-MM"
+    estimated_savings: Decimal
+    actual_savings: Decimal
+    cumulative_estimated: Decimal
+    cumulative_actual: Decimal
+
+
+class ROITopScenario(ApiResponseModel):
+    """Savings summary for a single scenario, for the Top Performers list."""
+    scenario_id: UUID
+    scenario_name: str
+    estimated_annual_savings: Decimal
+    actual_savings_total: Decimal
+    actions_implemented: int
+    actions_total: int
+
+
+class ROIHighVarianceEntry(ApiResponseModel):
+    """A single action where actual vs. estimated savings diverge significantly."""
+    action_id: UUID
+    scenario_id: UUID
+    scenario_name: str
+    action_type: str
+    product_name: str | None
+    estimated_savings: Decimal
+    actual_savings: Decimal
+    variance: Decimal
+    variance_pct: Decimal
+    variance_notes: str | None
+
+
 class ROIDashboardRead(ApiResponseModel):
     """Estimated vs. actual savings across all implemented scenarios."""
     total_estimated_savings: Decimal
     total_actual_savings: Decimal
-    total_variance: Decimal
-    total_variance_pct: Decimal | None
-    implemented_action_count: int
-    pending_action_count: int
-    actions: list[ActionROISummary]
+    overall_variance_pct: Decimal | None
+    scenarios_implemented_count: int
+    actions_completed_count: int
+    savings_by_month: list[ROISavingsMonth]
+    top_performing_scenarios: list[ROITopScenario]
+    high_variance_entries: list[ROIHighVarianceEntry]
 
 
 class SavingsVarianceRead(ApiResponseModel):

@@ -672,9 +672,18 @@ class AttestationCampaignStatus(str, enum.Enum):
 
 class CriticalityAssessment(str, enum.Enum):
     """Business user assessment of subscription criticality."""
-    YES_NO_ALTERNATIVE = "YES_NO_ALTERNATIVE"
-    PARTIALLY_HAVE_ALTERNATIVES = "PARTIALLY_HAVE_ALTERNATIVES"
-    NO_COULD_DO_WITHOUT = "NO_COULD_DO_WITHOUT"
+    MISSION_CRITICAL = "MISSION_CRITICAL"
+    IMPORTANT = "IMPORTANT"
+    NICE_TO_HAVE = "NICE_TO_HAVE"
+    NOT_NEEDED = "NOT_NEEDED"
+
+
+class RenewalRecommendation(str, enum.Enum):
+    """Business user recommendation for subscription renewal."""
+    RENEW = "RENEW"
+    RENEGOTIATE = "RENEGOTIATE"
+    CANCEL = "CANCEL"
+    UNSURE = "UNSURE"
 
 
 # ─── Phase 10: Benchmark Pricing Network ─────────────────────────────────────

@@ -11,6 +11,7 @@ from app.shared.enums import (
     AttestationCampaignStatus,
     AttestationCampaignType,
     CriticalityAssessment,
+    RenewalRecommendation,
 )
 
 
@@ -66,7 +67,7 @@ class AttestationResponseCreate(BaseModel):
     subscription_id: UUID
     usage_frequency: AccessFrequency
     criticality_assessment: CriticalityAssessment
-    would_recommend_renewal: bool | None = None
+    renewal_recommendation: RenewalRecommendation | None = None
     comments: str | None = None
 
 
@@ -80,7 +81,7 @@ class AttestationResponseRead(ReadBaseModel):
     respondent_name: str | None
     usage_frequency: AccessFrequency
     criticality_assessment: CriticalityAssessment
-    would_recommend_renewal: bool | None
+    renewal_recommendation: RenewalRecommendation | None
     comments: str | None
     responded_at: datetime
 
@@ -99,9 +100,18 @@ class AttestationFrequencyBreakdown(ApiResponseModel):
 
 class AttestationCriticalityBreakdown(ApiResponseModel):
     """Count of responses per criticality assessment."""
-    yes_no_alternative: int = 0
-    partially_have_alternatives: int = 0
-    no_could_do_without: int = 0
+    mission_critical: int = 0
+    important: int = 0
+    nice_to_have: int = 0
+    not_needed: int = 0
+
+
+class AttestationRecommendationBreakdown(ApiResponseModel):
+    """Count of responses per renewal recommendation."""
+    renew: int = 0
+    renegotiate: int = 0
+    cancel: int = 0
+    unsure: int = 0
 
 
 class AttestationCampaignSummaryRead(ApiResponseModel):
@@ -114,9 +124,9 @@ class AttestationCampaignSummaryRead(ApiResponseModel):
     response_count: int
     total_recipients: int
     response_rate_pct: float | None
-    recommend_renewal_pct: float | None  # % who would recommend renewal
     usage_frequency_breakdown: AttestationFrequencyBreakdown
     criticality_breakdown: AttestationCriticalityBreakdown
+    recommendation_breakdown: AttestationRecommendationBreakdown
     responses: list[AttestationResponseRead]
 
 
@@ -128,8 +138,8 @@ class AttestationSignalRead(ApiResponseModel):
     subscription_id: UUID
     latest_campaign_id: UUID | None
     latest_campaign_name: str | None
-    responded_at: datetime | None
-    usage_frequency: str | None
-    is_critical: str | None
-    would_recommend_renewal: bool | None
-    response_count_total: int  # across all campaigns
+    last_updated: datetime | None
+    dominant_usage_frequency: str | None
+    dominant_criticality: str | None
+    dominant_recommendation: str | None
+    response_count: int  # across all campaigns

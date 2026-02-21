@@ -22,7 +22,7 @@ from app.domains.attestations.schemas import (
     AttestationResponseCreate,
 )
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import AccessFrequency, AttestationCampaignStatus, CriticalityAssessment
+from app.shared.enums import AccessFrequency, AttestationCampaignStatus, CriticalityAssessment, RenewalRecommendation
 
 
 def _utcnow() -> datetime:
@@ -51,6 +51,14 @@ async def get_campaign(
     if not campaign:
         raise EntityNotFound("AttestationCampaign", campaign_id)
     return campaign
+
+
+async def list_responses(
+    session: AsyncSession,
+    campaign_id: UUID,
+) -> list[AttestationResponse]:
+    """Return all attestation responses for a given campaign."""
+    return await repo.list_responses_for_campaign(session, campaign_id)
 
 
 async def create_campaign(
@@ -159,7 +167,7 @@ async def submit_response(
         respondent_id=current_user.user_id,
         usage_frequency=data.usage_frequency,
         criticality_assessment=data.criticality_assessment,
-        would_recommend_renewal=data.would_recommend_renewal,
+        renewal_recommendation=data.renewal_recommendation,
         comments=data.comments,
         responded_at=_utcnow(),
     )
@@ -201,24 +209,18 @@ async def get_campaign_summary(
 
     freq_counts = {f.value: 0 for f in AccessFrequency}
     crit_counts = {c.value: 0 for c in CriticalityAssessment}
-    recommend_count = 0
-    recommend_total = 0
+    rec_counts = {r.value: 0 for r in RenewalRecommendation}
 
     for r in responses:
         freq_key = r.usage_frequency.value if hasattr(r.usage_frequency, "value") else r.usage_frequency
         crit_key = r.criticality_assessment.value if hasattr(r.criticality_assessment, "value") else r.criticality_assessment
+        rec_key = r.renewal_recommendation.value if hasattr(r.renewal_recommendation, "value") else r.renewal_recommendation
         if freq_key in freq_counts:
             freq_counts[freq_key] += 1
         if crit_key in crit_counts:
             crit_counts[crit_key] += 1
-        if r.would_recommend_renewal is not None:
-            recommend_total += 1
-            if r.would_recommend_renewal:
-                recommend_count += 1
-
-    recommend_pct = None
-    if recommend_total > 0:
-        recommend_pct = round((recommend_count / recommend_total) * 100, 1)
+        if rec_key and rec_key in rec_counts:
+            rec_counts[rec_key] += 1
 
     rate_pct = None
     if campaign.total_recipients and campaign.total_recipients > 0:
@@ -233,7 +235,6 @@ async def get_campaign_summary(
         "response_count": campaign.response_count,
         "total_recipients": campaign.total_recipients,
         "response_rate_pct": rate_pct,
-        "recommend_renewal_pct": recommend_pct,
         "usage_frequency_breakdown": {
             "daily": freq_counts.get(AccessFrequency.DAILY.value, 0),
             "weekly": freq_counts.get(AccessFrequency.WEEKLY.value, 0),
@@ -242,9 +243,16 @@ async def get_campaign_summary(
             "never": freq_counts.get(AccessFrequency.NEVER.value, 0),
         },
         "criticality_breakdown": {
-            "yes_no_alternative": crit_counts.get(CriticalityAssessment.YES_NO_ALTERNATIVE.value, 0),
-            "partially_have_alternatives": crit_counts.get(CriticalityAssessment.PARTIALLY_HAVE_ALTERNATIVES.value, 0),
-            "no_could_do_without": crit_counts.get(CriticalityAssessment.NO_COULD_DO_WITHOUT.value, 0),
+            "mission_critical": crit_counts.get(CriticalityAssessment.MISSION_CRITICAL.value, 0),
+            "important": crit_counts.get(CriticalityAssessment.IMPORTANT.value, 0),
+            "nice_to_have": crit_counts.get(CriticalityAssessment.NICE_TO_HAVE.value, 0),
+            "not_needed": crit_counts.get(CriticalityAssessment.NOT_NEEDED.value, 0),
+        },
+        "recommendation_breakdown": {
+            "renew": rec_counts.get(RenewalRecommendation.RENEW.value, 0),
+            "renegotiate": rec_counts.get(RenewalRecommendation.RENEGOTIATE.value, 0),
+            "cancel": rec_counts.get(RenewalRecommendation.CANCEL.value, 0),
+            "unsure": rec_counts.get(RenewalRecommendation.UNSURE.value, 0),
         },
         "responses": responses,
     }
@@ -268,23 +276,24 @@ async def get_attestation_signal(
             "subscription_id": subscription_id,
             "latest_campaign_id": None,
             "latest_campaign_name": None,
-            "responded_at": None,
-            "usage_frequency": None,
-            "is_critical": None,
-            "would_recommend_renewal": None,
-            "response_count_total": total_count,
+            "last_updated": None,
+            "dominant_usage_frequency": None,
+            "dominant_criticality": None,
+            "dominant_recommendation": None,
+            "response_count": total_count,
         }
 
     freq_val = latest.usage_frequency.value if hasattr(latest.usage_frequency, "value") else latest.usage_frequency
     crit_val = latest.criticality_assessment.value if hasattr(latest.criticality_assessment, "value") else latest.criticality_assessment
+    rec_val = latest.renewal_recommendation.value if hasattr(latest.renewal_recommendation, "value") else latest.renewal_recommendation
 
     return {
         "subscription_id": subscription_id,
         "latest_campaign_id": latest.campaign_id,
         "latest_campaign_name": latest.campaign.campaign_name if latest.campaign else None,
-        "responded_at": latest.responded_at,
-        "usage_frequency": freq_val,
-        "is_critical": crit_val,
-        "would_recommend_renewal": latest.would_recommend_renewal,
-        "response_count_total": total_count,
+        "last_updated": latest.responded_at,
+        "dominant_usage_frequency": freq_val,
+        "dominant_criticality": crit_val,
+        "dominant_recommendation": rec_val,
+        "response_count": total_count,
     }

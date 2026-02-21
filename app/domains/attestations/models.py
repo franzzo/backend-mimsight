@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -14,6 +14,7 @@ from app.shared.enums import (
     AttestationCampaignStatus,
     AttestationCampaignType,
     CriticalityAssessment,
+    RenewalRecommendation,
 )
 from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
@@ -104,8 +105,8 @@ class AttestationResponse(TenantScopedMixin, TimestampMixin, Base):
     criticality_assessment: Mapped[CriticalityAssessment] = mapped_column(
         nullable=False,
     )
-    would_recommend_renewal: Mapped[bool | None] = mapped_column(
-        Boolean, nullable=True,
+    renewal_recommendation: Mapped[RenewalRecommendation | None] = mapped_column(
+        nullable=True,
     )
     comments: Mapped[str | None] = mapped_column(
         Text, nullable=True,

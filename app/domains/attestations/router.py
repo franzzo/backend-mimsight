@@ -52,6 +52,32 @@ async def list_campaigns(
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
 
+@attestation_router.get(
+    "/campaigns/{campaign_id}", response_model=AttestationCampaignRead
+)
+async def get_campaign(
+    campaign_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: Get a single attestation campaign by ID."""
+    return await service.get_campaign(session, campaign_id)
+
+
+@attestation_router.get(
+    "/campaigns/{campaign_id}/responses", response_model=list[AttestationResponseRead]
+)
+async def list_campaign_responses(
+    campaign_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Phase 9A: List all responses submitted for a campaign."""
+    # get_campaign raises EntityNotFound if the campaign doesn't exist / belong to tenant
+    await service.get_campaign(session, campaign_id)
+    return await service.list_responses(session, campaign_id)
+
+
 @attestation_router.patch(
     "/campaigns/{campaign_id}", response_model=AttestationCampaignRead
 )

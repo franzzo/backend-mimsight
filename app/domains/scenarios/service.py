@@ -849,6 +849,7 @@ async def get_roi_dashboard(
     """Estimated vs. actual savings across all implemented scenario actions for a tenant."""
     from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
     from sqlalchemy import select
+    from collections import defaultdict
 
     result = await session.execute(
         select(ScenarioAction, OptimisationScenario)
@@ -857,57 +858,119 @@ async def get_roi_dashboard(
     )
     rows = result.all()
 
-    actions_summary = []
     total_estimated = Decimal("0")
     total_actual = Decimal("0")
-    implemented_count = 0
-    pending_count = 0
+    actions_completed_count = 0
+    implemented_scenario_ids: set = set()
+
+    # Keyed by (YYYY-MM) month string for savings_by_month
+    month_estimated: dict = defaultdict(lambda: Decimal("0"))
+    month_actual: dict = defaultdict(lambda: Decimal("0"))
+
+    # Keyed by scenario_id for top_performing_scenarios
+    scenario_data: dict = defaultdict(lambda: {
+        "scenario_id": None,
+        "scenario_name": "",
+        "estimated_annual_savings": Decimal("0"),
+        "actual_savings_total": Decimal("0"),
+        "actions_implemented": 0,
+        "actions_total": 0,
+    })
+
+    high_variance_entries = []
 
     for action, scenario in rows:
         estimated = action.savings_amount or Decimal("0")
         actual = action.actual_savings
+        action_type = action.action_type.value if hasattr(action.action_type, "value") else str(action.action_type)
+        sid = str(scenario.scenario_id)
 
-        if action.action_status in {ActionStatus.COMPLETED}:
-            implemented_count += 1
+        # Per-scenario totals (all actions, regardless of status)
+        scenario_data[sid]["scenario_id"] = scenario.scenario_id
+        scenario_data[sid]["scenario_name"] = scenario.scenario_name
+        scenario_data[sid]["estimated_annual_savings"] += estimated
+        scenario_data[sid]["actions_total"] += 1
+
+        variance = None
+        variance_pct = None
+
+        if action.action_status == ActionStatus.COMPLETED:
+            actions_completed_count += 1
+            implemented_scenario_ids.add(sid)
             total_estimated += estimated
             if actual is not None:
                 total_actual += actual
-        else:
-            pending_count += 1
+                scenario_data[sid]["actual_savings_total"] += actual
 
-        variance = (actual - estimated) if actual is not None else None
-        variance_pct = None
-        if variance is not None and estimated != 0:
-            variance_pct = ((variance / estimated) * 100).quantize(Decimal("0.01"))
+            scenario_data[sid]["actions_implemented"] += 1
 
-        actions_summary.append({
-            "action_id": action.action_id,
-            "scenario_id": scenario.scenario_id,
-            "scenario_name": scenario.scenario_name,
-            "action_type": action.action_type.value if hasattr(action.action_type, "value") else action.action_type,
-            "subscription_id": action.subscription_id,
-            "estimated_savings": estimated,
-            "actual_savings": actual,
-            "variance": variance,
-            "variance_pct": variance_pct,
-            "action_status": action.action_status.value if hasattr(action.action_status, "value") else action.action_status,
-            "implemented_date": action.implemented_date,
-            "variance_notes": action.variance_notes,
+            # Savings by month — group by implemented_date month
+            if action.implemented_date is not None:
+                month_key = action.implemented_date.strftime("%Y-%m")
+                month_estimated[month_key] += estimated
+                if actual is not None:
+                    month_actual[month_key] += actual
+
+            # Compute variance for high-variance detection
+            if actual is not None:
+                variance = actual - estimated
+                if estimated != 0:
+                    variance_pct = ((variance / estimated) * 100).quantize(Decimal("0.01"))
+                    if abs(variance_pct) >= Decimal("20"):
+                        high_variance_entries.append({
+                            "action_id": action.action_id,
+                            "scenario_id": scenario.scenario_id,
+                            "scenario_name": scenario.scenario_name,
+                            "action_type": action_type,
+                            "product_name": None,
+                            "estimated_savings": estimated,
+                            "actual_savings": actual,
+                            "variance": variance,
+                            "variance_pct": variance_pct,
+                            "variance_notes": action.variance_notes,
+                        })
+
+    # Overall variance
+    total_variance = total_actual - total_estimated
+    overall_variance_pct = None
+    if total_estimated != 0:
+        overall_variance_pct = ((total_variance / total_estimated) * 100).quantize(Decimal("0.01"))
+
+    # Build savings_by_month with cumulative totals, sorted chronologically
+    sorted_months = sorted(set(list(month_estimated.keys()) + list(month_actual.keys())))
+    savings_by_month = []
+    cumulative_estimated = Decimal("0")
+    cumulative_actual = Decimal("0")
+    for month in sorted_months:
+        cumulative_estimated += month_estimated[month]
+        cumulative_actual += month_actual[month]
+        savings_by_month.append({
+            "month": month,
+            "estimated_savings": month_estimated[month],
+            "actual_savings": month_actual[month],
+            "cumulative_estimated": cumulative_estimated,
+            "cumulative_actual": cumulative_actual,
         })
 
-    total_variance = total_actual - total_estimated
-    total_variance_pct = None
-    if total_estimated != 0:
-        total_variance_pct = ((total_variance / total_estimated) * 100).quantize(Decimal("0.01"))
+    # Top performing scenarios — sort by actual_savings_total desc, take top 10
+    top_performing_scenarios = sorted(
+        scenario_data.values(),
+        key=lambda s: s["actual_savings_total"],
+        reverse=True,
+    )[:10]
+
+    # High variance entries — sort by abs(variance_pct) desc
+    high_variance_entries.sort(key=lambda e: abs(e["variance_pct"]), reverse=True)
 
     return {
         "total_estimated_savings": total_estimated,
         "total_actual_savings": total_actual,
-        "total_variance": total_variance,
-        "total_variance_pct": total_variance_pct,
-        "implemented_action_count": implemented_count,
-        "pending_action_count": pending_count,
-        "actions": actions_summary,
+        "overall_variance_pct": overall_variance_pct,
+        "scenarios_implemented_count": len(implemented_scenario_ids),
+        "actions_completed_count": actions_completed_count,
+        "savings_by_month": savings_by_month,
+        "top_performing_scenarios": top_performing_scenarios,
+        "high_variance_entries": high_variance_entries,
     }
 
 
