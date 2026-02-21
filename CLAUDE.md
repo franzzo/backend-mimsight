@@ -21,8 +21,9 @@
 1. Update SQLAlchemy model (`app/domains/{domain}/models.py`)
 2. Create migration: `alembic revision --autogenerate -m "add field_name"`
 3. Review migration in `migrations/versions/`
-4. Update Pydantic schemas: `{Entity}Create`, `{Entity}Update`, `{Entity}Read`
-5. Run migration: `alembic upgrade head`
+4. **If the model uses `TenantScopedMixin`: apply RLS in the same migration** (see below)
+5. Update Pydantic schemas: `{Entity}Create`, `{Entity}Update`, `{Entity}Read`
+6. Run migration: `alembic upgrade head`
 
 **Example:**
 ```python
@@ -137,6 +138,61 @@ Need to add a field?
 ---
 
 ## Key Patterns & Conventions
+
+### RLS — Mandatory for Every TenantScopedMixin Table
+**Rule:** Every table whose model inherits `TenantScopedMixin` MUST have PostgreSQL
+Row Level Security applied in the **same migration** that creates the table.
+This is the second layer of tenant isolation (the first is `WHERE tenant_id = X` in queries).
+Omitting it means a service-layer bug can silently expose one tenant's data to another.
+
+```python
+# In upgrade() — after op.create_table(...)
+for table in ["new_table_name"]:
+    op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+    op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
+    op.execute(f"""
+        CREATE POLICY tenant_isolation_policy ON {table}
+            USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid)
+            WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+    """)
+    op.execute(f"""
+        CREATE POLICY superuser_bypass_policy ON {table}
+            FOR ALL TO mktintel
+            USING (true) WITH CHECK (true);
+    """)
+
+# In downgrade() — before op.drop_table(...)
+for table in ["new_table_name"]:
+    op.execute(f"DROP POLICY IF EXISTS superuser_bypass_policy ON {table};")
+    op.execute(f"DROP POLICY IF EXISTS tenant_isolation_policy ON {table};")
+    op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY;")
+    op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY;")
+```
+
+**Key details:**
+- `FORCE ROW LEVEL SECURITY` — blocks even the table owner; `superuser_bypass_policy TO mktintel` grants it back for migrations/seeds
+- `current_setting(..., true)` — the `true` returns NULL (not an error) when unset → zero rows visible, safe default
+- `WITH CHECK` — also blocks INSERT/UPDATE into wrong tenant's rows, not just reads
+- Reference: `migrations/versions/p12a1b2c3d4e5_rls_phase9_plus_tables.py` (canonical implementation)
+- Full rationale: `migrations/README.md`
+
+**Verification after migration:**
+```bash
+# Expect 0 rows — any row here = unprotected tenant-scoped table
+docker exec mktintel_postgres psql -U mktintel -d market_intelligence -c "
+SELECT tablename FROM pg_tables
+WHERE schemaname = 'public' AND rowsecurity = false
+  AND tablename NOT IN (
+    'alembic_version','commodities','commodity_categories','data_types',
+    'geographies','geography_regions','overlap_coverage_details',
+    'product_capabilities','product_commodity_coverages',
+    'product_datatype_coverages','product_geography_coverages',
+    'roles','tenants','vendor_products','vendors'
+  )
+ORDER BY tablename;"
+```
+
+---
 
 ### Relationships
 **All relationships use `lazy="selectin"`** for async compatibility:
@@ -282,6 +338,7 @@ alembic upgrade head
 6. **Use type hints** - All fields should have proper type annotations
 7. **Validate at boundaries** - Validate user input in Create/Update schemas
 8. **Trust relationships** - Don't validate data from internal relationships
+9. **Apply RLS in the same migration** - Any `TenantScopedMixin` table without RLS is a security gap; see the RLS section above
 
 ---
 
@@ -327,7 +384,7 @@ pytest
 
 ---
 
-**Last Updated:** 2026-02-13
+**Last Updated:** 2026-02-21
 **Architecture Version:** Hybrid Properties Pattern (Production)
 
 For questions about this architecture, refer to the commit:

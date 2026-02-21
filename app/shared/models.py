@@ -70,7 +70,35 @@ class SoftDeleteMixin:
 
 
 class TenantScopedMixin:
-    """Adds tenant_id FK — every tenant-scoped entity inherits this."""
+    """Adds tenant_id FK — every tenant-scoped entity inherits this.
+
+    SECURITY CONTRACT — RLS is mandatory for every table that uses this mixin.
+    ──────────────────────────────────────────────────────────────────────────
+    Application-level filtering (WHERE tenant_id = X) is the first layer.
+    PostgreSQL Row Level Security (RLS) is the required second layer.  A bug
+    or omission in the service layer must not silently expose one tenant's
+    data to another.
+
+    Every migration that creates a table using this mixin MUST include, in the
+    same migration file:
+
+        op.execute("ALTER TABLE <table> ENABLE ROW LEVEL SECURITY;")
+        op.execute("ALTER TABLE <table> FORCE ROW LEVEL SECURITY;")
+        op.execute(\"\"\"
+            CREATE POLICY tenant_isolation_policy ON <table>
+                USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid)
+                WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+        \"\"\")
+        op.execute(\"\"\"
+            CREATE POLICY superuser_bypass_policy ON <table>
+                FOR ALL TO mktintel
+                USING (true) WITH CHECK (true);
+        \"\"\")
+
+    See migrations/README.md for the rationale and a copy-paste helper.
+    See migrations/versions/p12a1b2c3d4e5_rls_phase9_plus_tables.py for the
+    canonical implementation applied across all Phase 9+ tables.
+    """
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         Uuid,
