@@ -282,7 +282,7 @@ class TenantVendorNote(TenantScopedMixin, Base):
 # ─── ProductCapability (Phase 4) ──────────────────────────────────────────────
 
 
-class ProductCapability(TimestampMixin, Base):
+class ProductCapability(SoftDeleteMixin, TimestampMixin, Base):
     """Product capabilities with feature details and pricing.
 
     Not tenant-scoped — part of the shared product catalogue.

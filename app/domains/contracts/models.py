@@ -534,7 +534,7 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
 # ─── SubscriptionDependency (Phase 4) ─────────────────────────────────────────
 
 
-class SubscriptionDependency(TenantScopedMixin, TimestampMixin, Base):
+class SubscriptionDependency(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Subscription dependency tracking for impact analysis.
 
     Tracks how subscriptions are used in business processes, enabling

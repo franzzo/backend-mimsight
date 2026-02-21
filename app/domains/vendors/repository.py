@@ -372,7 +372,8 @@ async def get_product_capability_by_id(
     """Get capability by ID."""
     result = await session.execute(
         select(ProductCapability).where(
-            ProductCapability.capability_id == capability_id
+            ProductCapability.capability_id == capability_id,
+            ProductCapability.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -387,10 +388,12 @@ async def list_product_capabilities(
 ) -> tuple[list[ProductCapability], int]:
     """List capabilities for a product with pagination."""
     base = select(ProductCapability).where(
-        ProductCapability.product_id == product_id
+        ProductCapability.product_id == product_id,
+        ProductCapability.deleted_at.is_(None),
     )
     count_q = select(func.count()).select_from(ProductCapability).where(
-        ProductCapability.product_id == product_id
+        ProductCapability.product_id == product_id,
+        ProductCapability.deleted_at.is_(None),
     )
     total = (await session.execute(count_q)).scalar_one()
     result = await session.execute(
@@ -418,15 +421,16 @@ async def delete_product_capability(
     session: AsyncSession,
     capability_id: UUID,
 ) -> bool:
-    """Hard delete a capability (not tenant-scoped)."""
+    """Soft delete a capability."""
     result = await session.execute(
         select(ProductCapability).where(
-            ProductCapability.capability_id == capability_id
+            ProductCapability.capability_id == capability_id,
+            ProductCapability.deleted_at.is_(None),
         )
     )
     capability = result.scalar_one_or_none()
     if capability:
-        await session.delete(capability)
+        capability.deleted_at = datetime.now(timezone.utc)
         await session.flush()
         return True
     return False

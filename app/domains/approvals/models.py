@@ -14,12 +14,12 @@ from app.shared.enums import (
     ApprovalEntityType,
     ApprovalStatus,
 )
-from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 from decimal import Decimal
 from sqlalchemy import Numeric
 
 
-class ApprovalChain(TenantScopedMixin, TimestampMixin, Base):
+class ApprovalChain(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Configurable approval chain with threshold-based routing.
 
     Defines which steps (and which approver roles at each step) are required

@@ -17,7 +17,7 @@ from app.shared.enums import (
     ScenarioStatus,
     ScenarioType,
 )
-from app.shared.models import TenantScopedMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, new_uuid, utcnow
 
 
 class OptimisationScenario(TenantScopedMixin, Base):
@@ -71,7 +71,7 @@ class OptimisationScenario(TenantScopedMixin, Base):
     )
 
 
-class ScenarioAction(TenantScopedMixin, Base):
+class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "scenario_actions"
 
     action_id: Mapped[uuid.UUID] = mapped_column(

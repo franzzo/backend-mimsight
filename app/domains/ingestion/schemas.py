@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.shared.enums import IngestionBatchStatus, IngestionMode, TemplateType
-from app.shared.schemas import ReadBaseModel
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 
 # ─── Batch ────────────────────────────────────────────────────────────────────
@@ -58,7 +58,7 @@ class DuplicateItem(BaseModel):
     resolution: str | None = None
 
 
-class DuplicateListResponse(BaseModel):
+class DuplicateListResponse(ApiResponseModel):
     batch_id: UUID
     duplicates: list[DuplicateItem]
     all_resolved: bool

@@ -8,10 +8,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import AlertStatus, MilestoneType
-from app.shared.models import TenantScopedMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, new_uuid, utcnow
 
 
-class RenewalMilestone(TenantScopedMixin, Base):
+class RenewalMilestone(SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "renewal_milestones"
     __table_args__ = (
         UniqueConstraint(

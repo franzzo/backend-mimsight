@@ -1,5 +1,6 @@
 """Repository layer for ApprovalChain, ApprovalRequest, ApprovalDecision (Phase 9A)."""
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import select
@@ -19,7 +20,10 @@ async def list_chains(
     entity_type: ApprovalEntityType | None = None,
     active_only: bool = True,
 ) -> list[ApprovalChain]:
-    stmt = select(ApprovalChain).where(ApprovalChain.tenant_id == tenant_id)
+    stmt = select(ApprovalChain).where(
+        ApprovalChain.tenant_id == tenant_id,
+        ApprovalChain.deleted_at.is_(None),
+    )
     if active_only:
         stmt = stmt.where(ApprovalChain.is_active.is_(True))
     if entity_type is not None:
@@ -32,7 +36,10 @@ async def get_chain_by_id(
     session: AsyncSession, chain_id: UUID
 ) -> ApprovalChain | None:
     result = await session.execute(
-        select(ApprovalChain).where(ApprovalChain.chain_id == chain_id)
+        select(ApprovalChain).where(
+            ApprovalChain.chain_id == chain_id,
+            ApprovalChain.deleted_at.is_(None),
+        )
     )
     return result.scalar_one_or_none()
 
@@ -50,6 +57,7 @@ async def find_matching_chain(
             ApprovalChain.tenant_id == tenant_id,
             ApprovalChain.entity_type == entity_type,
             ApprovalChain.is_active.is_(True),
+            ApprovalChain.deleted_at.is_(None),
         )
         .order_by(ApprovalChain.value_threshold_min.asc().nullsfirst())
     )
@@ -91,7 +99,7 @@ async def update_chain(
 
 
 async def delete_chain(session: AsyncSession, chain: ApprovalChain) -> None:
-    await session.delete(chain)
+    chain.deleted_at = datetime.now(timezone.utc)
     await session.flush()
 
 

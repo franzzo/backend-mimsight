@@ -3,7 +3,7 @@
 All SQL lives here.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -44,8 +44,10 @@ async def list_milestones(
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[RenewalMilestone], int]:
-    base = select(RenewalMilestone)
-    count_q = select(func.count()).select_from(RenewalMilestone)
+    base = select(RenewalMilestone).where(RenewalMilestone.deleted_at.is_(None))
+    count_q = select(func.count()).select_from(RenewalMilestone).where(
+        RenewalMilestone.deleted_at.is_(None)
+    )
 
     if contract_id:
         base = base.where(RenewalMilestone.contract_id == contract_id)
@@ -90,6 +92,7 @@ async def get_milestone_by_id(
     result = await session.execute(
         select(RenewalMilestone).where(
             RenewalMilestone.milestone_id == milestone_id,
+            RenewalMilestone.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -135,16 +138,18 @@ async def find_existing_milestone(
 async def delete_milestones_for_contract(
     session: AsyncSession, contract_id: UUID
 ) -> int:
-    """Delete all milestones for a contract (used before recomputation)."""
+    """Soft delete all pending/sent milestones for a contract (used before recomputation)."""
     result = await session.execute(
         select(RenewalMilestone).where(
             RenewalMilestone.contract_id == contract_id,
             RenewalMilestone.alert_status.in_(["PENDING", "SENT"]),
+            RenewalMilestone.deleted_at.is_(None),
         )
     )
     milestones = list(result.scalars().all())
+    now = datetime.now(timezone.utc)
     for m in milestones:
-        await session.delete(m)
+        m.deleted_at = now
     await session.flush()
     return len(milestones)
 

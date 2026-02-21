@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.shared.schemas import ReadBaseModel
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 from app.shared.enums import (
     AlertStatus,
@@ -148,6 +148,6 @@ class EscalationTrackingRead(ReadBaseModel):
 # ─── Compute Response ───────────────────────────────────────────────────────
 
 
-class ComputeResponse(BaseModel):
+class ComputeResponse(ApiResponseModel):
     milestones_created: int
     contracts_processed: int

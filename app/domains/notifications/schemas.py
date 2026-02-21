@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.shared.enums import AlertChannel, AlertPriority, DigestSchedule, NotificationStatus, NotificationType
-from app.shared.schemas import ReadBaseModel
+from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 
 VALID_SNOOZE_DAYS = {7, 14, 30}
@@ -69,10 +69,10 @@ class NotificationAcknowledge(BaseModel):
     action_notes: str | None = None
 
 
-class UnreadCountRead(BaseModel):
+class UnreadCountRead(ApiResponseModel):
     count: int
 
 
-class NotificationProcessResponse(BaseModel):
+class NotificationProcessResponse(ApiResponseModel):
     notifications_created: int
     escalations_triggered: int

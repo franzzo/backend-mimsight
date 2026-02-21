@@ -3,7 +3,7 @@
 All SQL lives here.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -832,7 +832,8 @@ async def get_subscription_dependency_by_id(
     """Get dependency by ID (RLS handles tenant scoping)."""
     result = await session.execute(
         select(SubscriptionDependency).where(
-            SubscriptionDependency.dependency_id == dependency_id
+            SubscriptionDependency.dependency_id == dependency_id,
+            SubscriptionDependency.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -847,10 +848,12 @@ async def list_subscription_dependencies(
 ) -> tuple[list[SubscriptionDependency], int]:
     """List dependencies for a subscription (RLS handles tenant scoping)."""
     base = select(SubscriptionDependency).where(
-        SubscriptionDependency.subscription_id == subscription_id
+        SubscriptionDependency.subscription_id == subscription_id,
+        SubscriptionDependency.deleted_at.is_(None),
     )
     count_q = select(func.count()).select_from(SubscriptionDependency).where(
-        SubscriptionDependency.subscription_id == subscription_id
+        SubscriptionDependency.subscription_id == subscription_id,
+        SubscriptionDependency.deleted_at.is_(None),
     )
     total = (await session.execute(count_q)).scalar_one()
     result = await session.execute(
@@ -878,15 +881,16 @@ async def delete_subscription_dependency(
     session: AsyncSession,
     dependency_id: UUID,
 ) -> bool:
-    """Hard delete a dependency (no SoftDeleteMixin on this model)."""
+    """Soft delete a dependency."""
     result = await session.execute(
         select(SubscriptionDependency).where(
-            SubscriptionDependency.dependency_id == dependency_id
+            SubscriptionDependency.dependency_id == dependency_id,
+            SubscriptionDependency.deleted_at.is_(None),
         )
     )
     dependency = result.scalar_one_or_none()
     if dependency:
-        await session.delete(dependency)
+        dependency.deleted_at = datetime.now(timezone.utc)
         await session.flush()
         return True
     return False

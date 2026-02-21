@@ -3,13 +3,13 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_session
 from app.core.security import CurrentUser, get_current_user
 from app.shared.reference_data import Commodity, CommodityCategory, Geography, GeographyRegion
+from app.shared.schemas import ApiResponseModel
 
 router = APIRouter(prefix="/reference", tags=["reference-data"])
 
@@ -17,18 +17,14 @@ router = APIRouter(prefix="/reference", tags=["reference-data"])
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 
 
-class CommodityRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class CommodityRead(ApiResponseModel):
     commodity_id: UUID
     commodity_name: str
     commodity_code: str
     category_name: str
 
 
-class GeographyRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class GeographyRead(ApiResponseModel):
     geography_id: UUID
     geography_name: str
     geography_code: str

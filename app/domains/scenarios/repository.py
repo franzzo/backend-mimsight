@@ -3,6 +3,7 @@
 All SQL lives here.
 """
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -141,7 +142,10 @@ async def list_actions_for_scenario(
 ) -> list[ScenarioAction]:
     stmt = (
         select(ScenarioAction)
-        .where(ScenarioAction.scenario_id == scenario_id)
+        .where(
+            ScenarioAction.scenario_id == scenario_id,
+            ScenarioAction.deleted_at.is_(None),
+        )
         .order_by(ScenarioAction.created_at.asc())
     )
     if bu_ids is not None:
@@ -164,6 +168,7 @@ async def get_action_by_id(
         select(ScenarioAction).where(
             ScenarioAction.action_id == action_id,
             ScenarioAction.scenario_id == scenario_id,
+            ScenarioAction.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -190,5 +195,5 @@ async def update_action(
 async def delete_action(
     session: AsyncSession, action: ScenarioAction
 ) -> None:
-    await session.delete(action)
+    action.deleted_at = datetime.now(timezone.utc)
     await session.flush()
