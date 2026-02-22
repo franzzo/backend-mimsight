@@ -295,7 +295,7 @@ class TenantVendorNote(SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    creator: Mapped["UserAccount"] = relationship(lazy="selectin")  # noqa: F821
+    creator: Mapped["UserAccount"] = relationship(foreign_keys=[created_by], lazy="selectin")  # noqa: F821
 
     @hybrid_property
     def created_by_name(self) -> str | None:
@@ -471,7 +471,7 @@ class VendorRelationshipScore(SoftDeleteMixin, TenantScopedMixin, TimestampMixin
     )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")
-    assessor: Mapped["UserAccount"] = relationship(lazy="selectin")  # noqa: F821
+    assessor: Mapped["UserAccount"] = relationship(foreign_keys=[assessed_by], lazy="selectin")  # noqa: F821
 
     @hybrid_property
     def vendor_name(self) -> str | None:

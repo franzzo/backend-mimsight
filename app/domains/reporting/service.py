@@ -870,11 +870,13 @@ async def _generate_pdf(
     *,
     bu_ids: list[UUID] | None = None,
 ) -> None:
-    """Render an HTML template with Jinja2 and convert to PDF with WeasyPrint.
+    """Render an HTML template with Jinja2 and convert to PDF via Gotenberg.
 
     BUG-3 fix: accepts ``bu_ids`` for BU-scoped report data (R-ACC-02).
     """
-    from weasyprint import HTML
+    import httpx
+
+    from app.core.config import settings
 
     tenant = await get_tenant(session, tenant_id)
     template_name = f"{report_type.value.lower()}.html"
@@ -895,8 +897,14 @@ async def _generate_pdf(
     else:
         html_content = _build_fallback_html(report_type, context)
 
-    # Run CPU-intensive PDF generation in thread pool to prevent blocking event loop
-    await asyncio.to_thread(HTML(string=html_content).write_pdf, str(file_path))
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{settings.gotenberg_url}/forms/chromium/convert/html",
+            files={"index.html": ("index.html", html_content.encode(), "text/html")},
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        file_path.write_bytes(response.content)
 
 
 async def _build_pdf_context(

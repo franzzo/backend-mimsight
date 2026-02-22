@@ -11,6 +11,7 @@ dependencies = [
     "bcrypt>=5.0.0",
     "email-validator>=2.3.0",
     "fastapi>=0.128.4",
+    "httpx>=0.28.1",
     "jinja2>=3.1.4",
     "psycopg[binary]>=3.3.2",
     "pydantic-settings>=2.12.0",
@@ -21,13 +22,11 @@ dependencies = [
     "redis>=5.0.0,<6",
     "sqlalchemy[asyncio]>=2.0.46",
     "uvicorn[standard]>=0.40.0",
-    "weasyprint>=62.0",
     "aiofiles>=25.1.0",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
 ]

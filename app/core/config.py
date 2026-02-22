@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     report_storage_path: str = "/tmp/reports"
     report_expiry_hours: int = 24
 
+    # Gotenberg PDF service
+    gotenberg_url: str = "http://localhost:3100"
+
     # CORS (Cross-Origin Resource Sharing)
     # Comma-separated list of allowed origins (e.g., "http://localhost:3000,http://127.0.0.1:3000")
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
