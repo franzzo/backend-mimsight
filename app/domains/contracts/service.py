@@ -1391,60 +1391,85 @@ async def get_ownership_directory(
     session: AsyncSession,
     tenant_id: UUID,
 ) -> dict:
-    """Build ownership directory: owner → contracts with counts and values.
+    """Build ownership directory: owner → contracts with full details.
 
-    Returns a dict with 'entries' (list of owner summaries) and
-    'unowned_contract_count'.
+    Returns a dict with 'owner_groups', 'unowned_count', and 'unowned_contracts'
+    matching the frontend OwnershipDirectoryRead schema.
     """
     from decimal import Decimal
 
     contracts, _ = await repo.list_contracts(session, limit=10000, offset=0)
     active_contracts = [c for c in contracts if c.deleted_at is None]
 
+    # Collect all user IDs that need resolution (primary + backup owners)
+    all_user_ids: set[UUID] = set()
+    for c in active_contracts:
+        if c.internal_owner_id is not None:
+            all_user_ids.add(c.internal_owner_id)
+        if c.backup_owner_id is not None:
+            all_user_ids.add(c.backup_owner_id)
+
+    # Batch-load all relevant users in a single query
+    from app.domains.tenants import repository as tenant_repo
+    users = await tenant_repo.get_users_by_ids(session, list(all_user_ids))
+    user_map = {
+        u.user_id: {
+            "name": u.full_name,
+            "email": u.email,
+            "role": u.role.role_name if u.role else None,
+        }
+        for u in users
+    }
+
+    def _build_entry(c) -> dict:
+        """Build a ContractOwnershipEntry dict for a single contract."""
+        owner_info = user_map.get(c.internal_owner_id, {}) if c.internal_owner_id else {}
+        backup_info = user_map.get(c.backup_owner_id, {}) if c.backup_owner_id else {}
+        return {
+            "contract_id": c.contract_id,
+            "contract_reference": c.contract_reference,
+            "vendor_name": c.vendor_name or "Unknown",
+            "annual_contract_value": c.annual_contract_value,
+            "currency_code": c.currency_code,
+            "internal_owner_id": c.internal_owner_id,
+            "owner_name": owner_info.get("name"),
+            "owner_email": owner_info.get("email"),
+            "owner_role": owner_info.get("role"),
+            "backup_owner_id": c.backup_owner_id,
+            "backup_owner_name": backup_info.get("name"),
+            "backup_owner_email": backup_info.get("email"),
+            "raci_assignments": [],
+        }
+
     # Group by primary owner
-    owner_map: dict[UUID, dict] = {}
-    backup_map: dict[UUID, list[UUID]] = {}
-    unowned_count = 0
+    owner_groups_map: dict[UUID, dict] = {}
+    unowned_contracts: list[dict] = []
 
     for c in active_contracts:
+        entry = _build_entry(c)
         if c.internal_owner_id is None:
-            unowned_count += 1
+            unowned_contracts.append(entry)
         else:
             oid = c.internal_owner_id
-            if oid not in owner_map:
-                owner_map[oid] = {
+            if oid not in owner_groups_map:
+                info = user_map.get(oid, {})
+                owner_groups_map[oid] = {
                     "owner_id": oid,
-                    "owner_name": None,
-                    "owned_contract_ids": [],
+                    "owner_name": info.get("name") or str(oid),
+                    "owner_email": info.get("email"),
+                    "owner_role": info.get("role"),
                     "contract_count": 0,
-                    "total_annual_value": Decimal("0"),
-                    "backup_for_contract_ids": [],
+                    "total_contract_value": Decimal("0"),
+                    "contracts": [],
                 }
-            owner_map[oid]["owned_contract_ids"].append(c.contract_id)
-            owner_map[oid]["contract_count"] += 1
-            owner_map[oid]["total_annual_value"] += c.annual_contract_value
-
-        if c.backup_owner_id is not None:
-            bid = c.backup_owner_id
-            if bid not in backup_map:
-                backup_map[bid] = []
-            backup_map[bid].append(c.contract_id)
-
-    # Attach backup mappings
-    for oid, entry in owner_map.items():
-        entry["backup_for_contract_ids"] = backup_map.get(oid, [])
-
-    # Resolve owner names in a single batch query
-    from app.domains.tenants import repository as tenant_repo
-    owner_ids = list(owner_map.keys())
-    users = await tenant_repo.get_users_by_ids(session, owner_ids)
-    user_name_map = {u.user_id: u.full_name for u in users}
-    for oid, entry in owner_map.items():
-        entry["owner_name"] = user_name_map.get(oid, str(oid))
+            owner_groups_map[oid]["contract_count"] += 1
+            owner_groups_map[oid]["total_contract_value"] += c.annual_contract_value
+            owner_groups_map[oid]["contracts"].append(entry)
 
     return {
-        "entries": list(owner_map.values()),
-        "unowned_contract_count": unowned_count,
+        "owner_groups": list(owner_groups_map.values()),
+        "unowned_count": len(unowned_contracts),
+        "unowned_contracts": unowned_contracts,
     }
 
 

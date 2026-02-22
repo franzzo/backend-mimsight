@@ -80,6 +80,13 @@ class BudgetAllocation(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base)
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     business_unit: Mapped["BusinessUnit"] = relationship(  # noqa: F821
         foreign_keys=[business_unit_id], lazy="selectin",
@@ -99,7 +106,7 @@ class BudgetAllocation(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base)
         return self.approver.full_name if self.approver else None
 
 
-class SpendForecast(TimestampMixin, TenantScopedMixin, Base):
+class SpendForecast(SoftDeleteMixin, TimestampMixin, TenantScopedMixin, Base):
     """Per-subscription spend forecast for a fiscal year.
 
     Computed from contract escalation terms or estimated manually.
@@ -139,6 +146,13 @@ class SpendForecast(TimestampMixin, TenantScopedMixin, Base):
     )
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     subscription: Mapped["Subscription"] = relationship(  # noqa: F821

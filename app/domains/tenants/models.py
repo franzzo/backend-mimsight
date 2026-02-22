@@ -120,6 +120,13 @@ class BusinessUnit(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     tenant: Mapped["Tenant"] = relationship(
         back_populates="business_units",
@@ -187,7 +194,7 @@ class UserAccount(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     role: Mapped["Role"] = relationship(lazy="selectin")
 
 
-class TenantConfiguration(Base):
+class TenantConfiguration(TimestampMixin, Base):
     """Per-tenant configurable parameters (Section 4.3 of spec)."""
 
     __tablename__ = "tenant_configurations"
@@ -288,6 +295,13 @@ class TenantConfiguration(Base):
     # Ingestion (R-ING-04)
     data_ingestion_default_mode: Mapped[IngestionMode] = mapped_column(
         nullable=False, default=IngestionMode.APPEND,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     tenant: Mapped["Tenant"] = relationship(

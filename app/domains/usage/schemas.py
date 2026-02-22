@@ -68,6 +68,7 @@ class UtilisationSummaryRead(ReadBaseModel):
     utilisation_method: UtilisationMethod
     utilisation_pct: Decimal | None
     confidence_level: ConfidenceLevel
+    confidence_reason: str | None
     licensed_seats: int | None
     actual_users: int | None
     latest_usage_date: datetime | None
@@ -86,6 +87,7 @@ class UnderUtilisedRead(ReadBaseModel):
     utilisation_pct: Decimal
     waste_cost: Decimal
     confidence_level: ConfidenceLevel
+    confidence_reason: str | None
     licensed_seats: int | None
     actual_users: int | None
 

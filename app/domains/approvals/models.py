@@ -56,9 +56,20 @@ class ApprovalChain(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     steps: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list,
     )
+    # p17: ISO 4217 currency for value_threshold_min/max
+    threshold_currency: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
 
-class ApprovalRequest(TenantScopedMixin, TimestampMixin, Base):
+class ApprovalRequest(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """An instance of an entity being submitted through an approval chain.
 
     Tracks the current step number and overall status as approvers make decisions.
@@ -95,6 +106,13 @@ class ApprovalRequest(TenantScopedMixin, TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     chain: Mapped["ApprovalChain"] = relationship(lazy="selectin")
     requester: Mapped["UserAccount"] = relationship(  # noqa: F821
@@ -114,8 +132,15 @@ class ApprovalRequest(TenantScopedMixin, TimestampMixin, Base):
         """Denormalized requester full name."""
         return self.requester.full_name if self.requester else None
 
+    @hybrid_property
+    def total_steps(self) -> int:
+        """Total number of steps in the approval chain."""
+        if self.chain and self.chain.steps:
+            return len(self.chain.steps)
+        return 0
 
-class ApprovalDecision(TenantScopedMixin, TimestampMixin, Base):
+
+class ApprovalDecision(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """A single approver's decision at a specific step in a request."""
     __tablename__ = "approval_decisions"
 
@@ -142,6 +167,13 @@ class ApprovalDecision(TenantScopedMixin, TimestampMixin, Base):
     )
     decided_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     request: Mapped["ApprovalRequest"] = relationship(

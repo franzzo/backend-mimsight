@@ -16,10 +16,10 @@ from app.shared.enums import (
     CriticalityAssessment,
     RenewalRecommendation,
 )
-from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 
-class AttestationCampaign(TenantScopedMixin, TimestampMixin, Base):
+class AttestationCampaign(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """A campaign asking business users to attest their subscription usage.
 
     Campaigns collect structured feedback from users about how much they use
@@ -62,6 +62,10 @@ class AttestationCampaign(TenantScopedMixin, TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p19: audit field (created_by already present; add updated_by only)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     creator: Mapped["UserAccount"] = relationship(  # noqa: F821
         foreign_keys=[created_by], lazy="selectin",
@@ -83,7 +87,7 @@ class AttestationCampaign(TenantScopedMixin, TimestampMixin, Base):
         return None
 
 
-class AttestationResponse(TenantScopedMixin, TimestampMixin, Base):
+class AttestationResponse(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """A single business user's attestation for a subscription in a campaign."""
     __tablename__ = "attestation_responses"
 
@@ -113,6 +117,13 @@ class AttestationResponse(TenantScopedMixin, TimestampMixin, Base):
     )
     responded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     campaign: Mapped["AttestationCampaign"] = relationship(

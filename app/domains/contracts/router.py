@@ -137,7 +137,7 @@ async def get_clause_analysis(
 # Starlette's registration-order routing does not swallow them as UUID params.
 
 
-@contract_router.get("/ownership-directory", response_model=OwnershipDirectoryRead)
+@contract_router.get("/ownership", response_model=OwnershipDirectoryRead)
 async def get_ownership_directory(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),

@@ -58,6 +58,13 @@ class UsageRecord(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     subscription: Mapped["Subscription"] = relationship(  # noqa: F821
         back_populates="usage_records",
@@ -114,6 +121,13 @@ class UsageMetric(TenantScopedMixin, TimestampMixin, Base):
     )
     confidence_reason: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821

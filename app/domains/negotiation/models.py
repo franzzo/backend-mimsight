@@ -14,11 +14,12 @@ from app.shared.enums import (
     BatnaStrength,
     NegotiationEventType,
     OutcomeAssessment,
+    PlaybookScenarioType,
 )
-from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid
 
 
-class NegotiationPlaybook(TenantScopedMixin, TimestampMixin, Base):
+class NegotiationPlaybook(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Structured negotiation playbook with ordered action steps.
 
     Can be a system-provided template (is_template=True) or a tenant-created
@@ -33,9 +34,7 @@ class NegotiationPlaybook(TenantScopedMixin, TimestampMixin, Base):
     vendor_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("vendors.vendor_id"), nullable=True, index=True,
     )
-    scenario_type: Mapped[str] = mapped_column(
-        String(100), nullable=False,
-    )
+    scenario_type: Mapped[PlaybookScenarioType] = mapped_column(nullable=False)
     playbook_name: Mapped[str] = mapped_column(
         String(255), nullable=False,
     )
@@ -51,6 +50,13 @@ class NegotiationPlaybook(TenantScopedMixin, TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     vendor: Mapped["Vendor | None"] = relationship(lazy="selectin")  # noqa: F821
 
@@ -60,7 +66,7 @@ class NegotiationPlaybook(TenantScopedMixin, TimestampMixin, Base):
         return self.vendor.vendor_name if self.vendor else None
 
 
-class NegotiationEvent(TenantScopedMixin, TimestampMixin, Base):
+class NegotiationEvent(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Individual event in a contract negotiation lifecycle.
 
     Tracks each significant interaction — offers, counter-offers, escalations,
@@ -113,6 +119,17 @@ class NegotiationEvent(TenantScopedMixin, TimestampMixin, Base):
     linked_scenario_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("optimisation_scenarios.scenario_id"), nullable=True,
     )
+    # p17: ERM §1.1 — monetary values must carry explicit currency_code
+    currency_code: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     contract: Mapped["Contract"] = relationship(lazy="selectin")  # noqa: F821
     conductor: Mapped["UserAccount"] = relationship(  # noqa: F821
@@ -143,7 +160,7 @@ class NegotiationEvent(TenantScopedMixin, TimestampMixin, Base):
         return self.vendor_contact.contact_name if self.vendor_contact else None
 
 
-class NegotiationOutcome(TenantScopedMixin, TimestampMixin, Base):
+class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Summary of a complete negotiation cycle for a contract in a given year.
 
     Captures the headline result — financial positions, discount achieved,
@@ -202,6 +219,17 @@ class NegotiationOutcome(TenantScopedMixin, TimestampMixin, Base):
     )
     lessons_learned: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p17: ERM §1.1 — monetary values must carry explicit currency_code
+    currency_code: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     contract: Mapped["Contract"] = relationship(lazy="selectin")  # noqa: F821

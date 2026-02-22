@@ -29,6 +29,7 @@ from app.shared.enums import (
     CostComponentType,
     Criticality,
     DependencyType,
+    EscalationFlag,
     EscalationType,
     OwnershipRole,
     PaymentFrequency,
@@ -107,6 +108,13 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
     owner_name_legacy: Mapped[str | None] = mapped_column(
         String(255), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")  # noqa: F821
@@ -195,6 +203,13 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
@@ -292,6 +307,18 @@ class SubscriptionCostHistory(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # p16: persist escalation classification at cost-change time for
+    # negotiation intelligence (ABOVE_MARKET >5%, SIGNIFICANT >10%)
+    escalation_flag: Mapped[EscalationFlag | None] = mapped_column(
+        nullable=True,
+    )
+    # p19: audit field (created_by only — cost history is append-only)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     subscription: Mapped["Subscription"] = relationship(
         back_populates="cost_history",
@@ -362,6 +389,13 @@ class SubscriptionUserAssignment(
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
     business_unit: Mapped["BusinessUnit"] = relationship(lazy="selectin")  # noqa: F821
@@ -414,6 +448,13 @@ class ContractEscalationTerm(TimestampMixin, SoftDeleteMixin, TenantScopedMixin,
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     contract: Mapped["Contract"] = relationship(lazy="selectin")
 
@@ -455,6 +496,13 @@ class ContractClause(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
     source_reference: Mapped[str | None] = mapped_column(
         String(255), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     contract: Mapped["Contract"] = relationship(lazy="selectin")
@@ -512,6 +560,13 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
     )
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
@@ -581,6 +636,13 @@ class SubscriptionDependency(SoftDeleteMixin, TenantScopedMixin, TimestampMixin,
     )
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     subscription: Mapped["Subscription"] = relationship(

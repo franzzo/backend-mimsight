@@ -149,6 +149,10 @@ class CommodityCoverageRead(ReadBaseModel):
     category_name: str | None
     coverage_depth: CommodityCoverageDepth
     notes: str | None
+    created_at: datetime
+    updated_at: datetime
+    created_by: UUID | None
+    updated_by: UUID | None
 
 
 class GeographyCoverageCreate(BaseModel):
@@ -164,6 +168,10 @@ class GeographyCoverageRead(ReadBaseModel):
     geography_name: str | None
     region_name: str | None
     coverage_depth: GeographyCoverageDepth
+    created_at: datetime
+    updated_at: datetime
+    created_by: UUID | None
+    updated_by: UUID | None
 
 
 class DatatypeCoverageCreate(BaseModel):
@@ -178,6 +186,10 @@ class DatatypeCoverageRead(ReadBaseModel):
     data_type_id: UUID
     coverage_depth: DatatypeCoverageDepth
     data_type_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    created_by: UUID | None
+    updated_by: UUID | None
 
 
 class ProductCoverageRead(ReadBaseModel):
@@ -248,6 +260,8 @@ class ProductCapabilityRead(ReadBaseModel):
     vendor_name: str | None
     created_at: datetime
     updated_at: datetime
+    created_by: UUID | None
+    updated_by: UUID | None
 
 
 # ─── VendorContact (Phase 7) ─────────────────────────────────────────────────

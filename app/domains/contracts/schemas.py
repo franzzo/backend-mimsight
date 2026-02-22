@@ -127,20 +127,39 @@ class ContractOwnerUpdate(BaseModel):
     reason: str | None = Field(None, description="Reason for reassignment (audit trail)")
 
 
-class OwnershipDirectoryEntry(ApiResponseModel):
-    """A single owner's contract portfolio summary."""
-    owner_id: UUID
+class ContractOwnershipEntry(ApiResponseModel):
+    """A single contract row in the ownership directory."""
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_name: str
+    annual_contract_value: Decimal
+    currency_code: str
+    internal_owner_id: UUID | None
     owner_name: str | None
-    owned_contract_ids: list[UUID]
+    owner_email: str | None
+    owner_role: str | None
+    backup_owner_id: UUID | None
+    backup_owner_name: str | None
+    backup_owner_email: str | None
+    raci_assignments: list[dict]
+
+
+class ContractOwnerSummary(ApiResponseModel):
+    """One owner's portfolio of contracts."""
+    owner_id: UUID
+    owner_name: str
+    owner_email: str | None
+    owner_role: str | None
     contract_count: int
-    total_annual_value: Decimal
-    backup_for_contract_ids: list[UUID]  # contracts where this user is backup owner
+    total_contract_value: Decimal
+    contracts: list[ContractOwnershipEntry]
 
 
 class OwnershipDirectoryRead(ApiResponseModel):
     """Full ownership directory for a tenant."""
-    entries: list[OwnershipDirectoryEntry]
-    unowned_contract_count: int  # contracts with no internal_owner_id
+    owner_groups: list[ContractOwnerSummary]
+    unowned_count: int
+    unowned_contracts: list[ContractOwnershipEntry]
 
 
 class RaciEntry(ApiResponseModel):

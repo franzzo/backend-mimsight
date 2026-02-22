@@ -7,7 +7,7 @@ from sqlalchemy import Date, DateTime, ForeignKey, Integer, Text, UniqueConstrai
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.shared.enums import AlertStatus, MilestoneType
+from app.shared.enums import AlertStatus, MilestoneType, RenewalRiskLevel
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, new_uuid, utcnow
 
 
@@ -55,6 +55,21 @@ class RenewalMilestone(SoftDeleteMixin, TenantScopedMixin, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    # p20: ERM §1.1 — every mutable entity carries updated_at
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
+    )
+    # p16: persist risk level at milestone creation time for historical querying
+    risk_level: Mapped[RenewalRiskLevel | None] = mapped_column(
+        nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     contract: Mapped["Contract"] = relationship(  # noqa: F821

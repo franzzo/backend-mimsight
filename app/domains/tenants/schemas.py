@@ -147,6 +147,8 @@ class TenantConfigurationRead(ReadBaseModel):
     fx_rate_source: FxRateSource
     cost_visibility_executive: CostVisibilityLevel
     data_ingestion_default_mode: IngestionMode
+    created_at: datetime
+    updated_at: datetime
 
 
 # ─── Business Unit ──────────────────────────────────────────────────────────

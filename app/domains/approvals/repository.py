@@ -106,6 +106,41 @@ async def delete_chain(session: AsyncSession, chain: ApprovalChain) -> None:
 # ─── ApprovalRequest ────────────────────────────────────────────────────────
 
 
+async def list_approval_requests(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    status: ApprovalStatus | None = None,
+    entity_type: ApprovalEntityType | None = None,
+    entity_id: UUID | None = None,
+    requested_by: UUID | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[ApprovalRequest], int]:
+    """List approval requests for a tenant with optional filters."""
+    from sqlalchemy import func
+
+    stmt = select(ApprovalRequest).where(ApprovalRequest.tenant_id == tenant_id)
+    if status is not None:
+        stmt = stmt.where(ApprovalRequest.overall_status == status)
+    if entity_type is not None:
+        stmt = stmt.where(ApprovalRequest.entity_type == entity_type)
+    if entity_id is not None:
+        stmt = stmt.where(ApprovalRequest.entity_id == entity_id)
+    if requested_by is not None:
+        stmt = stmt.where(ApprovalRequest.requested_by == requested_by)
+
+    count_result = await session.execute(
+        select(func.count()).select_from(stmt.subquery())
+    )
+    total = count_result.scalar_one()
+
+    result = await session.execute(
+        stmt.order_by(ApprovalRequest.created_at.desc()).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
 async def get_request_by_id(
     session: AsyncSession, request_id: UUID
 ) -> ApprovalRequest | None:

@@ -9,10 +9,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.enums import ReportFormat, ReportStatus, ReportType
-from app.shared.models import TenantScopedMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, new_uuid, utcnow
 
 
-class ReportExport(TenantScopedMixin, Base):
+class ReportExport(SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "report_exports"
 
     export_id: Mapped[uuid.UUID] = mapped_column(
@@ -53,4 +53,11 @@ class ReportExport(TenantScopedMixin, Base):
     )
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )

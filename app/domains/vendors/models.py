@@ -96,6 +96,8 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     product_description: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # Stored as ARRAY(String) by design — PostgreSQL ARRAY(enum) has poor Alembic
+    # support. Enum validation is enforced at the Pydantic layer (VendorProductCreate).
     delivery_method: Mapped[list[str]] = mapped_column(
         ARRAY(String(50)), nullable=False,
     )
@@ -155,7 +157,7 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
 
 # ─── Coverage Mappings (foundation for overlap detection) ────────────────────
 
-class ProductCommodityCoverage(SoftDeleteMixin, Base):
+class ProductCommodityCoverage(SoftDeleteMixin, TimestampMixin, Base):
     __tablename__ = "product_commodity_coverages"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -172,6 +174,12 @@ class ProductCommodityCoverage(SoftDeleteMixin, Base):
     )
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     product: Mapped["VendorProduct"] = relationship(
@@ -193,7 +201,7 @@ class ProductCommodityCoverage(SoftDeleteMixin, Base):
         return None
 
 
-class ProductGeographyCoverage(SoftDeleteMixin, Base):
+class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
     __tablename__ = "product_geography_coverages"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -207,6 +215,12 @@ class ProductGeographyCoverage(SoftDeleteMixin, Base):
     )
     coverage_depth: Mapped[GeographyCoverageDepth] = mapped_column(
         nullable=False, default=GeographyCoverageDepth.STANDARD,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     product: Mapped["VendorProduct"] = relationship(
@@ -228,7 +242,7 @@ class ProductGeographyCoverage(SoftDeleteMixin, Base):
         return None
 
 
-class ProductDatatypeCoverage(SoftDeleteMixin, Base):
+class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
     __tablename__ = "product_datatype_coverages"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -242,6 +256,12 @@ class ProductDatatypeCoverage(SoftDeleteMixin, Base):
     )
     coverage_depth: Mapped[DatatypeCoverageDepth] = mapped_column(
         nullable=False, default=DatatypeCoverageDepth.STANDARD,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     product: Mapped["VendorProduct"] = relationship(
@@ -259,7 +279,7 @@ class ProductDatatypeCoverage(SoftDeleteMixin, Base):
 # ─── TenantVendorNote ─────────────────────────────────────────────────────────
 
 
-class TenantVendorNote(TenantScopedMixin, Base):
+class TenantVendorNote(SoftDeleteMixin, TenantScopedMixin, Base):
     """Tenant-specific notes on vendors (private per tenant)."""
     __tablename__ = "tenant_vendor_notes"
 
@@ -270,6 +290,10 @@ class TenantVendorNote(TenantScopedMixin, Base):
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("user_accounts.user_id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+    # p19: audit field (created_by already present; add updated_by only)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     creator: Mapped["UserAccount"] = relationship(lazy="selectin")  # noqa: F821
 
@@ -307,6 +331,12 @@ class ProductCapability(SoftDeleteMixin, TimestampMixin, Base):
     )
     add_on_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     product: Mapped["VendorProduct"] = relationship(lazy="selectin")
@@ -365,6 +395,13 @@ class VendorContact(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")
 
@@ -377,7 +414,7 @@ class VendorContact(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
 # ─── VendorRelationshipScore (Phase 7) ────────────────────────────────────────
 
 
-class VendorRelationshipScore(TenantScopedMixin, TimestampMixin, Base):
+class VendorRelationshipScore(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Periodic relationship health assessment for a vendor.
 
     Captures 5-dimension scoring: responsiveness, flexibility,
@@ -424,6 +461,13 @@ class VendorRelationshipScore(TenantScopedMixin, TimestampMixin, Base):
     )
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")

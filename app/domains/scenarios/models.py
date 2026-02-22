@@ -20,7 +20,7 @@ from app.shared.enums import (
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, new_uuid, utcnow
 
 
-class OptimisationScenario(TenantScopedMixin, Base):
+class OptimisationScenario(SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "optimisation_scenarios"
 
     scenario_id: Mapped[uuid.UUID] = mapped_column(
@@ -59,11 +59,19 @@ class OptimisationScenario(TenantScopedMixin, Base):
     implementation_notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p17: ERM §1.1 — monetary values must carry explicit currency_code
+    currency_code: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
+    )
+    # p19: audit field (updated_by; created_by already present above)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     actions: Mapped[list["ScenarioAction"]] = relationship(
@@ -140,6 +148,17 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
     )
     variance_notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # p17: ERM §1.1 — monetary values must carry explicit currency_code
+    currency_code: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
     scenario: Mapped["OptimisationScenario"] = relationship(

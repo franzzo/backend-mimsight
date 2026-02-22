@@ -235,6 +235,16 @@ class ScenarioType(str, enum.Enum):
     MIXED = "MIXED"
 
 
+class PlaybookScenarioType(str, enum.Enum):
+    SEAT_REDUCTION = "SEAT_REDUCTION"
+    VENDOR_CONSOLIDATION = "VENDOR_CONSOLIDATION"
+    PRODUCT_SUBSTITUTION = "PRODUCT_SUBSTITUTION"
+    CONTRACT_RENEGOTIATION = "CONTRACT_RENEGOTIATION"
+    LICENSE_DOWNGRADE = "LICENSE_DOWNGRADE"
+    MIXED = "MIXED"
+    GENERIC = "GENERIC"   # catch-all for multi-purpose / system templates
+
+
 class ScenarioActionType(str, enum.Enum):
     REDUCE_SEATS = "REDUCE_SEATS"
     CANCEL_SUBSCRIPTION = "CANCEL_SUBSCRIPTION"

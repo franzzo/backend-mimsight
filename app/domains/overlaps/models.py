@@ -11,10 +11,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import DepthComparison, OverlapDimension, OverlapExclusionReason, OverlapSeverity
-from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 
-class OverlapAnalysis(TenantScopedMixin, Base):
+class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "overlap_analyses"
 
     overlap_id: Mapped[uuid.UUID] = mapped_column(
@@ -71,6 +71,21 @@ class OverlapAnalysis(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # p20: ERM §1.1 — every mutable entity carries updated_at
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
+    )
+    # p17: ERM §1.1 — monetary values must carry explicit currency_code
+    currency_code: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     product_a: Mapped["VendorProduct"] = relationship(  # noqa: F821
         foreign_keys=[product_a_id], lazy="selectin",
@@ -107,7 +122,7 @@ class OverlapAnalysis(TenantScopedMixin, Base):
 # ─── OverlapCoverageDetail (Phase 4) ──────────────────────────────────────────
 
 
-class OverlapCoverageDetail(TimestampMixin, Base):
+class OverlapCoverageDetail(SoftDeleteMixin, TimestampMixin, Base):
     """Granular overlap details by dimension.
 
     Stores detailed overlap information for each shared item (commodity,
@@ -143,6 +158,13 @@ class OverlapCoverageDetail(TimestampMixin, Base):
     depth_comparison: Mapped[DepthComparison] = mapped_column(
         nullable=False, default=DepthComparison.NOT_COMPARABLE,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     overlap: Mapped["OverlapAnalysis"] = relationship(lazy="selectin")
 
@@ -150,7 +172,7 @@ class OverlapCoverageDetail(TimestampMixin, Base):
 # ─── OverlapCluster (Phase 4) ─────────────────────────────────────────────────
 
 
-class OverlapCluster(TenantScopedMixin, TimestampMixin, Base):
+class OverlapCluster(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Multi-product overlap clusters for 3+ subscriptions.
 
     Groups subscriptions that share commodity coverage, computing unique vs.
@@ -188,4 +210,15 @@ class OverlapCluster(TenantScopedMixin, TimestampMixin, Base):
     )
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    # p17: ERM §1.1 — monetary values must carry explicit currency_code
+    currency_code: Mapped[str | None] = mapped_column(
+        String(3), nullable=True,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )

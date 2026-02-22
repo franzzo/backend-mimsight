@@ -183,8 +183,8 @@ docker exec mktintel_postgres psql -U mktintel -d market_intelligence -c "
 SELECT tablename FROM pg_tables
 WHERE schemaname = 'public' AND rowsecurity = false
   AND tablename NOT IN (
-    'alembic_version','commodities','commodity_categories','data_types',
-    'geographies','geography_regions','overlap_coverage_details',
+    'alembic_version','benchmark_contributions','commodities','commodity_categories',
+    'data_types','geographies','geography_regions','overlap_coverage_details',
     'product_capabilities','product_commodity_coverages',
     'product_datatype_coverages','product_geography_coverages',
     'roles','tenants','vendor_products','vendors'

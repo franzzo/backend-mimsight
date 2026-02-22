@@ -11,6 +11,7 @@ from app.shared.enums import (
     BatnaStrength,
     NegotiationEventType,
     OutcomeAssessment,
+    PlaybookScenarioType,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -29,7 +30,7 @@ class PlaybookStepSchema(BaseModel):
 
 class NegotiationPlaybookCreate(BaseModel):
     vendor_id: UUID | None = None
-    scenario_type: str = Field(..., min_length=1, max_length=100)
+    scenario_type: PlaybookScenarioType
     playbook_name: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     is_template: bool = False
@@ -38,7 +39,7 @@ class NegotiationPlaybookCreate(BaseModel):
 
 class NegotiationPlaybookUpdate(BaseModel):
     vendor_id: UUID | None = None
-    scenario_type: str | None = Field(None, min_length=1, max_length=100)
+    scenario_type: PlaybookScenarioType | None = None
     playbook_name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     is_template: bool | None = None
@@ -51,7 +52,7 @@ class NegotiationPlaybookRead(ReadBaseModel):
     tenant_id: UUID
     vendor_id: UUID | None
     vendor_name: str | None
-    scenario_type: str
+    scenario_type: PlaybookScenarioType
     playbook_name: str
     description: str | None
     is_template: bool
@@ -248,7 +249,7 @@ class InstantiatedPlaybookRead(ApiResponseModel):
     """Concrete action timeline produced by applying a playbook to a contract."""
     playbook_id: UUID
     playbook_name: str
-    scenario_type: str
+    scenario_type: PlaybookScenarioType
     contract_id: UUID
     contract_reference: str | None
     contract_end_date: date | None

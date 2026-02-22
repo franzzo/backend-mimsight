@@ -58,6 +58,14 @@ class DataIngestionBatch(TenantScopedMixin, Base):
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
 
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
     # ── Processing data (transient, used during ingestion pipeline) ──────
     validated_data: Mapped[list | None] = mapped_column(
         JSONB, nullable=True, default=None,

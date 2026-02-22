@@ -4,15 +4,15 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, Numeric, String, Uuid
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.enums import FxRateProviderSource
-from app.shared.models import TenantScopedMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, new_uuid, utcnow
 
 
-class TenantFxRate(TenantScopedMixin, Base):
+class TenantFxRate(SoftDeleteMixin, TenantScopedMixin, Base):
     __tablename__ = "tenant_fx_rates"
 
     fx_rate_id: Mapped[uuid.UUID] = mapped_column(
@@ -41,4 +41,11 @@ class TenantFxRate(TenantScopedMixin, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )

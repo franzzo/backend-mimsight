@@ -26,10 +26,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import CompanySizeBand
-from app.shared.models import TenantScopedMixin, TimestampMixin, new_uuid, utcnow
+from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 
-class BenchmarkContribution(TimestampMixin, Base):
+class BenchmarkContribution(SoftDeleteMixin, TimestampMixin, Base):
     """Anonymised pricing contribution from one tenant for one product.
 
     Deliberately does NOT extend TenantScopedMixin — tenant_id is stored
@@ -104,6 +104,13 @@ class BenchmarkContribution(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "product_id", name="uq_benchmark_contribution_tenant_product"),
     )
+    # p19: audit fields (FK to user_accounts; nullable for system-generated records)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
 
@@ -120,7 +127,7 @@ class BenchmarkContribution(TimestampMixin, Base):
         return None
 
 
-class BenchmarkAggregate(TimestampMixin, Base):
+class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
     """Cross-tenant statistical aggregate for one product in one time period.
 
     Only created/exposed when contributor_count ≥ 5 (anonymity threshold).
@@ -178,6 +185,13 @@ class BenchmarkAggregate(TimestampMixin, Base):
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # p19: audit fields
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
     product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
 
@@ -194,7 +208,7 @@ class BenchmarkAggregate(TimestampMixin, Base):
         return None
 
 
-class TenantBenchmarkProfile(TenantScopedMixin, TimestampMixin, Base):
+class TenantBenchmarkProfile(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     """Per-tenant opt-in configuration and contribution consent.
 
     One row per tenant. Tracks what the tenant has consented to share and

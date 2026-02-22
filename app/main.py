@@ -37,7 +37,7 @@ from app.domains.negotiation.router import (
     negotiation_router,
     vendor_negotiation_router,
 )
-from app.domains.approvals.router import approval_chain_router, approval_router
+from app.domains.approvals.router import approval_chain_router, approval_request_router, approval_router
 from app.domains.attestations.router import attestation_router
 from app.domains.benchmarks.router import benchmark_router
 from app.shared.reference_router import router as reference_router
@@ -161,6 +161,7 @@ def create_app() -> FastAPI:
     # Phase 9A: Approval Workflows, Attestation, Contract Ownership & ROI (tenant-scoped)
     app.include_router(approval_router)
     app.include_router(approval_chain_router)
+    app.include_router(approval_request_router)
     app.include_router(attestation_router)
 
     # Phase 10: Benchmark Pricing Network — Moat 1 (tenant-scoped)

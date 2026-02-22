@@ -245,6 +245,7 @@ async def get_utilisation_summary(
                 utilisation_method=method,
                 utilisation_pct=utilisation_pct,
                 confidence_level=confidence,
+                confidence_reason=usage.confidence_reason if usage else None,
                 licensed_seats=sub.licensed_seats,
                 actual_users=sub.actual_users,
                 latest_usage_date=latest_date,
@@ -291,6 +292,7 @@ async def get_under_utilised(
                 utilisation_pct=utilisation_pct,
                 waste_cost=waste_cost,
                 confidence_level=usage.confidence_level,
+                confidence_reason=usage.confidence_reason,
                 licensed_seats=sub.licensed_seats,
                 actual_users=sub.actual_users,
             )
