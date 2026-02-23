@@ -74,9 +74,17 @@ class OptimisationScenario(SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
+    creator: Mapped["UserAccount | None"] = relationship(  # noqa: F821
+        foreign_keys=[created_by], lazy="selectin",
+    )
     actions: Mapped[list["ScenarioAction"]] = relationship(
         back_populates="scenario", lazy="selectin",
     )
+
+    @hybrid_property
+    def created_by_name(self) -> str | None:
+        """Denormalized creator name for API responses."""
+        return self.creator.full_name if self.creator else None
 
 
 class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
@@ -165,9 +173,26 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
         back_populates="actions",
         lazy="selectin",
     )
+    subscription: Mapped["Subscription | None"] = relationship(  # noqa: F821
+        foreign_keys=[subscription_id], lazy="selectin",
+    )
     implementer: Mapped["UserAccount | None"] = relationship(  # noqa: F821
         foreign_keys=[implemented_by], lazy="selectin",
     )
+
+    @hybrid_property
+    def product_name(self) -> str | None:
+        """Denormalized product name via subscription relationship."""
+        if self.subscription and self.subscription.product:
+            return self.subscription.product.product_name
+        return None
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via subscription → contract → vendor."""
+        if self.subscription and self.subscription.contract and self.subscription.contract.vendor:
+            return self.subscription.contract.vendor.vendor_name
+        return None
 
     @hybrid_property
     def implementer_name(self) -> str | None:

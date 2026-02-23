@@ -50,6 +50,7 @@ class ScenarioRead(ReadBaseModel):
     scenario_status: ScenarioStatus
     scenario_type: ScenarioType
     created_by: UUID
+    created_by_name: str | None
     current_annual_cost: Decimal
     projected_annual_cost: Decimal
     estimated_annual_savings: Decimal
@@ -100,6 +101,8 @@ class ScenarioActionRead(ReadBaseModel):
     tenant_id: UUID
     action_type: ScenarioActionType
     subscription_id: UUID
+    product_name: str | None
+    vendor_name: str | None
     current_cost: Decimal
     proposed_cost: Decimal
     savings_amount: Decimal
