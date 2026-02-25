@@ -93,6 +93,7 @@ async def create_scenario(
     """Create a new optimisation scenario. Permission: R-ACC-04."""
     scenario = await service.create_scenario(session, body, current_user)
     await session.commit()
+    await session.refresh(scenario, attribute_names=["creator"])
     return scenario
 
 
@@ -183,6 +184,7 @@ async def clone_scenario(
         session, scenario_id, current_user, bu_ids=bu_ids
     )
     await session.commit()
+    await session.refresh(cloned, attribute_names=["creator"])
     return cloned
 
 
