@@ -6,49 +6,102 @@ data loading, and post-load processing.
 
 import csv
 import io
-from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import date, datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.config import settings
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound, IngestionError
 from app.core.security import CurrentUser
-from app.domains.contracts.models import Contract, Subscription, SubscriptionCostHistory
-from app.domains.usage.models import UsageRecord
-from app.domains.vendors.models import TenantVendorNote
+from app.domains.contracts.models import Contract, Subscription
 from app.domains.ingestion import repository as repo
+from app.domains.ingestion.loaders import (
+    load_business_units,
+    load_contract_enrichment,
+    load_cost_updates,
+    load_subscriptions,
+    load_subscription_dependencies,
+    load_usage_data,
+    load_vendor_contacts,
+    load_vendor_notes,
+    load_user_assignments,
+    load_vendor_relationship_scores,
+)
 from app.domains.ingestion.models import DataIngestionBatch
-from app.domains.ingestion.parsers import parse_csv_bytes, validate_headers
+from app.domains.ingestion.parsers import parse_upload_bytes, validate_headers
+from app.domains.ingestion.row_models import (
+    ValidatedBusinessUnitRow,
+    ValidatedContractEnrichmentRow,
+    ValidatedCostUpdateRow,
+    ValidatedSubscriptionRow,
+    ValidatedSubscriptionDependencyRow,
+    ValidatedUsageDataRow,
+    ValidatedVendorContactRow,
+    ValidatedVendorNoteRow,
+    ValidatedUserAssignmentRow,
+    ValidatedVendorRelationshipScoreRow,
+)
 from app.domains.ingestion.templates import (
     generate_template_csv,
     get_required_columns,
     get_template_headers,
 )
 from app.domains.ingestion.validators import (
+    validate_business_unit_rows,
+    validate_contract_enrichment_rows,
     validate_cost_update_rows,
     validate_subscription_rows,
+    validate_subscription_dependency_rows,
     validate_usage_data_rows,
+    validate_vendor_contact_rows,
     validate_vendor_notes_rows,
+    validate_user_assignment_rows,
+    validate_vendor_relationship_score_rows,
 )
-from app.shared.audit import model_to_dict, write_audit_log
+from app.domains.tenants.models import TenantConfiguration
+from app.shared.audit import write_audit_log
 from app.shared.enums import (
-    ConfidenceLevel,
-    ContractStatus,
-    CostChangeReason,
-    DataSource,
     IngestionBatchStatus,
     IngestionMode,
     SubscriptionStatus,
     TemplateType,
-    UsageType,
-    VendorNoteType,
 )
 
 
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10MB
+
+# Rows <= threshold → synchronous path; rows > threshold → async background job.
+# Configurable via INGESTION_ASYNC_THRESHOLD env var.
+ASYNC_THRESHOLD_ROWS = settings.ingestion_async_threshold
+
+
+# ─── Alembic Revision Helper ──────────────────────────────────────────────────
+
+
+async def get_current_alembic_revision(session: AsyncSession) -> str:
+    """Return the current applied Alembic migration revision.
+
+    Used to detect schema drift between upload (validate) and load in async mode.
+    """
+    result = await session.execute(text("SELECT version_num FROM alembic_version"))
+    row = result.fetchone()
+    return row[0] if row else "unknown"
+
+
+# ─── Arq Job Enqueue Helper ───────────────────────────────────────────────────
+
+
+async def _enqueue_arq_job(function_name: str, *args: object) -> None:
+    """Enqueue an arq background job via Redis."""
+    from arq.connections import create_pool, RedisSettings
+    pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+    try:
+        await pool.enqueue_job(function_name, *args)
+    finally:
+        await pool.aclose()
 
 
 # ─── Template Download ────────────────────────────────────────────────────────
@@ -57,6 +110,29 @@ MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10MB
 def get_template(template_type: TemplateType) -> str:
     """Generate CSV template content for download."""
     return generate_template_csv(template_type)
+
+
+# ─── Ingestion Config (Fix 7) ─────────────────────────────────────────────────
+
+
+async def get_ingestion_config(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> dict:
+    """Return the tenant's configured default ingestion mode.
+
+    Fix 7: tenant_id comes exclusively from current_user.tenant_id (session-bound).
+    Never accepts tenant_id as a query parameter — hard security requirement.
+    Falls back to APPEND if no TenantConfiguration row exists.
+    """
+    result = await session.execute(
+        select(TenantConfiguration).where(
+            TenantConfiguration.tenant_id == current_user.tenant_id,
+        )
+    )
+    config = result.scalars().first()
+    default_mode = config.data_ingestion_default_mode if config else IngestionMode.APPEND
+    return {"default_ingestion_mode": default_mode}
 
 
 # ─── File Upload & Validation ─────────────────────────────────────────────────
@@ -82,10 +158,10 @@ async def upload_and_validate(
             f"File exceeds maximum size of {MAX_FILE_SIZE_BYTES // (1024 * 1024)}MB"
         )
 
-    # Parse CSV
-    rows, file_hash = parse_csv_bytes(file_content)
+    # Parse file (xlsx or CSV via magic-byte detection)
+    rows, file_hash = parse_upload_bytes(file_content)
     if not rows:
-        raise IngestionError("CSV file contains no data rows")
+        raise IngestionError("Uploaded file contains no data rows")
 
     # Validate headers
     expected_headers = get_template_headers(template_type)
@@ -93,7 +169,7 @@ async def upload_and_validate(
     actual_headers = list(rows[0].keys())
     header_errors = validate_headers(actual_headers, expected_headers, required_headers)
     if header_errors:
-        raise IngestionError(f"Invalid CSV headers: {'; '.join(header_errors)}")
+        raise IngestionError(f"Invalid file headers: {'; '.join(header_errors)}")
 
     # Create batch record — status=UPLOADED
     batch = DataIngestionBatch(
@@ -107,6 +183,8 @@ async def upload_and_validate(
         failed_rows=0,
         status=IngestionBatchStatus.UPLOADED,
         ingestion_mode=ingestion_mode,
+        created_by=current_user.user_id,  # Fix 1
+        updated_by=current_user.user_id,  # Fix 1
     )
     batch = await repo.create_batch(session, batch)
 
@@ -124,60 +202,108 @@ async def upload_and_validate(
         },
     )
 
-    # Transition → VALIDATING
-    batch.status = IngestionBatchStatus.VALIDATING
-    batch.started_at = datetime.now(timezone.utc)
-    await session.flush()
-
-    # Run validation — wrapped to prevent batch stuck in VALIDATING on errors
-    try:
-        if template_type == TemplateType.SUBSCRIPTIONS:
-            validated_rows, errors = await validate_subscription_rows(session, rows)
-        elif template_type == TemplateType.USAGE_DATA:
-            validated_rows, errors = await validate_usage_data_rows(session, rows)
-        elif template_type == TemplateType.VENDOR_NOTES:
-            validated_rows, errors = await validate_vendor_notes_rows(session, rows)
-        elif template_type == TemplateType.COST_UPDATE:
-            validated_rows, errors = await validate_cost_update_rows(session, rows)
-        else:
-            raise IngestionError(f"Unsupported template type: {template_type.value}")
-    except Exception:
-        batch.status = IngestionBatchStatus.FAILED
-        batch.completed_at = datetime.now(timezone.utc)
+    # ── Branch: sync vs async path based on row count ─────────────────────
+    if len(rows) <= ASYNC_THRESHOLD_ROWS:
+        # ── Synchronous path (unchanged behaviour) ─────────────────────────
+        # Transition → VALIDATING
+        batch.status = IngestionBatchStatus.VALIDATING
+        batch.started_at = datetime.now(timezone.utc)
+        batch.updated_by = current_user.user_id  # Fix 1
         await session.flush()
-        raise
 
-    # Update batch with results
-    successful = len(validated_rows)
-    failed = len({e["row_number"] for e in errors})  # unique failed rows
+        # Run validation — wrapped to prevent batch stuck in VALIDATING on errors
+        validated_rows: (
+            list[ValidatedBusinessUnitRow]
+            | list[ValidatedSubscriptionRow]
+            | list[ValidatedUsageDataRow]
+            | list[ValidatedVendorNoteRow]
+            | list[ValidatedCostUpdateRow]
+            | list[ValidatedUserAssignmentRow]
+            | list[ValidatedVendorContactRow]
+            | list[ValidatedVendorRelationshipScoreRow]
+            | list[ValidatedContractEnrichmentRow]
+            | list[ValidatedSubscriptionDependencyRow]
+        )
+        errors: list[dict]
+        try:
+            if template_type == TemplateType.BUSINESS_UNITS:
+                validated_rows, errors = await validate_business_unit_rows(session, rows)
+            elif template_type == TemplateType.SUBSCRIPTIONS:
+                validated_rows, errors = await validate_subscription_rows(session, rows)
+            elif template_type == TemplateType.USAGE_DATA:
+                validated_rows, errors = await validate_usage_data_rows(session, rows)
+            elif template_type == TemplateType.VENDOR_NOTES:
+                validated_rows, errors = await validate_vendor_notes_rows(session, rows)
+            elif template_type == TemplateType.COST_UPDATE:
+                validated_rows, errors = await validate_cost_update_rows(session, rows)
+            elif template_type == TemplateType.USER_ASSIGNMENTS:
+                validated_rows, errors = await validate_user_assignment_rows(session, rows)
+            elif template_type == TemplateType.VENDOR_CONTACTS:
+                validated_rows, errors = await validate_vendor_contact_rows(session, rows)
+            elif template_type == TemplateType.VENDOR_RELATIONSHIP_SCORES:
+                validated_rows, errors = await validate_vendor_relationship_score_rows(session, rows)
+            elif template_type == TemplateType.CONTRACT_ENRICHMENT:
+                validated_rows, errors = await validate_contract_enrichment_rows(session, rows)
+            elif template_type == TemplateType.SUBSCRIPTION_DEPENDENCIES:
+                validated_rows, errors = await validate_subscription_dependency_rows(session, rows)
+            else:
+                raise IngestionError(f"Unsupported template type: {template_type.value}")
+        except Exception:
+            batch.status = IngestionBatchStatus.FAILED
+            batch.completed_at = datetime.now(timezone.utc)
+            batch.updated_by = current_user.user_id  # Fix 1
+            await session.flush()
+            raise
 
-    batch.successful_rows = successful
-    batch.failed_rows = failed
-    batch.validated_data = validated_rows if validated_rows else None
-    batch.error_details = errors if errors else None
+        # Update batch with results
+        successful = len(validated_rows)
+        failed = len({e["row_number"] for e in errors})  # unique failed rows
 
-    # R-ING-01: reject entire batch if >50% fail
-    if len(rows) > 0 and failed / len(rows) > 0.50:
-        batch.status = IngestionBatchStatus.FAILED
-        batch.completed_at = datetime.now(timezone.utc)
+        batch.successful_rows = successful
+        batch.failed_rows = failed
+        # Serialize typed rows to JSON-safe dicts for JSONB storage
+        batch.validated_data = (
+            [r.model_dump(mode="json") for r in validated_rows] if validated_rows else None
+        )
+        batch.error_details = errors if errors else None
+
+        # R-ING-01: reject entire batch if >50% fail
+        if len(rows) > 0 and failed / len(rows) > 0.50:
+            batch.status = IngestionBatchStatus.FAILED
+            batch.completed_at = datetime.now(timezone.utc)
+        else:
+            batch.status = IngestionBatchStatus.VALIDATED
+            batch.completed_at = datetime.now(timezone.utc)
+        batch.updated_by = current_user.user_id  # Fix 1
+
+        await session.flush()
+
+        await write_audit_log(
+            session,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            action="ingestion.validate",
+            entity_type="DATA_INGESTION_BATCH",
+            entity_id=batch.batch_id,
+            new_values={
+                "status": batch.status.value,
+                "successful_rows": successful,
+                "failed_rows": failed,
+            },
+        )
+
     else:
-        batch.status = IngestionBatchStatus.VALIDATED
+        # ── Async path — enqueue background validation job ─────────────────
+        # Store raw rows in JSONB so the background job can deserialise them.
+        # validated_data stores raw dicts at this stage (pre-validation).
+        batch.validated_data = rows  # raw dicts from parser
+        batch.schema_version = await get_current_alembic_revision(session)
+        batch.job_queued_at = datetime.now(timezone.utc)
+        batch.updated_by = current_user.user_id
+        await session.flush()
 
-    await session.flush()
-
-    await write_audit_log(
-        session,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id,
-        action="ingestion.validate",
-        entity_type="DATA_INGESTION_BATCH",
-        entity_id=batch.batch_id,
-        new_values={
-            "status": batch.status.value,
-            "successful_rows": successful,
-            "failed_rows": failed,
-        },
-    )
+        # Enqueue background validation job — returns immediately
+        await _enqueue_arq_job("run_ingestion_validation", str(batch.batch_id))
 
     return batch
 
@@ -213,6 +339,7 @@ async def get_or_detect_duplicates(
         return []
 
     # Batch query optimization: collect all criteria first, then query once
+    # batch.validated_data is raw JSONB (list of dicts) — dict access is correct here
     criteria_list: list[dict] = []
     for row in batch.validated_data:
         required_keys = (
@@ -388,30 +515,64 @@ async def load_batch(
             elif resolution == "merge":
                 merge_rows[dup["row_number"]] = dup["existing_subscription_id"]
 
-    rows_to_load = [r for r in batch.validated_data if r["row_number"] not in skip_rows]
+    # Filter skipped rows from raw JSONB dicts, then deserialize to typed rows
+    raw_rows_to_load = [r for r in batch.validated_data if r["row_number"] not in skip_rows]
 
-    if batch.template_type == TemplateType.SUBSCRIPTIONS:
-        result = await _load_subscriptions(
-            session, rows_to_load, batch, current_user, merge_rows,
+    # Fix 1: pass user_id (UUID) to loaders, not the full CurrentUser object.
+    # Loaders accept user_id: UUID to support Phase 4 background job callers.
+    user_id = current_user.user_id
+
+    if batch.template_type == TemplateType.BUSINESS_UNITS:
+        bu_rows = [ValidatedBusinessUnitRow(**r) for r in raw_rows_to_load]
+        result = await load_business_units(session, bu_rows, batch, user_id)
+    elif batch.template_type == TemplateType.SUBSCRIPTIONS:
+        sub_rows = [ValidatedSubscriptionRow(**r) for r in raw_rows_to_load]
+        result = await load_subscriptions(
+            session, sub_rows, batch, user_id, merge_rows,
         )
     elif batch.template_type == TemplateType.USAGE_DATA:
-        result = await _load_usage_data(session, rows_to_load, batch, current_user)
+        usage_rows = [ValidatedUsageDataRow(**r) for r in raw_rows_to_load]
+        result = await load_usage_data(session, usage_rows, batch, user_id)
     elif batch.template_type == TemplateType.VENDOR_NOTES:
-        result = await _load_vendor_notes(session, rows_to_load, batch, current_user)
+        note_rows = [ValidatedVendorNoteRow(**r) for r in raw_rows_to_load]
+        result = await load_vendor_notes(session, note_rows, batch, user_id)
     elif batch.template_type == TemplateType.COST_UPDATE:
-        result = await _load_cost_updates(session, rows_to_load, batch, current_user)
+        cost_rows = [ValidatedCostUpdateRow(**r) for r in raw_rows_to_load]
+        result = await load_cost_updates(session, cost_rows, batch, user_id)
+    elif batch.template_type == TemplateType.USER_ASSIGNMENTS:
+        assign_rows = [ValidatedUserAssignmentRow(**r) for r in raw_rows_to_load]
+        result = await load_user_assignments(session, assign_rows, batch, user_id)
+    elif batch.template_type == TemplateType.VENDOR_CONTACTS:
+        contact_rows = [ValidatedVendorContactRow(**r) for r in raw_rows_to_load]
+        result = await load_vendor_contacts(session, contact_rows, batch, user_id)
+    elif batch.template_type == TemplateType.VENDOR_RELATIONSHIP_SCORES:
+        score_rows = [ValidatedVendorRelationshipScoreRow(**r) for r in raw_rows_to_load]
+        result = await load_vendor_relationship_scores(session, score_rows, batch, user_id)
+    elif batch.template_type == TemplateType.CONTRACT_ENRICHMENT:
+        enrichment_rows = [ValidatedContractEnrichmentRow(**r) for r in raw_rows_to_load]
+        result = await load_contract_enrichment(session, enrichment_rows, batch, user_id)
+    elif batch.template_type == TemplateType.SUBSCRIPTION_DEPENDENCIES:
+        dep_rows = [ValidatedSubscriptionDependencyRow(**r) for r in raw_rows_to_load]
+        result = await load_subscription_dependencies(session, dep_rows, batch, user_id)
     else:
         raise IngestionError(
             f"Loading for template type '{batch.template_type.value}' "
             f"is not yet implemented"
         )
 
-    # Update batch status
+    # Update batch status.
+    # Loaders use template-specific keys (e.g. vendor_contacts_skipped,
+    # notes_skipped) as well as the generic "skipped_rows".  Sum all integer
+    # values whose key ends with "_skipped" to get the total for this batch.
+    batch.skipped_rows = sum(
+        v for k, v in result.items() if k.endswith("_skipped") and isinstance(v, int)
+    )
     if batch.failed_rows > 0:
         batch.status = IngestionBatchStatus.PARTIALLY_LOADED
     else:
         batch.status = IngestionBatchStatus.FULLY_LOADED
     batch.completed_at = datetime.now(timezone.utc)
+    batch.updated_by = current_user.user_id  # Fix 1
     await session.flush()
 
     # Invalidate dashboard cache — ingested data affects all dashboards
@@ -433,352 +594,6 @@ async def load_batch(
         "status": batch.status,
         **result,
     }
-
-
-async def _load_subscriptions(
-    session: AsyncSession,
-    rows: list[dict],
-    batch: DataIngestionBatch,
-    current_user: CurrentUser,
-    merge_rows: dict[int, str] | None = None,
-) -> dict:
-    """Create contracts and subscriptions from validated rows.
-
-    Groups rows by (vendor_id, contract_start_date, contract_end_date, currency)
-    into one contract per group.
-    """
-    # FULL_REPLACE: soft-delete all existing subscriptions and contracts first
-    if batch.ingestion_mode == IngestionMode.FULL_REPLACE:
-        await _soft_delete_all_subscriptions_and_contracts(session, current_user)
-
-    contracts_created = 0
-    subs_created = 0
-    subs_updated = 0
-
-    # Group rows by contract-level key
-    contract_groups: dict[tuple, list[dict]] = {}
-    for row in rows:
-        key = (
-            row["vendor_id"],
-            row["contract_start_date"],
-            row["contract_end_date"],
-            row["currency_code"],
-        )
-        contract_groups.setdefault(key, []).append(row)
-
-    for (vendor_id_str, start_str, end_str, currency), group_rows in contract_groups.items():
-        vendor_id = UUID(vendor_id_str)
-        start_date = date.fromisoformat(start_str)
-        end_date = date.fromisoformat(end_str)
-
-        # Sum annual costs for contract-level value
-        total_annual = sum(Decimal(r["annual_cost"]) for r in group_rows)
-
-        # Contract-level fields: use majority vote across group rows
-        # This prevents silently taking first row when rows disagree
-        auto_values = [r.get("auto_renewal", False) for r in group_rows]
-        auto_renewal = auto_values.count(True) > auto_values.count(False)
-        notice_values = [r.get("notice_period_days") for r in group_rows if r.get("notice_period_days")]
-        notice_days = max(notice_values) if notice_values else None
-
-        if batch.ingestion_mode == IngestionMode.INCREMENTAL_UPDATE:
-            existing_contract = await _find_existing_contract(
-                session, vendor_id, start_date, end_date,
-            )
-            if existing_contract:
-                contract = existing_contract
-            else:
-                contract = await _create_contract(
-                    session, current_user,
-                    vendor_id=vendor_id,
-                    start_date=start_date,
-                    end_date=end_date,
-                    annual_value=total_annual,
-                    currency=currency,
-                    auto_renewal=auto_renewal,
-                    notice_days=notice_days,
-                )
-                contracts_created += 1
-        else:
-            # APPEND or FULL_REPLACE: always create new contracts
-            contract = await _create_contract(
-                session, current_user,
-                vendor_id=vendor_id,
-                start_date=start_date,
-                end_date=end_date,
-                annual_value=total_annual,
-                currency=currency,
-                auto_renewal=auto_renewal,
-                notice_days=notice_days,
-            )
-            contracts_created += 1
-
-        # Create/update subscriptions
-        _merge_rows = merge_rows or {}
-        for row in group_rows:
-            product_id = UUID(row["product_id"])
-            bu_id = UUID(row["business_unit_id"])
-            annual_cost = Decimal(row["annual_cost"])
-            licensed_seats = row.get("licensed_seats")
-            owner_id = UUID(row["internal_owner_id"]) if row.get("internal_owner_id") else None
-
-            # Handle "merge" resolution: update existing subscription
-            row_num = row["row_number"]
-            if row_num in _merge_rows:
-                existing_sub_id = UUID(_merge_rows[row_num])
-                result_obj = await session.execute(
-                    select(Subscription).where(
-                        Subscription.subscription_id == existing_sub_id,
-                    )
-                )
-                existing_sub = result_obj.scalars().first()
-                if existing_sub:
-                    await _update_subscription(
-                        session, existing_sub, current_user,
-                        annual_cost=annual_cost,
-                        licensed_seats=licensed_seats,
-                        start_date=start_date,
-                        end_date=end_date,
-                        currency=currency,
-                        owner_id=owner_id,
-                    )
-                    subs_updated += 1
-                    continue
-
-            if batch.ingestion_mode == IngestionMode.INCREMENTAL_UPDATE:
-                existing_sub = await _find_existing_subscription(
-                    session, contract.vendor_id, product_id, bu_id,
-                )
-                if existing_sub:
-                    await _update_subscription(
-                        session, existing_sub, current_user,
-                        annual_cost=annual_cost,
-                        licensed_seats=licensed_seats,
-                        start_date=start_date,
-                        end_date=end_date,
-                        currency=currency,
-                        owner_id=owner_id,
-                    )
-                    subs_updated += 1
-                    continue
-
-            await _create_subscription(
-                session, current_user,
-                contract=contract,
-                product_id=product_id,
-                bu_id=bu_id,
-                annual_cost=annual_cost,
-                currency=currency,
-                licensed_seats=licensed_seats,
-                start_date=start_date,
-                end_date=end_date,
-                owner_id=owner_id,
-            )
-            subs_created += 1
-
-    # Post-load processing (synchronous for now)
-    # Collect all contract IDs touched during loading
-    touched_contract_ids: set[UUID] = set()
-    for (vendor_id_str, start_str, end_str, currency), group_rows in contract_groups.items():
-        vendor_id = UUID(vendor_id_str)
-        start_d = date.fromisoformat(start_str)
-        end_d = date.fromisoformat(end_str)
-        existing = await _find_existing_contract(session, vendor_id, start_d, end_d)
-        if existing:
-            touched_contract_ids.add(existing.contract_id)
-
-    # Recompute renewal milestones for touched contracts (delegated to renewal engine)
-    from app.domains.renewals.service import recompute_contract_milestones
-
-    for cid in touched_contract_ids:
-        await recompute_contract_milestones(session, cid, current_user)
-
-    # TODO: Trigger overlap recomputation after ingestion (POST /overlaps/compute)
-
-    return {
-        "contracts_created": contracts_created,
-        "subscriptions_created": subs_created,
-        "subscriptions_updated": subs_updated,
-    }
-
-
-# ─── Usage Data Loading ───────────────────────────────────────────────────────
-
-
-async def _load_usage_data(
-    session: AsyncSession,
-    rows: list[dict],
-    batch: DataIngestionBatch,
-    current_user: CurrentUser,
-) -> dict:
-    """Load validated usage data rows into UsageRecord table.
-
-    Requires matching vendor+product+BU to an existing active subscription.
-    """
-    records_created = 0
-
-    for row in rows:
-        product_id = UUID(row["product_id"])
-        bu_id = UUID(row["business_unit_id"])
-        vendor_id = UUID(row["vendor_id"])
-
-        # Find the subscription that this usage record belongs to
-        sub = await _find_existing_subscription(session, vendor_id, product_id, bu_id)
-        if not sub:
-            continue  # Skip rows with no matching subscription
-
-        usage_value = Decimal(row["usage_value"])
-        licensed_cap = Decimal(row["licensed_capacity"]) if row.get("licensed_capacity") else None
-        utilisation = None
-        if licensed_cap and licensed_cap > 0:
-            utilisation = (usage_value / licensed_cap * 100).quantize(Decimal("0.01"))
-
-        record = UsageRecord(
-            tenant_id=current_user.tenant_id,
-            subscription_id=sub.subscription_id,
-            period_start=date.fromisoformat(row["period_start"]),
-            period_end=date.fromisoformat(row["period_end"]),
-            usage_type=UsageType(row["usage_type"]),
-            usage_value=usage_value,
-            licensed_capacity=licensed_cap,
-            utilisation_pct=utilisation,
-            data_source=DataSource(row["data_source"]),
-            confidence_level=ConfidenceLevel(row.get("confidence_level", "MEDIUM")),
-            notes=row.get("notes"),
-        )
-        session.add(record)
-        records_created += 1
-
-        await write_audit_log(
-            session,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
-            action="usage_record.create",
-            entity_type="USAGE_RECORD",
-            entity_id=record.usage_record_id,
-            new_values={
-                "subscription_id": str(sub.subscription_id),
-                "usage_type": row["usage_type"],
-                "usage_value": str(usage_value),
-            },
-        )
-
-    await session.flush()
-    return {"records_created": records_created}
-
-
-# ─── Vendor Notes Loading ────────────────────────────────────────────────────
-
-
-async def _load_vendor_notes(
-    session: AsyncSession,
-    rows: list[dict],
-    batch: DataIngestionBatch,
-    current_user: CurrentUser,
-) -> dict:
-    """Load validated vendor notes rows into TenantVendorNote table."""
-    notes_created = 0
-
-    for row in rows:
-        vendor_id = UUID(row["vendor_id"])
-
-        note = TenantVendorNote(
-            tenant_id=current_user.tenant_id,
-            vendor_id=vendor_id,
-            note_type=VendorNoteType(row["note_type"]),
-            note_content=row["note_content"],
-            created_by=current_user.user_id,
-        )
-        session.add(note)
-        notes_created += 1
-
-        await write_audit_log(
-            session,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
-            action="vendor_note.create",
-            entity_type="TENANT_VENDOR_NOTE",
-            entity_id=note.note_id,
-            new_values={
-                "vendor_id": str(vendor_id),
-                "note_type": row["note_type"],
-            },
-        )
-
-    await session.flush()
-    return {"notes_created": notes_created}
-
-
-# ─── Cost Update Loading ─────────────────────────────────────────────────────
-
-
-async def _load_cost_updates(
-    session: AsyncSession,
-    rows: list[dict],
-    batch: DataIngestionBatch,
-    current_user: CurrentUser,
-) -> dict:
-    """Load validated cost update rows.
-
-    Finds existing subscription by vendor+product+BU and creates
-    a SubscriptionCostHistory entry, updating the subscription's annual_cost.
-    """
-    records_created = 0
-    subs_updated = 0
-
-    for row in rows:
-        vendor_id = UUID(row["vendor_id"])
-        product_id = UUID(row["product_id"])
-        bu_id = UUID(row["business_unit_id"])
-
-        sub = await _find_existing_subscription(session, vendor_id, product_id, bu_id)
-        if not sub:
-            continue  # Skip rows with no matching subscription
-
-        new_cost = Decimal(row["annual_cost"])
-        old_cost = sub.annual_cost
-        change_reason_str = row.get("change_reason")
-        change_reason = CostChangeReason(change_reason_str) if change_reason_str else CostChangeReason.SCOPE_CHANGE
-
-        change_pct = None
-        if old_cost and old_cost > 0:
-            change_pct = ((new_cost - old_cost) / old_cost * 100).quantize(Decimal("0.01"))
-
-        history = SubscriptionCostHistory(
-            tenant_id=current_user.tenant_id,
-            subscription_id=sub.subscription_id,
-            period_start=date.fromisoformat(row["period_start"]),
-            period_end=date.fromisoformat(row["period_end"]),
-            annual_cost=new_cost,
-            currency_code=row["currency_code"],
-            change_reason=change_reason,
-            change_percentage=change_pct,
-            notes=row.get("notes"),
-        )
-        session.add(history)
-        records_created += 1
-
-        # Update the subscription's current cost
-        old_values = model_to_dict(sub)
-        sub.annual_cost = new_cost
-        sub.currency_code = row["currency_code"]
-        sub.per_seat_cost = _compute_per_seat_cost(new_cost, sub.licensed_seats)
-        await session.flush()
-        subs_updated += 1
-
-        await write_audit_log(
-            session,
-            tenant_id=current_user.tenant_id,
-            user_id=current_user.user_id,
-            action="subscription.cost_update",
-            entity_type="SUBSCRIPTION",
-            entity_id=sub.subscription_id,
-            old_values=old_values,
-            new_values=model_to_dict(sub),
-        )
-
-    await session.flush()
-    return {"cost_records_created": records_created, "subscriptions_updated": subs_updated}
 
 
 # ─── Error Report ─────────────────────────────────────────────────────────────
@@ -805,6 +620,27 @@ async def get_error_report_csv(
         writer.writerow({k: error.get(k, "") for k in fieldnames})
 
     return output.getvalue()
+
+
+async def get_validation_errors_json(
+    session: AsyncSession,
+    batch_id: UUID,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """Return validation errors as a paginated JSON structure for inline UI display."""
+    batch = await _get_batch(session, batch_id)
+    errors: list[dict] = batch.error_details or []
+    total = len(errors)
+    page = errors[offset: offset + limit]
+    fields = ["row_number", "field_name", "error_type", "expected_format", "actual_value", "error_message"]
+    return {
+        "batch_id": batch_id,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "errors": [{k: str(e.get(k, "")) for k in fields} for e in page],
+    }
 
 
 # ─── Batch Queries ────────────────────────────────────────────────────────────
@@ -843,280 +679,3 @@ async def _get_batch(session: AsyncSession, batch_id: UUID) -> DataIngestionBatc
     if not batch:
         raise EntityNotFound("DataIngestionBatch", batch_id)
     return batch
-
-
-def _compute_notice_deadline(end_date: date, notice_days: int | None) -> date | None:
-    if notice_days and notice_days > 0:
-        return end_date - timedelta(days=notice_days)
-    return None
-
-
-def _compute_per_seat_cost(annual_cost: Decimal, seats: int | None) -> Decimal | None:
-    if seats and seats > 0:
-        return (annual_cost / Decimal(seats)).quantize(Decimal("0.01"))
-    return None
-
-
-async def _create_contract(
-    session: AsyncSession,
-    current_user: CurrentUser,
-    *,
-    vendor_id: UUID,
-    start_date: date,
-    end_date: date,
-    annual_value: Decimal,
-    currency: str,
-    auto_renewal: bool,
-    notice_days: int | None,
-) -> Contract:
-    contract = Contract(
-        tenant_id=current_user.tenant_id,
-        vendor_id=vendor_id,
-        contract_status=ContractStatus.ACTIVE,
-        contract_start_date=start_date,
-        contract_end_date=end_date,
-        annual_contract_value=annual_value,
-        currency_code=currency,
-        auto_renewal=auto_renewal,
-        notice_period_days=notice_days,
-        notice_deadline_date=_compute_notice_deadline(end_date, notice_days),
-    )
-    session.add(contract)
-    await session.flush()
-
-    await write_audit_log(
-        session,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id,
-        action="contract.create",
-        entity_type="CONTRACT",
-        entity_id=contract.contract_id,
-        new_values=model_to_dict(contract),
-    )
-    return contract
-
-
-async def _create_subscription(
-    session: AsyncSession,
-    current_user: CurrentUser,
-    *,
-    contract: Contract,
-    product_id: UUID,
-    bu_id: UUID,
-    annual_cost: Decimal,
-    currency: str,
-    licensed_seats: int | None,
-    start_date: date,
-    end_date: date,
-    owner_id: UUID | None,
-) -> Subscription:
-    sub = Subscription(
-        tenant_id=current_user.tenant_id,
-        contract_id=contract.contract_id,
-        product_id=product_id,
-        business_unit_id=bu_id,
-        subscription_status=SubscriptionStatus.ACTIVE,
-        licensed_seats=licensed_seats,
-        annual_cost=annual_cost,
-        currency_code=currency,
-        per_seat_cost=_compute_per_seat_cost(annual_cost, licensed_seats),
-        start_date=start_date,
-        end_date=end_date,
-        internal_owner_id=owner_id,
-    )
-    session.add(sub)
-    await session.flush()
-
-    # Create initial cost history entry
-    history = SubscriptionCostHistory(
-        tenant_id=current_user.tenant_id,
-        subscription_id=sub.subscription_id,
-        period_start=start_date,
-        period_end=end_date,
-        annual_cost=annual_cost,
-        currency_code=currency,
-        change_reason=CostChangeReason.NEW,
-    )
-    session.add(history)
-    await session.flush()
-
-    await write_audit_log(
-        session,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id,
-        action="subscription.create",
-        entity_type="SUBSCRIPTION",
-        entity_id=sub.subscription_id,
-        new_values=model_to_dict(sub),
-    )
-    return sub
-
-
-async def _update_subscription(
-    session: AsyncSession,
-    sub: Subscription,
-    current_user: CurrentUser,
-    *,
-    annual_cost: Decimal,
-    licensed_seats: int | None,
-    start_date: date,
-    end_date: date,
-    currency: str,
-    owner_id: UUID | None,
-) -> Subscription:
-    old = model_to_dict(sub)
-    old_cost = sub.annual_cost
-
-    sub.annual_cost = annual_cost
-    sub.licensed_seats = licensed_seats
-    sub.per_seat_cost = _compute_per_seat_cost(annual_cost, licensed_seats)
-    sub.start_date = start_date
-    sub.end_date = end_date
-    sub.currency_code = currency
-    sub.internal_owner_id = owner_id
-    await session.flush()
-
-    # Cost history if cost changed
-    if old_cost != annual_cost:
-        change_pct = None
-        if old_cost and old_cost > 0:
-            change_pct = ((annual_cost - old_cost) / old_cost * 100).quantize(
-                Decimal("0.01")
-            )
-        history = SubscriptionCostHistory(
-            tenant_id=current_user.tenant_id,
-            subscription_id=sub.subscription_id,
-            period_start=start_date,
-            period_end=end_date,
-            annual_cost=annual_cost,
-            currency_code=currency,
-            change_reason=CostChangeReason.SCOPE_CHANGE,
-            change_percentage=change_pct,
-        )
-        session.add(history)
-        await session.flush()
-
-    await write_audit_log(
-        session,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id,
-        action="subscription.update",
-        entity_type="SUBSCRIPTION",
-        entity_id=sub.subscription_id,
-        old_values=old,
-        new_values=model_to_dict(sub),
-    )
-    return sub
-
-
-async def _find_existing_contract(
-    session: AsyncSession,
-    vendor_id: UUID,
-    start_date: date,
-    end_date: date,
-) -> Contract | None:
-    result = await session.execute(
-        select(Contract).where(
-            Contract.deleted_at.is_(None),
-            Contract.vendor_id == vendor_id,
-            Contract.contract_start_date == start_date,
-            Contract.contract_end_date == end_date,
-        )
-    )
-    return result.scalars().first()
-
-
-async def _find_existing_subscription(
-    session: AsyncSession,
-    vendor_id: UUID,
-    product_id: UUID,
-    bu_id: UUID,
-) -> Subscription | None:
-    """Find existing active subscription matching vendor+product+BU."""
-    result = await session.execute(
-        select(Subscription).where(
-            Subscription.deleted_at.is_(None),
-            Subscription.subscription_status == SubscriptionStatus.ACTIVE,
-            Subscription.product_id == product_id,
-            Subscription.business_unit_id == bu_id,
-        ).join(
-            Contract,
-            and_(
-                Subscription.contract_id == Contract.contract_id,
-                Contract.vendor_id == vendor_id,
-                Contract.deleted_at.is_(None),
-            ),
-        )
-    )
-    return result.scalars().first()
-
-
-async def _soft_delete_all_subscriptions_and_contracts(
-    session: AsyncSession,
-    current_user: CurrentUser,
-) -> None:
-    """Soft-delete all subscriptions and their contracts for FULL_REPLACE.
-
-    Contracts are soft-deleted alongside subscriptions to prevent orphans.
-    Uses batch processing to avoid loading all records into memory at once.
-    """
-    now = datetime.now(timezone.utc)
-    batch_size = 500  # Process in batches to prevent memory issues
-
-    # Soft-delete all active subscriptions in batches
-    # Note: Always use offset=0 because after soft-delete, previous batch is excluded
-    while True:
-        result = await session.execute(
-            select(Subscription)
-            .where(Subscription.deleted_at.is_(None))
-            .limit(batch_size)
-        )
-        subs = list(result.scalars().all())
-
-        if not subs:
-            break
-
-        for sub in subs:
-            old = model_to_dict(sub)
-            sub.deleted_at = now
-            await write_audit_log(
-                session,
-                tenant_id=current_user.tenant_id,
-                user_id=current_user.user_id,
-                action="subscription.delete",
-                entity_type="SUBSCRIPTION",
-                entity_id=sub.subscription_id,
-                old_values=old,
-            )
-
-        await session.flush()
-
-    # Soft-delete all active contracts in batches (prevents orphans)
-    # Note: Always use offset=0 because after soft-delete, previous batch is excluded
-    while True:
-        result = await session.execute(
-            select(Contract)
-            .where(Contract.deleted_at.is_(None))
-            .limit(batch_size)
-        )
-        contracts = list(result.scalars().all())
-
-        if not contracts:
-            break
-
-        for contract in contracts:
-            old = model_to_dict(contract)
-            contract.deleted_at = now
-            await write_audit_log(
-                session,
-                tenant_id=current_user.tenant_id,
-                user_id=current_user.user_id,
-                action="contract.delete",
-                entity_type="CONTRACT",
-                entity_id=contract.contract_id,
-                old_values=old,
-            )
-
-        await session.flush()
-
-

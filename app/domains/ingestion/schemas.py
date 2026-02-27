@@ -89,6 +89,88 @@ class LoadResult(BaseModel):
     notes_created: int = 0
     # Cost update loading
     cost_records_created: int = 0
+    # User assignments loading
+    assignments_created: int = 0
+    assignments_updated: int = 0
+    assignments_skipped: int = 0
+    # Vendor contacts loading
+    vendor_contacts_created: int = 0
+    vendor_contacts_updated: int = 0
+    vendor_contacts_skipped: int = 0
+    # Vendor relationship scores loading
+    relationship_scores_created: int = 0
+    relationship_scores_updated: int = 0
+    # Contract enrichment loading
+    clauses_created: int = 0
+    clauses_updated: int = 0
+    clauses_skipped: int = 0
+    escalation_terms_created: int = 0
+    escalation_terms_updated: int = 0
+    escalation_terms_skipped: int = 0
+    # Subscription dependencies loading
+    dependencies_created: int = 0
+    dependencies_updated: int = 0
+    dependencies_skipped: int = 0
+    # Business unit loading
+    bu_created: int = 0
+    bu_updated: int = 0
+    bu_skipped: int = 0
+    # Warnings across all loaded rows (informational — rows still loaded)
+    warnings_count: int = 0
+    # Rows skipped due to dedup or missing subscription
+    skipped_rows: int = 0
+    # Schema drift warning (async load only — schema changed between validate and load)
+    schema_warning: str | None = None
+
+
+class BatchStatusRead(BaseModel):
+    """Lightweight batch status for polling — direct SELECT by PK, no joins.
+
+    Designed for fast 2-second polling during async validation/load.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    batch_id: UUID
+    status: IngestionBatchStatus
+    total_rows: int
+    successful_rows: int
+    failed_rows: int
+    skipped_rows: int = 0
+    job_queued_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    job_error: str | None = None
+    schema_version: str | None = None
+
+
+# ─── Ingestion Config (Fix 7) ─────────────────────────────────────────────────
+
+
+class IngestionConfigRead(BaseModel):
+    """Tenant default ingestion mode returned by GET /ingestion/config."""
+
+    default_ingestion_mode: IngestionMode
+
+
+# ─── Validation Errors (JSON endpoint) ───────────────────────────────────────
+
+
+class ValidationErrorItem(BaseModel):
+    row_number: int
+    field_name: str
+    error_type: str
+    expected_format: str
+    actual_value: str
+    error_message: str
+
+
+class ValidationErrorListResponse(BaseModel):
+    batch_id: UUID
+    total: int
+    limit: int
+    offset: int
+    errors: list[ValidationErrorItem]
 
 
 # ─── Template Info ────────────────────────────────────────────────────────────

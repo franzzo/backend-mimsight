@@ -1,21 +1,22 @@
 """Routers for the data ingestion pipeline (FM-08).
 
 Endpoints:
-  GET  /ingestion/templates/{type}          — download CSV template
-  POST /ingestion/upload                    — upload CSV + validate
-  GET  /ingestion/batches                   — list batches for tenant
-  GET  /ingestion/batches/{id}              — batch detail
-  GET  /ingestion/batches/{id}/duplicates   — list flagged duplicates
-  POST /ingestion/batches/{id}/duplicates/resolve — resolve duplicates
-  POST /ingestion/batches/{id}/load         — load validated data
-  GET  /ingestion/batches/{id}/errors       — download error report CSV
+  GET  /ingestion/templates/{type}                 — download template (.xlsx default, ?format=csv for CSV)
+  POST /ingestion/upload                           — upload CSV or xlsx + validate
+  GET  /ingestion/batches                          — list batches for tenant
+  GET  /ingestion/batches/{id}                     — batch detail
+  GET  /ingestion/batches/{id}/status              — lightweight polling status (no joins)
+  GET  /ingestion/batches/{id}/duplicates          — list flagged duplicates
+  POST /ingestion/batches/{id}/duplicates/resolve  — resolve duplicates
+  POST /ingestion/batches/{id}/load                — load validated data
+  GET  /ingestion/batches/{id}/errors              — download error report CSV
 """
 
 import io
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_tenant_session
@@ -25,10 +26,16 @@ from app.domains.ingestion import service
 from app.domains.ingestion.schemas import (
     BatchListRead,
     BatchRead,
+    BatchStatusRead,
+    DuplicateItem,
     DuplicateListResponse,
     DuplicateResolveRequest,
+    IngestionConfigRead,
     LoadResult,
+    ValidationErrorListResponse,
 )
+from app.domains.ingestion.service import ASYNC_THRESHOLD_ROWS, get_current_alembic_revision
+from app.domains.ingestion.templates import generate_template_csv, generate_template_xlsx
 from app.shared.enums import IngestionMode, TemplateType
 from app.shared.schemas import PaginatedResponse
 
@@ -42,19 +49,50 @@ ingestion_router = APIRouter(prefix="/ingestion", tags=["ingestion"])
 @ingestion_router.get("/templates/{template_type}")
 async def download_template(
     template_type: TemplateType,
+    format: str = Query("xlsx"),  # "xlsx" (default) or "csv"
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    """Download CSV template for the given type (R-ING-01 schema)."""
-    csv_content = service.get_template(template_type)
-    return StreamingResponse(
-        io.BytesIO(csv_content.encode("utf-8-sig")),
-        media_type="text/csv",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="{template_type.value.lower()}_template.csv"'
-            ),
-        },
-    )
+    """Download template for the given type (R-ING-01 schema).
+
+    Returns .xlsx by default. Use ?format=csv to download a CSV template instead.
+    """
+    if format == "csv":
+        content = generate_template_csv(template_type)
+        return Response(
+            content=content.encode("utf-8-sig"),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{template_type.value.lower()}_template.csv"'
+                ),
+            },
+        )
+    else:  # default: xlsx
+        return Response(
+            content=generate_template_xlsx(template_type),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{template_type.value.lower()}_template.xlsx"'
+                ),
+            },
+        )
+
+
+# ─── Ingestion Config (Fix 7) ─────────────────────────────────────────────────
+
+
+@ingestion_router.get("/config", response_model=IngestionConfigRead)
+async def get_ingestion_config(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return the tenant's configured default ingestion mode (Fix 7).
+
+    CRITICAL — tenant isolation: tenant_id comes exclusively from the
+    authenticated session, never from query parameters.
+    """
+    return await service.get_ingestion_config(session, current_user)
 
 
 # ─── File Upload ──────────────────────────────────────────────────────────────
@@ -84,11 +122,12 @@ async def upload_csv(
         "text/csv",
         "application/octet-stream",
         "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "text/plain",
     ):
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid file type: {file.content_type}. Expected text/csv.",
+            detail=f"Invalid file type: {file.content_type}. Expected .csv or .xlsx.",
         )
 
     # Read file in chunks to reject oversized uploads without OOM
@@ -157,6 +196,24 @@ async def get_batch(
     return await service.get_batch(session, batch_id)
 
 
+@ingestion_router.get("/batches/{batch_id}/status", response_model=BatchStatusRead)
+async def get_batch_status(
+    batch_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Lightweight batch status for async polling — direct SELECT by PK, no joins.
+
+    Designed for 2-second polling during background validation and load jobs.
+    Returns quickly without loading relationships.
+    """
+    from app.domains.ingestion import repository as repo
+    batch = await repo.get_batch_by_id(session, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return BatchStatusRead.model_validate(batch)
+
+
 # ─── Duplicate Detection & Resolution (R-ING-02) ─────────────────────────────
 
 
@@ -178,7 +235,7 @@ async def get_duplicates(
     )
     return DuplicateListResponse(
         batch_id=batch_id,
-        duplicates=duplicates,
+        duplicates=[DuplicateItem(**d) for d in duplicates],
         all_resolved=all_resolved,
     )
 
@@ -213,13 +270,97 @@ async def load_batch(
     current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """Trigger loading of validated rows into contracts and subscriptions."""
-    result = await service.load_batch(session, batch_id, current_user)
-    await session.commit()
-    return result
+    """Trigger loading of validated rows into contracts and subscriptions.
+
+    Small files (≤ ASYNC_THRESHOLD_ROWS): load synchronously, return full LoadResult.
+    Large files (> ASYNC_THRESHOLD_ROWS): enqueue background job, return immediately
+      with status=VALIDATED. Poll GET /batches/{id}/status until FULLY_LOADED.
+    """
+    from app.domains.ingestion import repository as repo
+    from app.domains.ingestion.service import _enqueue_arq_job
+    from app.shared.enums import IngestionBatchStatus, IngestionMode
+
+    batch = await repo.get_batch_by_id(session, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    if batch.total_rows <= ASYNC_THRESHOLD_ROWS:
+        # ── Synchronous path — unchanged behaviour ─────────────────────────
+        result = await service.load_batch(session, batch_id, current_user)
+        await session.commit()
+        return result
+
+    # ── Async path — pre-checks then enqueue ──────────────────────────────
+    if batch.status != IngestionBatchStatus.VALIDATED:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Batch must be VALIDATED to load "
+                f"(current: {batch.status.value})"
+            ),
+        )
+
+    if not batch.validated_data:
+        raise HTTPException(status_code=400, detail="No validated data to load")
+
+    if batch.duplicate_data:
+        unresolved = [d for d in batch.duplicate_data if d.get("resolution") is None]
+        if unresolved:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{len(unresolved)} duplicate(s) require resolution before loading"
+                ),
+            )
+
+    if batch.ingestion_mode == IngestionMode.FULL_REPLACE:
+        if current_user.role_name not in ("PLATFORM_ADMIN", "TENANT_ADMIN"):
+            raise HTTPException(
+                status_code=403,
+                detail="FULL_REPLACE mode requires TENANT_ADMIN role",
+            )
+
+    # Check schema version drift
+    current_rev = await get_current_alembic_revision(session)
+    schema_warning: str | None = None
+    if batch.schema_version and batch.schema_version != current_rev:
+        schema_warning = (
+            f"This batch was validated against schema version "
+            f"{batch.schema_version}. Current schema is {current_rev}. "
+            f"Re-upload is recommended if required fields were added."
+        )
+
+    # Enqueue load job
+    await _enqueue_arq_job(
+        "run_ingestion_load",
+        str(batch.batch_id),
+        str(current_user.user_id),
+        str(current_user.tenant_id),
+    )
+
+    return LoadResult(
+        batch_id=batch.batch_id,
+        status=IngestionBatchStatus.VALIDATED,
+        schema_warning=schema_warning,
+    )
 
 
 # ─── Error Report ─────────────────────────────────────────────────────────────
+
+
+@ingestion_router.get(
+    "/batches/{batch_id}/validation-errors",
+    response_model=ValidationErrorListResponse,
+)
+async def get_validation_errors(
+    batch_id: UUID,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return validation errors as paginated JSON for inline UI display."""
+    return await service.get_validation_errors_json(session, batch_id, limit=limit, offset=offset)
 
 
 @ingestion_router.get("/batches/{batch_id}/errors")
