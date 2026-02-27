@@ -457,22 +457,52 @@ async def get_bu_allocation_matrix(
     session: AsyncSession,
     tenant_id: UUID,
 ) -> list[dict]:
-    """Get subscription × business unit allocation matrix.
+    """Get subscription × business unit allocation matrix, enriched with display metadata.
 
-    Returns a list of dicts with subscription_id, business_unit_id, and user_count.
-    This shows which BUs are paying for the same subscriptions/products.
+    Returns a flat list of (subscription × business_unit) pairs with subscription
+    and BU metadata embedded — ready for direct matrix rendering with no further
+    client-side lookups.
 
     Args:
         tenant_id: The tenant ID for multi-tenancy filtering
 
     Returns:
-        List of dicts with keys: subscription_id, business_unit_id, user_count
+        List of dicts with keys: subscription_id, subscription_name, vendor_name,
+        annual_cost, currency_code, business_unit_id, business_unit_name, user_count
     """
+    from app.domains.tenants.models import BusinessUnit
+    from app.domains.vendors.models import Vendor, VendorProduct
+
     stmt = (
         select(
             SubscriptionUserAssignment.subscription_id,
             SubscriptionUserAssignment.business_unit_id,
             func.count(SubscriptionUserAssignment.assignment_id).label("user_count"),
+            VendorProduct.product_name,
+            Vendor.vendor_name,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+            BusinessUnit.unit_name.label("business_unit_name"),
+        )
+        .join(
+            Subscription,
+            (SubscriptionUserAssignment.subscription_id == Subscription.subscription_id)
+            & (Subscription.deleted_at.is_(None)),
+        )
+        .join(
+            VendorProduct,
+            (Subscription.product_id == VendorProduct.product_id)
+            & (VendorProduct.deleted_at.is_(None)),
+        )
+        .join(
+            Vendor,
+            (VendorProduct.vendor_id == Vendor.vendor_id)
+            & (Vendor.deleted_at.is_(None)),
+        )
+        .join(
+            BusinessUnit,
+            (SubscriptionUserAssignment.business_unit_id == BusinessUnit.business_unit_id)
+            & (BusinessUnit.deleted_at.is_(None)),
         )
         .where(
             SubscriptionUserAssignment.tenant_id == tenant_id,
@@ -483,6 +513,11 @@ async def get_bu_allocation_matrix(
         .group_by(
             SubscriptionUserAssignment.subscription_id,
             SubscriptionUserAssignment.business_unit_id,
+            VendorProduct.product_name,
+            Vendor.vendor_name,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+            BusinessUnit.unit_name,
         )
     )
 
@@ -492,7 +527,12 @@ async def get_bu_allocation_matrix(
     return [
         {
             "subscription_id": str(row.subscription_id),
+            "subscription_name": row.product_name,
+            "vendor_name": row.vendor_name,
+            "annual_cost": float(row.annual_cost),
+            "currency_code": row.currency_code,
             "business_unit_id": str(row.business_unit_id),
+            "business_unit_name": row.business_unit_name,
             "user_count": row.user_count,
         }
         for row in rows
