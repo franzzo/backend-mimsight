@@ -6,6 +6,7 @@ All SQL lives here.
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.ingestion.models import DataIngestionBatch
@@ -69,6 +70,7 @@ async def list_batches(
         count_q = count_q.where(DataIngestionBatch.template_type == template_type)
 
     sort_col = BATCH_SORT_COLUMNS.get(sort_by) if sort_by else None
+    order: ColumnElement
     if sort_col is not None:
         order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
     else:

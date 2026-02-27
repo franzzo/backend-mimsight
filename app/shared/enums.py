@@ -321,10 +321,16 @@ class AlertAssigneeStrategy(str, enum.Enum):
 # ─── Data Ingestion ──────────────────────────────────────────────────────────
 
 class TemplateType(str, enum.Enum):
+    BUSINESS_UNITS = "BUSINESS_UNITS"
     SUBSCRIPTIONS = "SUBSCRIPTIONS"
     USAGE_DATA = "USAGE_DATA"
     VENDOR_NOTES = "VENDOR_NOTES"
     COST_UPDATE = "COST_UPDATE"
+    USER_ASSIGNMENTS = "USER_ASSIGNMENTS"
+    VENDOR_CONTACTS = "VENDOR_CONTACTS"
+    VENDOR_RELATIONSHIP_SCORES = "VENDOR_RELATIONSHIP_SCORES"
+    CONTRACT_ENRICHMENT = "CONTRACT_ENRICHMENT"
+    SUBSCRIPTION_DEPENDENCIES = "SUBSCRIPTION_DEPENDENCIES"
 
 
 class IngestionBatchStatus(str, enum.Enum):

@@ -39,6 +39,9 @@ class DataIngestionBatch(TenantScopedMixin, Base):
     failed_rows: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0,
     )
+    skipped_rows: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0,
+    )
     status: Mapped[IngestionBatchStatus] = mapped_column(
         nullable=False,
     )
@@ -56,6 +59,9 @@ class DataIngestionBatch(TenantScopedMixin, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
     )
 
     # p19: audit fields
@@ -76,6 +82,15 @@ class DataIngestionBatch(TenantScopedMixin, Base):
     duplicate_data: Mapped[list | None] = mapped_column(
         JSONB, nullable=True, default=None,
     )
+
+    # ── Async background job tracking (Phase 4) ───────────────────────────
+    job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    job_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    job_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    job_progress_row: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    schema_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
 
 class AuditLog(Base):
