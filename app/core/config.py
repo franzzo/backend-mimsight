@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     # Application
     app_env: str = "development"
     app_debug: bool = False
+    log_level: str = "INFO"
     app_secret_key: str = "change-me-in-production"
 
     # PostgreSQL
@@ -45,6 +46,12 @@ class Settings(BaseSettings):
     # Comma-separated list of allowed origins (e.g., "http://localhost:3000,http://127.0.0.1:3000")
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     cors_allow_credentials: bool = False
+
+    # Ingestion async threshold
+    # Files with total_rows <= threshold are validated/loaded synchronously.
+    # Files with total_rows > threshold are processed by a background arq job.
+    # Override via INGESTION_ASYNC_THRESHOLD env var per environment.
+    ingestion_async_threshold: int = 200
 
     @property
     def async_database_url(self) -> str:

@@ -384,8 +384,246 @@ pytest
 
 ---
 
-**Last Updated:** 2026-02-21
+**Last Updated:** 2026-02-26
 **Architecture Version:** Hybrid Properties Pattern (Production)
 
 For questions about this architecture, refer to the commit:
 `da2029e - fix: resolve frontend-backend schema mismatches using hybrid properties pattern`
+
+---
+
+## Ingestion Domain — Standing Requirements
+
+These rules apply to every Claude Code session that touches
+`backend/app/domains/ingestion/`. They are non-negotiable for production.
+
+---
+
+### 1. Never Run Alembic Migrations
+
+Do NOT run `alembic upgrade head` during a coding session.
+Migration execution is the operator's responsibility.
+
+Your job is to:
+1. Generate the migration: `alembic revision --autogenerate -m "description"`
+2. Review the generated file in `migrations/versions/`
+3. Stop there — do not apply it
+
+---
+
+### 2. PostgreSQL Enum Migrations Cannot Run Inside a Transaction
+
+`ALTER TYPE ... ADD VALUE` cannot execute inside a PostgreSQL transaction.
+Alembic wraps all migrations in transactions by default.
+
+Every migration that adds a value to `templatetype` (or any other enum)
+MUST use this exact pattern:
+
+```python
+def upgrade() -> None:
+    # PostgreSQL requires ALTER TYPE ADD VALUE outside a transaction block
+    op.execute(sa.text("COMMIT"))
+    op.execute(sa.text(
+        "ALTER TYPE templatetype ADD VALUE IF NOT EXISTS 'NEW_VALUE'"
+    ))
+
+def downgrade() -> None:
+    # PostgreSQL does not support removing enum values.
+    # To fully downgrade: recreate the enum (complex — document and skip).
+    pass
+```
+
+Failure to use this pattern causes `alembic upgrade head` to fail with:
+  `ERROR: ALTER TYPE ... ADD VALUE cannot run inside a transaction block`
+
+---
+
+### 3. Typed Intermediate Row Models (ValidatedXxxRow)
+
+Every validator returns `list[ValidatedXxxRow]`, not `list[dict]`.
+Every loader consumes `list[ValidatedXxxRow]`, not `list[dict]`.
+
+The `row_models/` subpackage holds these Pydantic models. When adding a
+new template type, create `row_models/<type>.py` first — it is the
+typed contract between the validator and the loader.
+
+When adding a new field to an existing template:
+- Add the field to `ValidatedXxxRow` (optional with `None` default)
+- Add the field to the validator output
+- Add the field to the loader constructor call
+- Run `mypy backend/app/domains/ingestion/` to confirm no mismatches
+
+---
+
+### 4. Auto-Generated Enum Descriptions in Templates
+
+All `ColumnDef` descriptions that list valid enum values must be
+auto-generated — never hardcoded strings:
+
+```python
+# WRONG — goes stale when enum values are added:
+ColumnDef("usage_type", True, "text", "LOGIN_COUNT, ACTIVE_USERS, ...")
+
+# CORRECT — always reflects current enum:
+from app.shared.enums import UsageType
+ColumnDef("usage_type", True, "text", ", ".join(e.value for e in UsageType))
+```
+
+---
+
+### 5. RLS Context in Background Jobs
+
+Background jobs bypass FastAPI middleware. The PostgreSQL RLS session
+variable is NOT set automatically. Every background job function must
+set it explicitly after opening its own session:
+
+```python
+async with SessionLocal() as session:
+    async with session.begin():
+        # CRITICAL: PostgreSQL SET LOCAL does NOT support bind parameters ($1).
+        # The value must be a string literal. Validate through UUID() first as
+        # defence-in-depth — only a canonical hex-and-hyphens UUID can reach the query.
+        validated_tid = str(UUID(str(tenant_id)))
+        await session.execute(
+            text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+        )
+        # Now tenant-scoped queries are safe
+```
+
+Failure to set this causes all RLS-protected queries to return zero rows
+silently — no error is raised.
+
+---
+
+### 6. Background Job Session Lifecycle
+
+Background jobs must manage their own session with explicit transaction
+boundaries. Never reuse a request-scoped session.
+
+```python
+async def run_ingestion_job(batch_id: UUID, tenant_id: UUID) -> None:
+    async with SessionLocal() as session:
+        async with session.begin():
+            try:
+                # Set RLS first (see rule 5)
+                validated_tid = str(UUID(str(tenant_id)))
+                await session.execute(
+                    text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                )
+                # Do work
+                await session.commit()
+            except Exception as e:
+                await session.rollback()
+                # Write failure status in a NEW session (current is rolled back)
+                async with SessionLocal() as err_session:
+                    async with err_session.begin():
+                        validated_tid = str(UUID(str(tenant_id)))
+                        await err_session.execute(
+                            text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                        )
+                        # update batch.status = FAILED
+                        await err_session.commit()
+                logger.exception("Job failed", batch_id=batch_id)
+```
+
+---
+
+### 7. Sanitised Error Messages in Background Jobs
+
+`job_error` on `DataIngestionBatch` is returned to the frontend.
+Never store raw exception `repr()` or stack traces in `job_error`.
+
+```python
+# WRONG:
+batch.job_error = str(e)           # may expose internal paths, SQL
+
+# CORRECT:
+batch.job_error = f"Validation failed: {type(e).__name__}"
+logger.exception("Full traceback", batch_id=batch_id)  # full trace in logs only
+```
+
+---
+
+### 8. Tenant Isolation — Session Only, Never Request Parameters
+
+`tenant_id` must always come from the authenticated session
+(`current_user.tenant_id`). Never accept it as a query parameter,
+path parameter, or request body field.
+
+```python
+# WRONG:
+@router.get("/config")
+async def get_config(tenant_id: UUID = Query(...)):  # security hole
+
+# CORRECT:
+@router.get("/config")
+async def get_config(current_user: User = Depends(get_current_user)):
+    tenant_id = current_user.tenant_id  # always from session
+```
+
+---
+
+### 9. Parameterized Queries for All User-Supplied Values
+
+All lookups using CSV field values must use SQLAlchemy ORM filters or
+bound parameters in `text()`. Never interpolate user-supplied strings
+into query strings.
+
+```python
+# WRONG — SQL injection risk:
+session.execute(text(f"SELECT * FROM contracts WHERE reference = '{ref}'"))
+
+# CORRECT:
+session.execute(
+    text("SELECT * FROM contracts WHERE reference = :ref"),
+    {"ref": ref}
+)
+# Or use ORM:
+session.execute(select(Contract).where(Contract.reference == ref))
+```
+
+---
+
+### 10. FULL_REPLACE Must Be Implemented for Every Loader
+
+Every loader must handle all three ingestion modes: APPEND,
+INCREMENTAL_UPDATE, and FULL_REPLACE. A loader that silently ignores
+FULL_REPLACE will fall through to APPEND behaviour — users who select
+FULL_REPLACE will not get the orphan cleanup they expect.
+
+If FULL_REPLACE is not appropriate for a specific template (rare),
+document the reason in a code comment and return a validation error
+if FULL_REPLACE is selected for that template type.
+
+---
+
+### 11. mypy and pytest Are Acceptance Criteria
+
+Every ingestion session must end with:
+
+```bash
+mypy backend/app/domains/ingestion/
+pytest tests/ingestion/ -v
+```
+
+Both must pass with zero errors before the session is complete.
+
+If mypy is not yet configured, add to `pyproject.toml`:
+```toml
+[tool.mypy]
+python_version = "3.12"
+strict = false
+ignore_missing_imports = true
+plugins = ["sqlalchemy.ext.mypy.plugin"]
+```
+
+---
+
+### 12. Schema Change Checklist
+
+Before adding any column, enum value, or new template to the ingestion
+domain, consult:
+  `backend/app/domains/ingestion/SCHEMA_CHANGE_CHECKLIST.md`
+
+This file maps every DB table to its template type(s) and lists the
+exact files to touch for each type of schema change.

@@ -102,8 +102,8 @@ def setup_logging() -> None:
     Production (Railway): JSON structured logs
     Development: Colored console logs
     """
-    # Determine log level from settings
-    log_level = logging.DEBUG if settings.app_debug else logging.INFO
+    # Determine log level from LOG_LEVEL env var (e.g. "DEBUG", "INFO", "WARNING")
+    log_level = getattr(logging, settings.log_level.upper(), logging.INFO)
 
     # Get root logger
     root_logger = logging.getLogger()
@@ -145,6 +145,13 @@ def setup_logging() -> None:
         # Development: WARNING level - see problems but not every query
         logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
         logging.getLogger("sqlalchemy.pool").setLevel(logging.WARNING)
+
+    # uvicorn.access: suppressed here because audit_context_middleware emits
+    # structured access logs instead. uvicorn.error (startup/shutdown/exceptions)
+    # is left at its default level so those messages reach the root handler.
+    # NOTE: uvicorn re-configures its own loggers after app import, so the
+    # definitive override happens in the startup lifespan handler in main.py.
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
 
 # ─── Context Management ───────────────────────────────────────────────────────

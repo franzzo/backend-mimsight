@@ -12,11 +12,12 @@ On-demand jobs:
   - recompute_overlaps_task: Triggered by subscription changes
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 from arq import cron
 from arq.connections import RedisSettings
+from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import async_session_factory, get_tenant_session
@@ -249,6 +250,333 @@ async def recompute_overlaps_task(ctx: dict, tenant_id: str) -> dict:
         await session.close()
 
 
+# ─── On-demand: Ingestion — async validation ────────────────────────────────
+
+
+async def _get_batch_tenant_id(session, batch_id: UUID) -> UUID:
+    """Retrieve tenant_id for a batch without going through RLS.
+
+    IMPORTANT: The worker database role must have BYPASSRLS privilege for this
+    query to succeed when no app.current_tenant_id session variable is set.
+    This is the standard configuration for background worker processes.
+    """
+    result = await session.execute(
+        text(
+            "SELECT tenant_id FROM data_ingestion_batches WHERE batch_id = :bid"
+        ),
+        {"bid": str(batch_id)},
+    )
+    row = result.fetchone()
+    if not row:
+        raise ValueError(f"Batch {batch_id} not found (cannot resolve tenant_id)")
+    return UUID(str(row[0]))
+
+
+async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
+    """Background job: validate raw rows stored in a large uploaded batch.
+
+    Triggered when total_rows > INGESTION_ASYNC_THRESHOLD.
+    Status transitions: UPLOADED → VALIDATING → VALIDATED/FAILED
+    """
+    from app.domains.ingestion.models import DataIngestionBatch
+    from app.domains.ingestion.validators import (
+        validate_cost_update_rows,
+        validate_subscription_rows,
+        validate_usage_data_rows,
+        validate_vendor_notes_rows,
+    )
+    from app.shared.enums import IngestionBatchStatus, TemplateType
+
+    batch_uuid = UUID(batch_id)
+    tenant_id: UUID | None = None
+
+    async with async_session_factory() as session:
+        await session.begin()
+        try:
+            # 1. Get tenant_id before RLS (requires BYPASSRLS on worker role)
+            tenant_id = await _get_batch_tenant_id(session, batch_uuid)
+
+            # 2. Set RLS context for this transaction
+            validated_tid = str(UUID(str(tenant_id)))
+            await session.execute(
+                text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+            )
+
+            # 3. Load batch
+            batch = await session.get(DataIngestionBatch, batch_uuid)
+            if not batch:
+                return
+
+            # 4. Transition → VALIDATING
+            batch.status = IngestionBatchStatus.VALIDATING
+            batch.started_at = datetime.now(timezone.utc)
+            await session.flush()
+
+            # 5. Deserialise raw rows stored during upload (pre-validation dicts)
+            raw_rows: list[dict] = batch.validated_data or []
+
+            # 6. Run appropriate validator for batch.template_type
+            template_type = batch.template_type
+            if template_type == TemplateType.SUBSCRIPTIONS:
+                validated_rows, errors = await validate_subscription_rows(session, raw_rows)
+            elif template_type == TemplateType.USAGE_DATA:
+                validated_rows, errors = await validate_usage_data_rows(session, raw_rows)
+            elif template_type == TemplateType.VENDOR_NOTES:
+                validated_rows, errors = await validate_vendor_notes_rows(session, raw_rows)
+            elif template_type == TemplateType.COST_UPDATE:
+                validated_rows, errors = await validate_cost_update_rows(session, raw_rows)
+            else:
+                raise ValueError(f"Unsupported template type: {template_type.value}")
+
+            # 7. Update batch with validation results
+            successful = len(validated_rows)
+            failed = len({e["row_number"] for e in errors})
+
+            batch.successful_rows = successful
+            batch.failed_rows = failed
+            batch.validated_data = (
+                [r.model_dump(mode="json") for r in validated_rows] if validated_rows else None
+            )
+            batch.error_details = errors if errors else None
+
+            # R-ING-01: reject entire batch if >50% fail
+            total = len(raw_rows)
+            if total > 0 and failed / total > 0.50:
+                batch.status = IngestionBatchStatus.FAILED
+                batch.completed_at = datetime.now(timezone.utc)
+            else:
+                batch.status = IngestionBatchStatus.VALIDATED
+                batch.completed_at = datetime.now(timezone.utc)
+
+            await session.commit()
+            logger.info(
+                "run_ingestion_validation completed",
+                extra={"batch_id": batch_id, "status": batch.status.value},
+            )
+
+        except Exception as e:
+            await session.rollback()
+            # Re-open session to write sanitised failure status
+            async with async_session_factory() as err_session:
+                await err_session.begin()
+                if tenant_id:
+                    validated_tid = str(UUID(str(tenant_id)))
+                    await err_session.execute(
+                        text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                    )
+                b = await err_session.get(DataIngestionBatch, batch_uuid)
+                if b:
+                    b.status = IngestionBatchStatus.FAILED
+                    b.completed_at = datetime.now(timezone.utc)
+                    # Store sanitised message only — never expose raw stack traces
+                    b.job_error = f"Validation failed: {type(e).__name__}"
+                await err_session.commit()
+            logger.exception(
+                "run_ingestion_validation failed",
+                extra={"batch_id": batch_id, "error": type(e).__name__},
+            )
+
+
+# ─── On-demand: Ingestion — async load ──────────────────────────────────────
+
+
+async def run_ingestion_load(
+    ctx: dict, batch_id: str, user_id: str, tenant_id: str
+) -> None:
+    """Background job: load validated rows into the database in 50-row chunks.
+
+    Chunk commit pattern ensures idempotency on retry:
+    - job_progress_row is updated after each chunk commit
+    - On retry, rows before job_progress_row are skipped
+
+    RLS context is re-applied after every chunk (SET LOCAL is transaction-scoped).
+    """
+    from app.domains.ingestion.loaders import (
+        load_cost_updates,
+        load_subscriptions,
+        load_usage_data,
+        load_vendor_notes,
+    )
+    from app.domains.ingestion.models import DataIngestionBatch
+    from app.domains.ingestion.row_models import (
+        ValidatedCostUpdateRow,
+        ValidatedSubscriptionRow,
+        ValidatedUsageDataRow,
+        ValidatedVendorNoteRow,
+    )
+    from app.domains.ingestion.service import get_current_alembic_revision
+    from app.shared.enums import IngestionBatchStatus, IngestionMode, TemplateType
+
+    batch_uuid = UUID(batch_id)
+    user_uuid = UUID(user_id)
+    tenant_uuid = UUID(tenant_id)
+    validated_tid = str(UUID(str(tenant_uuid)))
+
+    CHUNK_SIZE = 50
+
+    async with async_session_factory() as session:
+        await session.begin()
+        try:
+            # 1. Set RLS context
+            await session.execute(
+                text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+            )
+
+            # 2. Load batch and run pre-checks
+            batch = await session.get(DataIngestionBatch, batch_uuid)
+            if not batch:
+                return
+
+            if batch.status != IngestionBatchStatus.VALIDATED:
+                logger.warning(
+                    "run_ingestion_load: batch not VALIDATED",
+                    extra={"batch_id": batch_id, "status": batch.status.value},
+                )
+                return
+
+            # Mark load start time
+            batch.started_at = datetime.now(timezone.utc)
+            await session.flush()
+
+            if not batch.validated_data:
+                logger.warning(
+                    "run_ingestion_load: no validated_data on batch",
+                    extra={"batch_id": batch_id},
+                )
+                return
+
+            # 3. Schema version drift check — log warning but continue
+            current_rev = await get_current_alembic_revision(session)
+            if batch.schema_version and batch.schema_version != current_rev:
+                logger.warning(
+                    "run_ingestion_load: schema version mismatch",
+                    extra={
+                        "batch_id": batch_id,
+                        "batch_schema": batch.schema_version,
+                        "current_schema": current_rev,
+                    },
+                )
+
+            # 4. Build skip/merge maps from duplicate_data
+            skip_rows: set[int] = set()
+            merge_rows: dict[int, str] = {}
+            if batch.duplicate_data:
+                for dup in batch.duplicate_data:
+                    resolution = dup.get("resolution")
+                    if resolution == "skip":
+                        skip_rows.add(dup["row_number"])
+                    elif resolution == "merge":
+                        merge_rows[dup["row_number"]] = dup["existing_subscription_id"]
+
+            # 5. Deserialise validated rows, excluding skipped rows
+            raw_rows_to_load = [
+                r for r in batch.validated_data if r["row_number"] not in skip_rows
+            ]
+
+            template_type = batch.template_type
+            if template_type == TemplateType.SUBSCRIPTIONS:
+                all_typed_rows = [ValidatedSubscriptionRow(**r) for r in raw_rows_to_load]
+            elif template_type == TemplateType.USAGE_DATA:
+                all_typed_rows = [ValidatedUsageDataRow(**r) for r in raw_rows_to_load]
+            elif template_type == TemplateType.VENDOR_NOTES:
+                all_typed_rows = [ValidatedVendorNoteRow(**r) for r in raw_rows_to_load]
+            elif template_type == TemplateType.COST_UPDATE:
+                all_typed_rows = [ValidatedCostUpdateRow(**r) for r in raw_rows_to_load]
+            else:
+                raise ValueError(f"Unsupported template type: {template_type.value}")
+
+            # 6. Chunk commit pattern — process in 50-row chunks for idempotency
+            start_index = batch.job_progress_row or 0
+            total_rows = len(all_typed_rows)
+
+            # Accumulators for result counts across chunks
+            total_contracts_created = 0
+            total_subscriptions_created = 0
+            total_subscriptions_updated = 0
+            total_records_created = 0
+            total_notes_created = 0
+            total_cost_records_created = 0
+            total_skipped_rows = 0
+
+            chunk_start = start_index
+            while chunk_start < total_rows:
+                chunk_end = min(chunk_start + CHUNK_SIZE, total_rows)
+                chunk = all_typed_rows[chunk_start:chunk_end]
+
+                # Load this chunk using the existing loaders
+                if template_type == TemplateType.SUBSCRIPTIONS:
+                    chunk_result = await load_subscriptions(
+                        session, chunk, batch, user_uuid, merge_rows  # type: ignore[arg-type]
+                    )
+                    total_contracts_created += chunk_result.get("contracts_created", 0)
+                    total_subscriptions_created += chunk_result.get("subscriptions_created", 0)
+                    total_subscriptions_updated += chunk_result.get("subscriptions_updated", 0)
+                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
+                elif template_type == TemplateType.USAGE_DATA:
+                    chunk_result = await load_usage_data(session, chunk, batch, user_uuid)  # type: ignore[arg-type]
+                    total_records_created += chunk_result.get("records_created", 0)
+                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
+                elif template_type == TemplateType.VENDOR_NOTES:
+                    chunk_result = await load_vendor_notes(session, chunk, batch, user_uuid)  # type: ignore[arg-type]
+                    total_notes_created += chunk_result.get("notes_created", 0)
+                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
+                elif template_type == TemplateType.COST_UPDATE:
+                    chunk_result = await load_cost_updates(session, chunk, batch, user_uuid)  # type: ignore[arg-type]
+                    total_cost_records_created += chunk_result.get("cost_records_created", 0)
+                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
+
+                # Update progress and commit this chunk's transaction
+                batch.job_progress_row = chunk_end
+                await session.commit()
+
+                # Begin new transaction for next chunk and re-apply RLS
+                await session.begin()
+                await session.execute(
+                    text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                )
+
+                chunk_start = chunk_end
+
+            # 7. Final status update in its own committed transaction
+            batch.skipped_rows = total_skipped_rows
+            batch.status = (
+                IngestionBatchStatus.PARTIALLY_LOADED
+                if batch.failed_rows > 0
+                else IngestionBatchStatus.FULLY_LOADED
+            )
+            batch.completed_at = datetime.now(timezone.utc)
+
+            # Invalidate dashboard cache
+            from app.core.cache import invalidate_dashboard
+            await invalidate_dashboard(tenant_uuid)
+
+            await session.commit()
+            logger.info(
+                "run_ingestion_load completed",
+                extra={"batch_id": batch_id, "status": batch.status.value},
+            )
+
+        except Exception as e:
+            await session.rollback()
+            # Re-open session to write sanitised failure status
+            async with async_session_factory() as err_session:
+                await err_session.begin()
+                await err_session.execute(
+                    text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                )
+                b = await err_session.get(DataIngestionBatch, batch_uuid)
+                if b:
+                    b.status = IngestionBatchStatus.FAILED
+                    b.completed_at = datetime.now(timezone.utc)
+                    # Sanitised message only — never expose raw stack traces to frontend
+                    b.job_error = f"Load failed: {type(e).__name__}"
+                await err_session.commit()
+            logger.exception(
+                "run_ingestion_load failed",
+                extra={"batch_id": batch_id, "error": type(e).__name__},
+            )
+
+
 # ─── Startup / Shutdown ─────────────────────────────────────────────────────
 
 
@@ -269,7 +597,12 @@ async def shutdown(ctx: dict) -> None:
 class WorkerSettings:
     """arq worker configuration."""
 
-    functions = [generate_report_task, recompute_overlaps_task]
+    functions = [
+        generate_report_task,
+        recompute_overlaps_task,
+        run_ingestion_validation,
+        run_ingestion_load,
+    ]
     cron_jobs = [
         cron(daily_contract_status_update, hour=5, minute=0),
         cron(daily_renewal_check, hour=6, minute=0),

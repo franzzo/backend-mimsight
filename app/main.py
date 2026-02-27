@@ -1,3 +1,4 @@
+import time
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -5,7 +6,7 @@ from fastapi.responses import JSONResponse
 from uuid import uuid4
 
 from app.core.config import settings
-from app.core.logging_config import clear_log_context, set_log_context, setup_logging
+from app.core.logging_config import clear_log_context, get_logger, set_log_context, setup_logging
 from app.core.exceptions import (
     DomainException,
     EntityNotFound,
@@ -46,6 +47,7 @@ from app.shared.reference_router import router as reference_router
 def create_app() -> FastAPI:
     # Initialize logging first
     setup_logging()
+    _access_log = get_logger("app.access")
 
     app = FastAPI(
         title="Market Intelligence Subscription Management",
@@ -100,11 +102,21 @@ def create_app() -> FastAPI:
         )
         audit_ua_ctx.set(request.headers.get("user-agent"))
 
+        start = time.perf_counter()
+        status_code = 500
         try:
             response = await call_next(request)
+            status_code = response.status_code
             response.headers["X-Request-ID"] = request_id
             return response
         finally:
+            duration_ms = round((time.perf_counter() - start) * 1000)
+            _access_log.info(
+                "%s %s",
+                request.method,
+                request.url.path,
+                extra={"status_code": status_code, "duration_ms": duration_ms},
+            )
             clear_log_context()
 
     # --- Routers --------------------------------------------------------------
@@ -171,8 +183,22 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def startup_event():
+        import logging
         from app.core.cache import get_redis
         await get_redis()
+
+        # Uvicorn installs its own handlers on uvicorn.error and uvicorn.access
+        # after the app module is imported, overriding setup_logging().
+        # Re-route them here (startup fires after uvicorn's own logger config):
+        #   uvicorn.error  → propagate to root (structured JSON in production)
+        #   uvicorn.access → silenced; audit_context_middleware owns access logs
+        uv_error = logging.getLogger("uvicorn.error")
+        uv_error.handlers.clear()
+        uv_error.propagate = True
+
+        uv_access = logging.getLogger("uvicorn.access")
+        uv_access.handlers.clear()
+        uv_access.propagate = False
 
     @app.on_event("shutdown")
     async def shutdown_event():
