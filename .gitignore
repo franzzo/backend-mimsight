@@ -8,3 +8,37 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Environment / secrets
+.env
+.env.*
+*.env
+
+# OS
+.DS_Store
+**/.DS_Store
+
+# Database backups
+backup_*.sql
+
+# Ad-hoc dev / debug scripts (not part of the codebase)
+check_db.py
+check_enums.py
+check_products.py
+check_users.py
+verify_users.py
+fix_getc_passwords.py
+test_api.py
+test_real_api.sh
+
+# Test tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Logs
+*.log
+logs/
