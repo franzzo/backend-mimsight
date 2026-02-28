@@ -115,7 +115,12 @@ def upgrade() -> None:
         END $$;
     """)
 
-    op.execute("GRANT CONNECT ON DATABASE market_intelligence TO mktintel_app;")
+    op.execute("""
+        DO $$
+        BEGIN
+            EXECUTE format('GRANT CONNECT ON DATABASE %I TO mktintel_app', current_database());
+        END $$;
+    """)
     op.execute("GRANT USAGE ON SCHEMA public TO mktintel_app;")
     op.execute(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO mktintel_app;"
@@ -135,6 +140,16 @@ def upgrade() -> None:
     # ------------------------------------------------------------------
     # 3. Enable RLS + create tenant isolation policies
     # ------------------------------------------------------------------
+    # Ensure the mktintel role exists (may not on cloud-managed Postgres
+    # where the superuser is named differently, e.g. "postgres" on Railway).
+    op.execute("""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mktintel') THEN
+                CREATE ROLE mktintel NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOLOGIN;
+            END IF;
+        END $$;
+    """)
     for table in TABLES_WITH_TENANT_ID:
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
