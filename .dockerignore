@@ -1,0 +1,44 @@
+# Version control
+.git
+.gitignore
+
+# Environment / secrets
+.env
+.env.*
+*.env
+
+# Python cache
+__pycache__/
+*.py[oc]
+.venv/
+
+# Test / dev tooling
+tests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Local dev files
+docker-compose.yml
+*.sql
+seeds/
+
+# Dev / debug scripts (also gitignored)
+check_*.py
+verify_*.py
+fix_*.py
+test_*.py
+test_*.sh
+seed_*.py
+main.py
+
+# Docs / misc
+*.md
+PHASE-PROMPTS.md
+LOGGING_OPTIMIZATION.md
+
+# OS
+.DS_Store

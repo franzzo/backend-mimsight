@@ -53,10 +53,29 @@ class Settings(BaseSettings):
     # Override via INGESTION_ASYNC_THRESHOLD env var per environment.
     ingestion_async_threshold: int = 200
 
+    @staticmethod
+    def _with_driver(url: str, driver: str) -> str:
+        """Replace the URL scheme with postgresql+<driver>://.
+
+        Railway (and some other platforms) provide DATABASE_URL as
+        ``postgres://...`` or ``postgresql://...`` without a driver suffix.
+        SQLAlchemy requires the driver to be explicit, so we normalise here.
+        """
+        for prefix in (
+            f"postgresql+{driver}://",  # already correct — leave untouched
+            "postgresql+asyncpg://",
+            "postgresql+psycopg://",
+            "postgresql://",
+            "postgres://",
+        ):
+            if url.startswith(prefix):
+                return f"postgresql+{driver}://{url[len(prefix):]}"
+        return url
+
     @property
     def async_database_url(self) -> str:
         if self.database_url:
-            return self.database_url
+            return self._with_driver(self.database_url, "asyncpg")
         return (
             f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
@@ -65,7 +84,9 @@ class Settings(BaseSettings):
     @property
     def sync_database_url(self) -> str:
         if self.database_url_sync:
-            return self.database_url_sync
+            return self._with_driver(self.database_url_sync, "psycopg")
+        if self.database_url:
+            return self._with_driver(self.database_url, "psycopg")
         return (
             f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
