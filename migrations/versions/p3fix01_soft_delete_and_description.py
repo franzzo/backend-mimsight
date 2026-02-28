@@ -22,18 +22,16 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # ── Add deleted_at to all three Phase 3 tables ────────────────────────
+    # Use IF NOT EXISTS — p3a1b2c3d4e5 already creates these tables with the
+    # column included, so this is a no-op on fresh deployments.
     for table in (
         "contract_escalation_terms",
         "contract_clauses",
         "subscription_cost_components",
     ):
-        op.add_column(
-            table,
-            sa.Column(
-                "deleted_at",
-                sa.DateTime(timezone=True),
-                nullable=True,
-            ),
+        op.execute(
+            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS"
+            " deleted_at TIMESTAMP WITH TIME ZONE"
         )
 
     # ── Make description NOT NULL on subscription_cost_components ─────────
@@ -66,4 +64,4 @@ def downgrade() -> None:
         "contract_clauses",
         "contract_escalation_terms",
     ):
-        op.drop_column(table, "deleted_at")
+        op.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS deleted_at")
