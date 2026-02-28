@@ -728,12 +728,16 @@ async def get_dormant_users(
 async def get_bu_allocation_matrix(
     session: AsyncSession,
     tenant_id: UUID,
+    *,
+    commodity_category: str | None = None,
 ) -> list[dict]:
     """Get the subscription × business unit allocation matrix.
 
     Shows which BUs are paying for the same subscriptions/products.
     """
-    return await repo.get_bu_allocation_matrix(session, tenant_id)
+    return await repo.get_bu_allocation_matrix(
+        session, tenant_id, commodity_category=commodity_category
+    )
 
 
 async def compute_per_user_metrics(

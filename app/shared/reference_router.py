@@ -17,6 +17,11 @@ router = APIRouter(prefix="/reference", tags=["reference-data"])
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 
 
+class CommodityCategoryRead(ApiResponseModel):
+    category_code: str
+    category_name: str
+
+
 class CommodityRead(ApiResponseModel):
     commodity_id: UUID
     commodity_name: str
@@ -32,6 +37,25 @@ class GeographyRead(ApiResponseModel):
 
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
+
+
+@router.get("/commodity-categories", response_model=list[CommodityCategoryRead])
+async def list_commodity_categories(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """List all commodity categories (code + display name), ordered alphabetically."""
+    result = await session.execute(
+        select(CommodityCategory).order_by(CommodityCategory.category_name)
+    )
+    rows = result.scalars().all()
+    return [
+        CommodityCategoryRead(
+            category_code=c.category_code,
+            category_name=c.category_name,
+        )
+        for c in rows
+    ]
 
 
 @router.get("/commodities", response_model=list[CommodityRead])
