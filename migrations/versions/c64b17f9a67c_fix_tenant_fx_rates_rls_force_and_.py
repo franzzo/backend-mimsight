@@ -25,10 +25,16 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Drop the incomplete original policy from c3d4e5f6a7b8
+    # Drop ANY existing policies on tenant_fx_rates — old naming or canonical naming.
+    # The original migration (c3d4e5f6a7b8) was updated to include the full canonical
+    # pattern, so on a fresh Railway deploy the canonical policies already exist by the
+    # time this migration runs.  Without IF EXISTS drops here, the CREATE below fails
+    # with DuplicateObjectError.
     op.execute("DROP POLICY IF EXISTS tenant_fx_rates_tenant_isolation ON tenant_fx_rates;")
+    op.execute("DROP POLICY IF EXISTS tenant_isolation_policy ON tenant_fx_rates;")
+    op.execute("DROP POLICY IF EXISTS superuser_bypass_policy ON tenant_fx_rates;")
 
-    # Apply canonical RLS pattern (FORCE RLS + both policies)
+    # Re-apply canonical RLS pattern (idempotent)
     op.execute("ALTER TABLE tenant_fx_rates FORCE ROW LEVEL SECURITY;")
     op.execute("""
         CREATE POLICY tenant_isolation_policy ON tenant_fx_rates
