@@ -176,6 +176,26 @@ for table in ["new_table_name"]:
 - Reference: `migrations/versions/p12a1b2c3d4e5_rls_phase9_plus_tables.py` (canonical implementation)
 - Full rationale: `migrations/README.md`
 
+**RLS Migration Idempotency — Non-Negotiable Rule:**
+Every `CREATE POLICY` in any migration MUST be preceded by `DROP POLICY IF EXISTS`
+for the same policy name. This includes brand-new table migrations, not just fix
+migrations. Failing to do this causes `DuplicateObjectError` on Railway redeploys
+when a later fix migration recreates a policy the original migration already created.
+
+```python
+# WRONG — crashes if the policy already exists from a prior migration:
+op.execute("CREATE POLICY tenant_isolation_policy ON my_table ...")
+
+# CORRECT — always safe to run, always use this order:
+op.execute("DROP POLICY IF EXISTS tenant_isolation_policy ON my_table;")
+op.execute("DROP POLICY IF EXISTS superuser_bypass_policy ON my_table;")
+op.execute("CREATE POLICY tenant_isolation_policy ON my_table ...")
+op.execute("CREATE POLICY superuser_bypass_policy ON my_table ...")
+```
+
+The canonical for-loop pattern shown above already includes the drops — use it verbatim
+and never deviate from it.
+
 **Verification after migration:**
 ```bash
 # Expect 0 rows — any row here = unprotected tenant-scoped table

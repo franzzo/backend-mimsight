@@ -168,37 +168,34 @@ def upgrade() -> None:
         "ix_report_exports_status", "report_exports", ["status"]
     )
 
-    # --- RLS policies ---
-    op.execute(
-        "ALTER TABLE notifications ENABLE ROW LEVEL SECURITY"
-    )
-    op.execute(
-        "CREATE POLICY notifications_tenant_isolation ON notifications "
-        "USING (tenant_id = current_setting('app.current_tenant_id')::uuid)"
-    )
-
-    op.execute(
-        "ALTER TABLE report_exports ENABLE ROW LEVEL SECURITY"
-    )
-    op.execute(
-        "CREATE POLICY report_exports_tenant_isolation ON report_exports "
-        "USING (tenant_id = current_setting('app.current_tenant_id')::uuid)"
-    )
+    # --- RLS policies (canonical pattern) ---
+    # DROP IF EXISTS first so this migration is idempotent on re-runs or fresh
+    # deploys where a prior session may have partially applied policies.
+    for table in ["notifications", "report_exports"]:
+        op.execute(f"DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};")
+        op.execute(f"DROP POLICY IF EXISTS tenant_isolation_policy ON {table};")
+        op.execute(f"DROP POLICY IF EXISTS superuser_bypass_policy ON {table};")
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
+        op.execute(f"""
+            CREATE POLICY tenant_isolation_policy ON {table}
+                USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid)
+                WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+        """)
+        op.execute(f"""
+            CREATE POLICY superuser_bypass_policy ON {table}
+                FOR ALL TO mktintel
+                USING (true) WITH CHECK (true);
+        """)
 
 
 def downgrade() -> None:
-    op.execute(
-        "DROP POLICY IF EXISTS report_exports_tenant_isolation ON report_exports"
-    )
-    op.execute(
-        "ALTER TABLE report_exports DISABLE ROW LEVEL SECURITY"
-    )
-    op.execute(
-        "DROP POLICY IF EXISTS notifications_tenant_isolation ON notifications"
-    )
-    op.execute(
-        "ALTER TABLE notifications DISABLE ROW LEVEL SECURITY"
-    )
+    for table in ["report_exports", "notifications"]:
+        op.execute(f"DROP POLICY IF EXISTS superuser_bypass_policy ON {table};")
+        op.execute(f"DROP POLICY IF EXISTS tenant_isolation_policy ON {table};")
+        op.execute(f"DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};")
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY;")
+        op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY;")
 
     op.drop_index("uq_notification_dedup_active", table_name="notifications")
     op.drop_index("uq_notification_dedup_null_key", table_name="notifications")
