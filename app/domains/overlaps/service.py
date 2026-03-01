@@ -372,6 +372,9 @@ async def get_overlap_detail(
             )
             shared_data_types = [row[0] for row in dt_result.all()]
 
+    # Resolve the immediately prior computation for this product pair (Gap 3 fix)
+    previous_overlap_id = await repo.get_previous_overlap_id(session, overlap_id)
+
     # Build response dict from ORM model + calculated fields
     overlap_dict = OverlapRead.model_validate(overlap, from_attributes=True).model_dump()
     overlap_dict.update({
@@ -383,6 +386,7 @@ async def get_overlap_detail(
         "shared_geographies": shared_geographies,
         "shared_data_types": shared_data_types,
         "coverage_breakdown": coverage_breakdown.model_dump() if coverage_breakdown else None,
+        "previous_overlap_id": previous_overlap_id,
     })
 
     return OverlapDetailRead(**overlap_dict)

@@ -312,6 +312,51 @@ async def get_overlap_coverage_details(
     return list(result.scalars().all())
 
 
+async def get_previous_overlap_id(
+    session: AsyncSession,
+    overlap_id: UUID,
+) -> UUID | None:
+    """Return the overlap_id of the computation immediately before this one for the same product pair.
+
+    Used to populate previous_overlap_id in OverlapDetailRead so the frontend
+    diff panel can activate without requiring a separate API call.
+    """
+    # Fetch the current overlap to get its product pair + timestamp
+    current_result = await session.execute(
+        select(
+            OverlapAnalysis.product_a_id,
+            OverlapAnalysis.product_b_id,
+            OverlapAnalysis.last_computed_at,
+        ).where(OverlapAnalysis.overlap_id == overlap_id)
+    )
+    row = current_result.one_or_none()
+    if row is None:
+        return None
+
+    prod_a, prod_b, computed_at = row
+
+    # Find the most recent prior overlap for the same product pair (either direction)
+    prior_result = await session.execute(
+        select(OverlapAnalysis.overlap_id)
+        .where(
+            OverlapAnalysis.last_computed_at < computed_at,
+            (
+                (
+                    (OverlapAnalysis.product_a_id == prod_a)
+                    & (OverlapAnalysis.product_b_id == prod_b)
+                )
+                | (
+                    (OverlapAnalysis.product_a_id == prod_b)
+                    & (OverlapAnalysis.product_b_id == prod_a)
+                )
+            ),
+        )
+        .order_by(OverlapAnalysis.last_computed_at.desc())
+        .limit(1)
+    )
+    return prior_result.scalar_one_or_none()
+
+
 async def get_overlap_history(
     session: AsyncSession,
     product_a_id: UUID,

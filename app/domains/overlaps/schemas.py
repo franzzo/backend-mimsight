@@ -67,6 +67,8 @@ class OverlapDetailRead(OverlapRead):
     shared_data_types: list[str] = []
     # Detailed breakdown (backend native format - includes IDs and counts)
     coverage_breakdown: CoverageBreakdown | None = None
+    # Previous computation ID for diff analysis (None when this is the first record)
+    previous_overlap_id: UUID | None = None
 
 
 # ─── Write Schemas ─────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@
 Phase 4c: Coverage-Gap-Aware Rationalisation moat feature.
 """
 
+from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
@@ -70,16 +71,22 @@ async def compute_cancellation_impact(
         session, tenant_id, subscription_id
     )
 
-    # Step 3: Analyze each coverage item
+    # Step 3: Pre-fetch MC dependencies once — single DB call, not one per item.
+    # The result serves two purposes:
+    #   (a) has_mc_dependency flag applied uniformly to every coverage item
+    #   (b) mission_critical_dependencies list returned in the final response
+    # Granularity is subscription-level until SubscriptionDependency gains item-FK columns.
+    dependencies = await _get_mission_critical_dependencies(session, subscription_id, tenant_id)
+    ctx = _ImpactContext(has_mc_dependency=len(dependencies) > 0)
+
+    # Step 4: Analyze each coverage item (synchronous — no per-item DB queries)
     coverage_items_lost = []
     coverage_items_degraded = []
     coverage_items_maintained = []
 
     # Analyze commodities
     for commodity in subscription.product.commodity_coverages:
-        impact_item = await _analyze_commodity_impact(
-            session, commodity, other_subscriptions, tenant_id, subscription_id
-        )
+        impact_item = _analyze_commodity_impact(commodity, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -89,9 +96,7 @@ async def compute_cancellation_impact(
 
     # Analyze geographies
     for geography in subscription.product.geography_coverages:
-        impact_item = await _analyze_geography_impact(
-            session, geography, other_subscriptions, tenant_id, subscription_id
-        )
+        impact_item = _analyze_geography_impact(geography, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -101,20 +106,13 @@ async def compute_cancellation_impact(
 
     # Analyze datatypes (with depth consideration)
     for datatype in subscription.product.datatype_coverages:
-        impact_item = await _analyze_datatype_impact(
-            session, datatype, other_subscriptions, tenant_id, subscription_id
-        )
+        impact_item = _analyze_datatype_impact(datatype, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
             coverage_items_degraded,
             coverage_items_maintained,
         )
-
-    # Step 4: Get mission-critical dependencies
-    dependencies = await _get_mission_critical_dependencies(
-        session, subscription_id, tenant_id
-    )
 
     # Step 5: Calculate metrics
     total_items = (
@@ -218,6 +216,23 @@ async def find_alternative_products(
     )
 
 
+# ─── Context Object ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class _ImpactContext:
+    """Pre-fetched context shared across all per-item coverage analyzers.
+
+    Today this holds a subscription-level MC flag only, because
+    SubscriptionDependency has no item-FK columns (commodity_id / geography_id /
+    data_type_id).  When those columns are added via migration, extend this
+    dataclass (e.g. mc_commodity_ids: frozenset[UUID]) and update the check
+    inside each analyzer — no function signatures need to change.
+    """
+
+    has_mc_dependency: bool
+
+
 # ─── Helper Functions ──────────────────────────────────────────────────────────
 
 
@@ -260,12 +275,10 @@ async def _get_other_active_subscriptions(
     return list(result.scalars().all())
 
 
-async def _analyze_commodity_impact(
-    session: AsyncSession,
+def _analyze_commodity_impact(
     commodity_coverage,
     other_subscriptions: list[Subscription],
-    tenant_id: UUID,
-    subscription_id: UUID,
+    ctx: _ImpactContext,
 ) -> CoverageImpactItem:
     """Analyze commodity coverage impact.
 
@@ -282,13 +295,7 @@ async def _analyze_commodity_impact(
         if covered_elsewhere:
             break
 
-    # Determine status
     status = "COVERED" if covered_elsewhere else "LOST"
-
-    # Check for mission-critical flag
-    is_mission_critical = await _check_mission_critical_dependency(
-        session, commodity_coverage.commodity_id, OverlapDimension.COMMODITY, tenant_id, subscription_id
-    )
 
     return CoverageImpactItem(
         dimension=OverlapDimension.COMMODITY,
@@ -300,16 +307,14 @@ async def _analyze_commodity_impact(
         covered_elsewhere=covered_elsewhere,
         alternative_depth=None,
         status=status,
-        is_mission_critical=is_mission_critical,
+        is_mission_critical=ctx.has_mc_dependency,
     )
 
 
-async def _analyze_geography_impact(
-    session: AsyncSession,
+def _analyze_geography_impact(
     geography_coverage,
     other_subscriptions: list[Subscription],
-    tenant_id: UUID,
-    subscription_id: UUID,
+    ctx: _ImpactContext,
 ) -> CoverageImpactItem:
     """Analyze geography coverage impact.
 
@@ -326,13 +331,7 @@ async def _analyze_geography_impact(
         if covered_elsewhere:
             break
 
-    # Determine status
     status = "COVERED" if covered_elsewhere else "LOST"
-
-    # Check for mission-critical flag
-    is_mission_critical = await _check_mission_critical_dependency(
-        session, geography_coverage.geography_id, OverlapDimension.GEOGRAPHY, tenant_id, subscription_id
-    )
 
     return CoverageImpactItem(
         dimension=OverlapDimension.GEOGRAPHY,
@@ -344,16 +343,14 @@ async def _analyze_geography_impact(
         covered_elsewhere=covered_elsewhere,
         alternative_depth=None,
         status=status,
-        is_mission_critical=is_mission_critical,
+        is_mission_critical=ctx.has_mc_dependency,
     )
 
 
-async def _analyze_datatype_impact(
-    session: AsyncSession,
+def _analyze_datatype_impact(
     datatype_coverage,
     other_subscriptions: list[Subscription],
-    tenant_id: UUID,
-    subscription_id: UUID,
+    ctx: _ImpactContext,
 ) -> CoverageImpactItem:
     """Analyze datatype coverage impact with depth consideration.
 
@@ -363,7 +360,6 @@ async def _analyze_datatype_impact(
         - covered_elsewhere: bool
         - alternative_depth: depth from best alternative
     """
-    # Check if other subscriptions cover this datatype
     current_depth = datatype_coverage.coverage_depth
     best_alternative_depth = None
     covered_elsewhere = False
@@ -377,18 +373,12 @@ async def _analyze_datatype_impact(
                 ) > _depth_order(best_alternative_depth):
                     best_alternative_depth = dt.coverage_depth
 
-    # Determine status
     if not covered_elsewhere:
         status = "LOST"
     elif _depth_order(best_alternative_depth) < _depth_order(current_depth):
         status = "DEGRADED"
     else:
         status = "COVERED"
-
-    # Check for mission-critical flag
-    is_mission_critical = await _check_mission_critical_dependency(
-        session, datatype_coverage.data_type_id, OverlapDimension.DATATYPE, tenant_id, subscription_id
-    )
 
     return CoverageImpactItem(
         dimension=OverlapDimension.DATATYPE,
@@ -398,34 +388,8 @@ async def _analyze_datatype_impact(
         covered_elsewhere=covered_elsewhere,
         alternative_depth=best_alternative_depth if best_alternative_depth else None,
         status=status,
-        is_mission_critical=is_mission_critical,
+        is_mission_critical=ctx.has_mc_dependency,
     )
-
-
-async def _check_mission_critical_dependency(
-    session: AsyncSession,
-    item_id: UUID,
-    dimension: OverlapDimension,
-    tenant_id: UUID,
-    subscription_id: UUID,
-) -> bool:
-    """Check if a coverage item has a mission-critical dependency.
-
-    Note: This is a simplified check. In a real implementation, you might want
-    to have a more sophisticated way to link dependencies to specific coverage items.
-    For now, we just check if the subscription has ANY mission-critical dependencies.
-    """
-    stmt = (
-        select(func.count(SubscriptionDependency.dependency_id))
-        .where(
-            SubscriptionDependency.subscription_id == subscription_id,
-            SubscriptionDependency.tenant_id == tenant_id,
-            SubscriptionDependency.criticality == Criticality.MISSION_CRITICAL,
-        )
-    )
-    result = await session.execute(stmt)
-    count = result.scalar_one()
-    return count > 0
 
 
 async def _get_mission_critical_dependencies(
