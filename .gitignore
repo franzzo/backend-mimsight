@@ -18,8 +18,10 @@ wheels/
 .DS_Store
 **/.DS_Store
 
-# Database backups
+# Database backups and dump files
 backup_*.sql
+data*.sql
+*.dump
 
 # Ad-hoc dev / debug scripts (not part of the codebase)
 check_db.py

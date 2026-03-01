@@ -20,8 +20,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # --- Add RENEWAL_WINDOW to milestonetype enum ---
-    # PostgreSQL enum ALTER cannot run inside a transaction
-    op.execute("ALTER TYPE milestonetype ADD VALUE IF NOT EXISTS 'RENEWAL_WINDOW'")
+    # PostgreSQL requires ALTER TYPE ADD VALUE outside a transaction block
+    op.execute(sa.text("COMMIT"))
+    op.execute(sa.text("ALTER TYPE milestonetype ADD VALUE IF NOT EXISTS 'RENEWAL_WINDOW'"))
 
     # --- Add window_days column to renewal_milestones ---
     op.add_column(
@@ -60,19 +61,26 @@ def upgrade() -> None:
         ["tenant_id"],
     )
 
-    # --- Enable RLS on new table ---
-    op.execute(
-        "ALTER TABLE tenant_fx_rates ENABLE ROW LEVEL SECURITY"
-    )
-    op.execute(
-        "CREATE POLICY tenant_fx_rates_tenant_isolation ON tenant_fx_rates "
-        "USING (tenant_id = current_setting('app.current_tenant_id')::uuid)"
-    )
+    # --- Enable RLS on new table (canonical pattern) ---
+    op.execute("ALTER TABLE tenant_fx_rates ENABLE ROW LEVEL SECURITY;")
+    op.execute("ALTER TABLE tenant_fx_rates FORCE ROW LEVEL SECURITY;")
+    op.execute("""
+        CREATE POLICY tenant_isolation_policy ON tenant_fx_rates
+            USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid)
+            WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+    """)
+    op.execute("""
+        CREATE POLICY superuser_bypass_policy ON tenant_fx_rates
+            FOR ALL TO mktintel
+            USING (true) WITH CHECK (true);
+    """)
 
 
 def downgrade() -> None:
-    op.execute("DROP POLICY IF EXISTS tenant_fx_rates_tenant_isolation ON tenant_fx_rates")
-    op.execute("ALTER TABLE tenant_fx_rates DISABLE ROW LEVEL SECURITY")
+    op.execute("DROP POLICY IF EXISTS superuser_bypass_policy ON tenant_fx_rates;")
+    op.execute("DROP POLICY IF EXISTS tenant_isolation_policy ON tenant_fx_rates;")
+    op.execute("ALTER TABLE tenant_fx_rates NO FORCE ROW LEVEL SECURITY;")
+    op.execute("ALTER TABLE tenant_fx_rates DISABLE ROW LEVEL SECURITY;")
     op.drop_index("ix_tenant_fx_rates_tenant_id", table_name="tenant_fx_rates")
     op.drop_table("tenant_fx_rates")
     op.drop_column("tenant_configurations", "overlap_critical_cost_threshold")

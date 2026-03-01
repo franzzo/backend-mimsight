@@ -61,7 +61,7 @@ from app.shared.enums import (
 async def seed_phase3_data():
     """Seed Phase 3 contract intelligence data for all existing tenants."""
     setup_logging()
-    engine = create_async_engine(settings.database_url)
+    engine = create_async_engine(settings.async_database_url)
     async_session = async_sessionmaker(engine, expire_on_commit=False)
 
     async with async_session() as session:

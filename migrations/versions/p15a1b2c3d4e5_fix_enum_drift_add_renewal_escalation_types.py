@@ -44,22 +44,25 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # PostgreSQL requires ALTER TYPE ADD VALUE outside a transaction block
+    op.execute(sa.text("COMMIT"))
+
     # ── 1. confidencelevel ─────────────────────────────────────────────────
     # ESTIMATED is used by spend_forecasts.confidence; NONE is a business-rule
     # signal used in usage read path and has write-path exposure via ingestion.
-    op.execute("ALTER TYPE confidencelevel ADD VALUE IF NOT EXISTS 'ESTIMATED'")
-    op.execute("ALTER TYPE confidencelevel ADD VALUE IF NOT EXISTS 'NONE'")
+    op.execute(sa.text("ALTER TYPE confidencelevel ADD VALUE IF NOT EXISTS 'ESTIMATED'"))
+    op.execute(sa.text("ALTER TYPE confidencelevel ADD VALUE IF NOT EXISTS 'NONE'"))
 
     # ── 2. datasource ──────────────────────────────────────────────────────
-    op.execute("ALTER TYPE datasource ADD VALUE IF NOT EXISTS 'SYSTEM_TRACKED'")
-    op.execute("ALTER TYPE datasource ADD VALUE IF NOT EXISTS 'USER_PROVIDED'")
-    op.execute("ALTER TYPE datasource ADD VALUE IF NOT EXISTS 'INFERRED'")
+    op.execute(sa.text("ALTER TYPE datasource ADD VALUE IF NOT EXISTS 'SYSTEM_TRACKED'"))
+    op.execute(sa.text("ALTER TYPE datasource ADD VALUE IF NOT EXISTS 'USER_PROVIDED'"))
+    op.execute(sa.text("ALTER TYPE datasource ADD VALUE IF NOT EXISTS 'INFERRED'"))
 
     # ── 3. usagetype ───────────────────────────────────────────────────────
-    op.execute("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'QUERY_COUNT'")
-    op.execute("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'SEATS_USED'")
-    op.execute("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'REPORTS_GENERATED'")
-    op.execute("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'PEAK_CONCURRENT_USERS'")
+    op.execute(sa.text("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'QUERY_COUNT'"))
+    op.execute(sa.text("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'SEATS_USED'"))
+    op.execute(sa.text("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'REPORTS_GENERATED'"))
+    op.execute(sa.text("ALTER TYPE usagetype ADD VALUE IF NOT EXISTS 'PEAK_CONCURRENT_USERS'"))
 
     # ── 4. renewalrisklevel (new type) ─────────────────────────────────────
     # Check-then-create pattern for idempotency.

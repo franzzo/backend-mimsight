@@ -31,7 +31,9 @@ depends_on = None
 def upgrade() -> None:
     # ── 9A.1: Alter scenario_actions ─────────────────────────────────────────
     # Add ADD_SEATS to existing scenarioactiontype enum
-    op.execute("ALTER TYPE scenarioactiontype ADD VALUE IF NOT EXISTS 'ADD_SEATS'")
+    # PostgreSQL requires ALTER TYPE ADD VALUE outside a transaction block
+    op.execute(sa.text("COMMIT"))
+    op.execute(sa.text("ALTER TYPE scenarioactiontype ADD VALUE IF NOT EXISTS 'ADD_SEATS'"))
 
     # actionstatus is new. op.add_column() never auto-creates the PG type, so we
     # create it explicitly with raw SQL first, then reference it with create_type=False.

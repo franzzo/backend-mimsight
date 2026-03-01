@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.config import settings
 from app.core.database import Base
 from app.core.logging_config import get_logger, setup_logging
+from app.core.security import hash_password
 
 logger = get_logger(__name__)
 
@@ -48,7 +49,7 @@ class ComprehensiveDataSeeder:
     """Seeds realistic commodity trading and financial market intelligence data"""
 
     def __init__(self):
-        self.engine = create_async_engine(settings.database_url)
+        self.engine = create_async_engine(settings.async_database_url)
         self.async_session = async_sessionmaker(self.engine, expire_on_commit=False)
         self.tenant_id = None
         self.mappings = {
@@ -572,6 +573,7 @@ class ComprehensiveDataSeeder:
                 full_name=full_name,
                 job_title=job_title,
                 role_id=roles[role_name],
+                password_hash=hash_password("password123"),
                 is_active=True,
                 last_login_at=datetime.utcnow() - timedelta(days=1)
             )
@@ -850,6 +852,17 @@ class ComprehensiveDataSeeder:
 
         async with self.async_session() as session:
             try:
+                # Idempotency check — skip if GETC tenant already exists
+                existing = (
+                    await session.execute(
+                        select(Tenant).where(Tenant.display_name == "GETC")
+                    )
+                ).scalar_one_or_none()
+                if existing:
+                    logger.info("GETC tenant already seeded, skipping")
+                    await self.engine.dispose()
+                    return
+
                 await self.seed_major_vendors(session)
                 await self.seed_vendor_products(session)
                 await self.seed_tenant_and_business_units(session)
