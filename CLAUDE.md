@@ -412,6 +412,28 @@ For questions about this architecture, refer to the commit:
 
 ---
 
+## Railway Deployment Rules
+
+**Any fix that changes data in the DB must be an Alembic migration, never an ad-hoc script.**
+
+When asked to fix data (UPDATE/INSERT/DELETE rows), always:
+1. Create a migration file in `migrations/versions/` with the next revision ID
+2. Run `uv run alembic upgrade heads` locally to verify it applies cleanly (or is a no-op if already fixed locally)
+3. Commit and push — Railway runs `alembic upgrade heads` automatically on deploy via `start.sh`
+
+**Never run raw SQL or Python scripts directly against the DB as a "fix."**
+Changes made in the terminal only apply to the local PostgreSQL instance.
+Railway has its own separate PostgreSQL database — it is never touched by local terminal commands.
+
+**Multiple migration heads:**
+This project may have multiple heads (e.g. after branching migrations).
+- Always use `alembic upgrade heads` (plural), never `alembic upgrade head` (singular)
+- `head` (singular) fails with "Multiple head revisions" when more than one head exists
+- `start.sh` already uses `heads` — never change it back to `head`
+- When two heads need to be collapsed, create a merge migration with `down_revision = ("rev1", "rev2")`
+
+---
+
 ## Ingestion Domain — Standing Requirements
 
 These rules apply to every Claude Code session that touches
