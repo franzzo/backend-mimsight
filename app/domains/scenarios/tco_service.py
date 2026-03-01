@@ -98,6 +98,37 @@ async def compute_scenario_tco(
             total_parallel_running += parallel_cost
             total_retraining += retraining_cost
 
+        elif action.action_type == ScenarioActionType.CONSOLIDATE_VENDOR:
+            # Savings = full cost of the cancelled subscription (proposed_cost is 0)
+            annual_savings = action.current_cost - action.proposed_cost
+            year1_savings += annual_savings
+            year2_savings += annual_savings
+            year3_savings += annual_savings
+
+            # Model expansion cost on the target vendor's existing subscription
+            # when target_subscription_id is known (Year 1 one-time cost).
+            if action.target_subscription_id is not None:
+                try:
+                    target_sub = await _get_subscription(
+                        session, action.target_subscription_id, tenant_id
+                    )
+                    # Expansion premium: 15% of the target subscription's annual cost.
+                    # This reflects typical tier-upgrade or seat-expansion premium when
+                    # absorbing a cancelled vendor's users.
+                    expansion_premium = target_sub.annual_cost * Decimal("0.15")
+                    total_switchover += expansion_premium
+                except EntityNotFound:
+                    # target_subscription was soft-deleted after this action was saved.
+                    # Hard deletes clear the FK via ondelete="SET NULL"; soft deletes
+                    # leave the FK column intact but exclude the row from active queries.
+                    # Omit the expansion premium — TCO remains valid but conservatively
+                    # understates Year 1 switchover costs until the action is updated.
+                    pass
+            # If only target_vendor_id is set but no target_subscription_id,
+            # the expansion cost is not modelled (conservative — savings are
+            # understated). The TCO output already surfaces this implicitly via
+            # zero switchover costs on the receiving side.
+
         elif action.action_type == ScenarioActionType.REDUCE_SEATS:
             # For seat reductions, savings are immediate and recurring
             annual_savings = action.current_cost - action.proposed_cost

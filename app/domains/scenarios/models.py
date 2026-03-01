@@ -161,6 +161,13 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
     currency_code: Mapped[str | None] = mapped_column(
         String(3), nullable=True,
     )
+    # Session 02: CONSOLIDATE_VENDOR target fields
+    target_vendor_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id", ondelete="SET NULL"), nullable=True,
+    )
+    target_subscription_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id", ondelete="SET NULL"), nullable=True,
+    )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
@@ -175,6 +182,9 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
     )
     subscription: Mapped["Subscription | None"] = relationship(  # noqa: F821
         foreign_keys=[subscription_id], lazy="selectin",
+    )
+    target_vendor: Mapped["Vendor | None"] = relationship(  # noqa: F821
+        foreign_keys=[target_vendor_id], lazy="selectin",
     )
     implementer: Mapped["UserAccount | None"] = relationship(  # noqa: F821
         foreign_keys=[implemented_by], lazy="selectin",
@@ -193,6 +203,11 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
         if self.subscription and self.subscription.contract and self.subscription.contract.vendor:
             return self.subscription.contract.vendor.vendor_name
         return None
+
+    @hybrid_property
+    def target_vendor_name(self) -> str | None:
+        """Denormalized name of the vendor this CONSOLIDATE_VENDOR action consolidates onto."""
+        return self.target_vendor.vendor_name if self.target_vendor else None
 
     @hybrid_property
     def implementer_name(self) -> str | None:

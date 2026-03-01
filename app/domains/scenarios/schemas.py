@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -76,6 +76,20 @@ class ScenarioActionCreate(BaseModel):
     affected_users_count: int | None = Field(None, ge=0)
     affected_business_unit_id: UUID | None = None
     action_notes: str | None = None
+    # Session 02: CONSOLIDATE_VENDOR target
+    target_vendor_id: UUID | None = None
+    target_subscription_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def consolidate_vendor_requires_target(self) -> "ScenarioActionCreate":
+        if (
+            self.action_type == ScenarioActionType.CONSOLIDATE_VENDOR
+            and self.target_vendor_id is None
+        ):
+            raise ValueError(
+                "target_vendor_id is required for CONSOLIDATE_VENDOR actions"
+            )
+        return self
 
 
 class ScenarioActionUpdate(BaseModel):
@@ -89,6 +103,9 @@ class ScenarioActionUpdate(BaseModel):
     affected_users_count: int | None = Field(None, ge=0)
     affected_business_unit_id: UUID | None = None
     action_notes: str | None = None
+    # Session 02: CONSOLIDATE_VENDOR target
+    target_vendor_id: UUID | None = None
+    target_subscription_id: UUID | None = None
     # Phase 9A: implementation tracking
     action_status: ActionStatus | None = None
     implemented_date: date | None = None
@@ -115,6 +132,10 @@ class ScenarioActionRead(ReadBaseModel):
     action_notes: str | None
     created_at: datetime
     updated_at: datetime
+    # Session 02: CONSOLIDATE_VENDOR target
+    target_vendor_id: UUID | None
+    target_vendor_name: str | None
+    target_subscription_id: UUID | None
     # Phase 9A: implementation tracking & ROI
     action_status: ActionStatus
     implemented_date: date | None
@@ -234,6 +255,9 @@ class ScenarioSuggestion(ApiResponseModel):
     estimated_savings: Decimal
     reason: str
     coverage_gap_risk: str | None = None
+    # Session 02: pre-populated for CONSOLIDATE_VENDOR suggestions from overlap engine
+    target_vendor_id: UUID | None = None
+    target_vendor_name: str | None = None
 
 
 # ─── Phase 4: TCO Analysis ──────────────────────────────────────────────────

@@ -414,6 +414,8 @@ async def clone_scenario(
             affected_users_count=orig_action.affected_users_count,
             affected_business_unit_id=orig_action.affected_business_unit_id,
             action_notes=orig_action.action_notes,
+            target_vendor_id=orig_action.target_vendor_id,
+            target_subscription_id=orig_action.target_subscription_id,
         )
         await repo.create_action(session, cloned_action)
 
@@ -464,6 +466,32 @@ async def create_action(
         if not product:
             raise EntityNotFound("VendorProduct", data.substitute_product_id)
 
+    # Validate CONSOLIDATE_VENDOR target FKs if provided
+    if data.target_vendor_id is not None:
+        from app.domains.vendors import repository as vendor_repo
+
+        vendor = await vendor_repo.get_vendor_by_id(session, data.target_vendor_id)
+        if not vendor:
+            raise EntityNotFound("Vendor", data.target_vendor_id)
+
+    if data.target_subscription_id is not None:
+        target_sub = await contract_repo.get_subscription_by_id(
+            session, data.target_subscription_id
+        )
+        if not target_sub:
+            raise EntityNotFound("Subscription", data.target_subscription_id)
+
+        # Verify the target subscription belongs to the declared target vendor
+        if data.target_vendor_id is not None:
+            if (
+                not target_sub.contract
+                or target_sub.contract.vendor_id != data.target_vendor_id
+            ):
+                raise BusinessRuleViolation(
+                    "CONSOLIDATE-VENDOR-SUB-MISMATCH",
+                    "target_subscription_id does not belong to target_vendor_id's vendor.",
+                )
+
     savings_amount = data.current_cost - data.proposed_cost
 
     action = ScenarioAction(
@@ -481,6 +509,8 @@ async def create_action(
         affected_users_count=data.affected_users_count,
         affected_business_unit_id=data.affected_business_unit_id,
         action_notes=data.action_notes,
+        target_vendor_id=data.target_vendor_id,
+        target_subscription_id=data.target_subscription_id,
     )
     action = await repo.create_action(session, action)
 
@@ -550,6 +580,54 @@ async def update_action(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return action
+
+    # Enforce CONSOLIDATE_VENDOR invariant: target_vendor_id must remain
+    # non-null whenever the effective action type is CONSOLIDATE_VENDOR.
+    # This covers two direct-API attack vectors:
+    #   1. PATCH { "target_vendor_id": null } on an existing CONSOLIDATE_VENDOR action
+    #   2. PATCH { "action_type": "CONSOLIDATE_VENDOR" } on an action whose
+    #      target_vendor_id is already null
+    effective_action_type = updates.get("action_type", action.action_type)
+    effective_target_vendor_id = updates.get("target_vendor_id", action.target_vendor_id)
+    if (
+        effective_action_type == ScenarioActionType.CONSOLIDATE_VENDOR
+        and effective_target_vendor_id is None
+    ):
+        raise BusinessRuleViolation(
+            "CONSOLIDATE-VENDOR-REQUIRES-TARGET",
+            "target_vendor_id is required for CONSOLIDATE_VENDOR actions",
+        )
+
+    # Validate CONSOLIDATE_VENDOR target FKs if being updated
+    if "target_vendor_id" in updates and updates["target_vendor_id"] is not None:
+        from app.domains.vendors import repository as vendor_repo
+
+        vendor = await vendor_repo.get_vendor_by_id(session, updates["target_vendor_id"])
+        if not vendor:
+            raise EntityNotFound("Vendor", updates["target_vendor_id"])
+
+    if "target_subscription_id" in updates and updates["target_subscription_id"] is not None:
+        from app.domains.contracts import repository as contract_repo
+
+        target_sub = await contract_repo.get_subscription_by_id(
+            session, updates["target_subscription_id"]
+        )
+        if not target_sub:
+            raise EntityNotFound("Subscription", updates["target_subscription_id"])
+
+        # Verify the target subscription belongs to the effective target vendor
+        # (use the incoming value if being updated, otherwise fall back to the
+        # value already on the action).
+        effective_vendor_id = updates.get("target_vendor_id", action.target_vendor_id)
+        if effective_vendor_id is not None:
+            if (
+                not target_sub.contract
+                or target_sub.contract.vendor_id != effective_vendor_id
+            ):
+                raise BusinessRuleViolation(
+                    "CONSOLIDATE-VENDOR-SUB-MISMATCH",
+                    "target_subscription_id does not belong to target_vendor_id's vendor.",
+                )
 
     # Recompute savings_amount if costs changed
     new_current = updates.get("current_cost", action.current_cost)
@@ -705,6 +783,14 @@ async def get_suggestions(
         for ov in overlaps:
             estimated_savings = ov.potential_savings_low or Decimal("0")
 
+            # Auto-populate the consolidation target from the overlap's vendor B side
+            target_vendor_id = (
+                ov.product_b.vendor_id
+                if ov.product_b and ov.product_b.vendor_id
+                else None
+            )
+            target_vendor_name = ov.vendor_b_name
+
             suggestions.append(ScenarioSuggestion(
                 action_type=ScenarioActionType.CONSOLIDATE_VENDOR,
                 subscription_id=ov.subscription_a_id,
@@ -721,6 +807,8 @@ async def get_suggestions(
                     f"Geography: {ov.geography_overlap_pct}%, "
                     f"Datatype: {ov.datatype_overlap_pct}%"
                 ),
+                target_vendor_id=target_vendor_id,
+                target_vendor_name=target_vendor_name,
             ))
 
     # 4. High cost-premium subscriptions -> suggest seat reduction
