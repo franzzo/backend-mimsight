@@ -38,7 +38,11 @@ from app.domains.taxonomy.schemas import (
     TaxonomyVendorTypeCreate,
     TaxonomyVendorTypeUpdate,
 )
-from app.shared.audit import write_audit_log, model_to_dict
+
+# NOTE: write_audit_log is intentionally omitted here.
+# Taxonomy is platform-scoped (no tenant_id). The tenant-scoped audit_logs
+# table cannot record platform admin actions. A dedicated platform_audit_logs
+# table is deferred — tracked in Technical-debt.md.
 
 
 # ─── Shared taxonomy validation helpers ──────────────────────────────────────
@@ -115,17 +119,7 @@ async def create_segment(
             f"A taxonomy segment with code '{data.code}' already exists",
         )
     obj = TaxonomySegment(**data.model_dump())
-    obj = await repo.create_segment(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_segment.create",
-        entity_type="TAXONOMY_SEGMENT",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_segment(session, obj)
 
 
 async def update_segment(
@@ -136,22 +130,10 @@ async def update_segment(
 ) -> TaxonomySegment:
     _require_platform_admin(current_user, "Updating taxonomy segments")
     obj = await get_segment(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_segment(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_segment.update",
-        entity_type="TAXONOMY_SEGMENT",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_segment(session, obj, updates)
 
 
 # ─── TaxonomySubsegment ──────────────────────────────────────────────────────
@@ -182,17 +164,7 @@ async def create_subsegment(
             f"A taxonomy subsegment with code '{data.code}' already exists",
         )
     obj = TaxonomySubsegment(**data.model_dump())
-    obj = await repo.create_subsegment(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_subsegment.create",
-        entity_type="TAXONOMY_SUBSEGMENT",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_subsegment(session, obj)
 
 
 async def update_subsegment(
@@ -203,7 +175,6 @@ async def update_subsegment(
 ) -> TaxonomySubsegment:
     _require_platform_admin(current_user, "Updating taxonomy subsegments")
     obj = await get_subsegment(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
@@ -211,18 +182,7 @@ async def update_subsegment(
         await validate_taxonomy_code(
             session, TaxonomySegment, updates["segment_code"], "segment_code"
         )
-    obj = await repo.update_subsegment(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_subsegment.update",
-        entity_type="TAXONOMY_SUBSEGMENT",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_subsegment(session, obj, updates)
 
 
 # ─── TaxonomyVendorType ──────────────────────────────────────────────────────
@@ -253,17 +213,7 @@ async def create_vendor_type(
             f"A taxonomy vendor type with code '{data.code}' already exists",
         )
     obj = TaxonomyVendorType(**data.model_dump())
-    obj = await repo.create_vendor_type(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_vendor_type.create",
-        entity_type="TAXONOMY_VENDOR_TYPE",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_vendor_type(session, obj)
 
 
 async def update_vendor_type(
@@ -274,22 +224,10 @@ async def update_vendor_type(
 ) -> TaxonomyVendorType:
     _require_platform_admin(current_user, "Updating taxonomy vendor types")
     obj = await get_vendor_type(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_vendor_type(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_vendor_type.update",
-        entity_type="TAXONOMY_VENDOR_TYPE",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_vendor_type(session, obj, updates)
 
 
 # ─── TaxonomyProductCategory ─────────────────────────────────────────────────
@@ -320,17 +258,7 @@ async def create_product_category(
             f"A taxonomy product category with code '{data.code}' already exists",
         )
     obj = TaxonomyProductCategory(**data.model_dump())
-    obj = await repo.create_product_category(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_product_category.create",
-        entity_type="TAXONOMY_PRODUCT_CATEGORY",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_product_category(session, obj)
 
 
 async def update_product_category(
@@ -341,22 +269,10 @@ async def update_product_category(
 ) -> TaxonomyProductCategory:
     _require_platform_admin(current_user, "Updating taxonomy product categories")
     obj = await get_product_category(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_product_category(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_product_category.update",
-        entity_type="TAXONOMY_PRODUCT_CATEGORY",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_product_category(session, obj, updates)
 
 
 # ─── TaxonomyDeliveryMethod ───────────────────────────────────────────────────
@@ -387,17 +303,7 @@ async def create_delivery_method(
             f"A taxonomy delivery method with code '{data.code}' already exists",
         )
     obj = TaxonomyDeliveryMethod(**data.model_dump())
-    obj = await repo.create_delivery_method(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_delivery_method.create",
-        entity_type="TAXONOMY_DELIVERY_METHOD",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_delivery_method(session, obj)
 
 
 async def update_delivery_method(
@@ -408,22 +314,10 @@ async def update_delivery_method(
 ) -> TaxonomyDeliveryMethod:
     _require_platform_admin(current_user, "Updating taxonomy delivery methods")
     obj = await get_delivery_method(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_delivery_method(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_delivery_method.update",
-        entity_type="TAXONOMY_DELIVERY_METHOD",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_delivery_method(session, obj, updates)
 
 
 # ─── TaxonomyPricingModel ─────────────────────────────────────────────────────
@@ -454,17 +348,7 @@ async def create_pricing_model(
             f"A taxonomy pricing model with code '{data.code}' already exists",
         )
     obj = TaxonomyPricingModel(**data.model_dump())
-    obj = await repo.create_pricing_model(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_pricing_model.create",
-        entity_type="TAXONOMY_PRICING_MODEL",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_pricing_model(session, obj)
 
 
 async def update_pricing_model(
@@ -475,22 +359,10 @@ async def update_pricing_model(
 ) -> TaxonomyPricingModel:
     _require_platform_admin(current_user, "Updating taxonomy pricing models")
     obj = await get_pricing_model(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_pricing_model(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_pricing_model.update",
-        entity_type="TAXONOMY_PRICING_MODEL",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_pricing_model(session, obj, updates)
 
 
 # ─── TaxonomyCriticality ──────────────────────────────────────────────────────
@@ -521,17 +393,7 @@ async def create_criticality(
             f"A taxonomy criticality with code '{data.code}' already exists",
         )
     obj = TaxonomyCriticality(**data.model_dump())
-    obj = await repo.create_criticality(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_criticality.create",
-        entity_type="TAXONOMY_CRITICALITY",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_criticality(session, obj)
 
 
 async def update_criticality(
@@ -542,22 +404,10 @@ async def update_criticality(
 ) -> TaxonomyCriticality:
     _require_platform_admin(current_user, "Updating taxonomy criticalities")
     obj = await get_criticality(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_criticality(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_criticality.update",
-        entity_type="TAXONOMY_CRITICALITY",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_criticality(session, obj, updates)
 
 
 # ─── TaxonomyEmbeddedness ─────────────────────────────────────────────────────
@@ -588,17 +438,7 @@ async def create_embeddedness(
             f"A taxonomy embeddedness indicator with code '{data.code}' already exists",
         )
     obj = TaxonomyEmbeddedness(**data.model_dump())
-    obj = await repo.create_embeddedness(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_embeddedness.create",
-        entity_type="TAXONOMY_EMBEDDEDNESS",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_embeddedness(session, obj)
 
 
 async def update_embeddedness(
@@ -609,22 +449,10 @@ async def update_embeddedness(
 ) -> TaxonomyEmbeddedness:
     _require_platform_admin(current_user, "Updating taxonomy embeddedness indicators")
     obj = await get_embeddedness(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_embeddedness(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_embeddedness.update",
-        entity_type="TAXONOMY_EMBEDDEDNESS",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_embeddedness(session, obj, updates)
 
 
 # ─── TaxonomyUsageContext ─────────────────────────────────────────────────────
@@ -655,17 +483,7 @@ async def create_usage_context(
             f"A taxonomy usage context with code '{data.code}' already exists",
         )
     obj = TaxonomyUsageContext(**data.model_dump())
-    obj = await repo.create_usage_context(session, obj)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_usage_context.create",
-        entity_type="TAXONOMY_USAGE_CONTEXT",
-        entity_id=obj.id,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.create_usage_context(session, obj)
 
 
 async def update_usage_context(
@@ -676,19 +494,7 @@ async def update_usage_context(
 ) -> TaxonomyUsageContext:
     _require_platform_admin(current_user, "Updating taxonomy usage contexts")
     obj = await get_usage_context(session, id)
-    old = model_to_dict(obj)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    obj = await repo.update_usage_context(session, obj, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="taxonomy_usage_context.update",
-        entity_type="TAXONOMY_USAGE_CONTEXT",
-        entity_id=obj.id,
-        old_values=old,
-        new_values=model_to_dict(obj),
-    )
-    return obj
+    return await repo.update_usage_context(session, obj, updates)

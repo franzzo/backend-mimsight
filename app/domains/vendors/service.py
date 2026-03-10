@@ -928,15 +928,8 @@ async def create_switching_condition(
         updated_by=current_user.user_id,
     )
     condition = await repo.create_switching_condition(session, condition)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="vendor_switching_condition.create",
-        entity_type="VENDOR_SWITCHING_DIFFICULTY_CONDITION",
-        entity_id=condition.id,
-        new_values=model_to_dict(condition),
-    )
+    # NOTE: write_audit_log omitted — platform-scoped (PLATFORM_ADMIN only).
+    # Deferred to platform_audit_logs (no tenant_id to record here).
     return condition
 
 
@@ -956,7 +949,6 @@ async def update_switching_condition(
     condition = await get_switching_condition(session, condition_id)
     if condition.vendor_id != vendor_id:
         raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
-    old = model_to_dict(condition)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return condition
@@ -966,16 +958,8 @@ async def update_switching_condition(
         )
     updates["updated_by"] = current_user.user_id
     condition = await repo.update_switching_condition(session, condition, updates)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="vendor_switching_condition.update",
-        entity_type="VENDOR_SWITCHING_DIFFICULTY_CONDITION",
-        entity_id=condition.id,
-        old_values=old,
-        new_values=model_to_dict(condition),
-    )
+    # NOTE: write_audit_log omitted — platform-scoped (PLATFORM_ADMIN only).
+    # Deferred to platform_audit_logs (no tenant_id to record here).
     return condition
 
 
@@ -995,15 +979,8 @@ async def delete_switching_condition(
     if condition.vendor_id != vendor_id:
         raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
     await repo.soft_delete_switching_condition(session, condition)
-    await write_audit_log(
-        session,
-        tenant_id=None,
-        user_id=current_user.user_id,
-        action="vendor_switching_condition.delete",
-        entity_type="VENDOR_SWITCHING_DIFFICULTY_CONDITION",
-        entity_id=condition_id,
-        old_values=model_to_dict(condition),
-    )
+    # NOTE: write_audit_log omitted — platform-scoped (PLATFORM_ADMIN only).
+    # Deferred to platform_audit_logs (no tenant_id to record here).
 
 
 # === Cross-Domain Service API ===
