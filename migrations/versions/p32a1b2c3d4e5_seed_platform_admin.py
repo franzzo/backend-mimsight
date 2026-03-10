@@ -31,7 +31,7 @@ PLATFORM_TENANT_ID    = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 PLATFORM_ADMIN_ID     = "cccccccc-cccc-cccc-cccc-cccccccccccd"
 
 # bcrypt hash of "TestPass123!" — generated via app.core.security.hash_password
-PASSWORD_HASH = "$2b$12$.OclpShJ1zzoZOe6sclz2ut9K4k.RMsc9e1soZnmZ5Rt5uTQ7P06a"
+PASSWORD_HASH = "$2b$12$2YZbJ6jugP909Nqxr/nx1Oxrb4DUMNAzTTJkqTr1yRbzcYBIzi77m"
 
 
 def upgrade() -> None:
