@@ -46,6 +46,9 @@ class SpendSummaryByVendor(ApiResponseModel):
     subscription_count: int
     normalised_cost: Decimal | None = None
     reporting_currency: str | None = None
+    value_for_money_score: int | None = None
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
 
 
 class SpendSummaryByBU(ApiResponseModel):
@@ -79,6 +82,7 @@ class CostSummaryRead(ApiResponseModel):
 
 class PerUserCostRead(ApiResponseModel):
     subscription_id: UUID
+    vendor_id: UUID | None = None
     product_name: str
     vendor_name: str
     business_unit_name: str
@@ -97,6 +101,7 @@ class PerUserCostRead(ApiResponseModel):
 
 class NormalisedCostRead(ApiResponseModel):
     subscription_id: UUID
+    vendor_id: UUID | None = None
     product_name: str
     vendor_name: str
     business_unit_name: str
@@ -111,15 +116,26 @@ class NormalisedCostRead(ApiResponseModel):
 # ─── Optimisation Opportunity (R-CST-05) ──────────────────────────────────
 
 
+class DiscountBandAlert(ApiResponseModel):
+    """Flags a vendor whose tenant discount is below the typical market band."""
+    vendor_id: UUID
+    vendor_name: str
+    actual_discount_pct: Decimal
+    typical_discount_range_low: Decimal
+    typical_discount_range_high: Decimal
+    gap_pct: Decimal  # how far below the low end
+
+
 class OptimisationOpportunityRead(ApiResponseModel):
     total_annual_spend: Decimal
     total_potential_savings: Decimal
     optimisation_opportunity_pct: Decimal
     seat_reduction_savings: Decimal
     consolidation_savings: Decimal
-    dormant_subscription_costs: Decimal
+    dormant_subscription_savings: Decimal
     benchmark_category: str
     reporting_currency: str
+    discount_band_alerts: list[DiscountBandAlert] = []
     # R-CST-01: Track subscriptions that could not be normalised (missing FX rate)
     unconverted_count: int = 0
     unconverted_currencies: list[str] = []
@@ -130,6 +146,7 @@ class OptimisationOpportunityRead(ApiResponseModel):
 
 class SubscriptionForecastRead(ApiResponseModel):
     subscription_id: UUID
+    vendor_id: UUID | None = None
     product_name: str
     vendor_name: str
     current_annual_cost: Decimal
@@ -140,10 +157,13 @@ class SubscriptionForecastRead(ApiResponseModel):
     escalation_type: str | None
     escalation_history: list[dict] = []
     notes: str | None = None
+    vendor_typical_uplift_low: Decimal | None = None
+    vendor_typical_uplift_high: Decimal | None = None
 
 
 class ContractForecastRead(ApiResponseModel):
     contract_id: UUID
+    vendor_id: UUID | None = None
     contract_reference: str | None
     vendor_name: str | None
     target_year: int

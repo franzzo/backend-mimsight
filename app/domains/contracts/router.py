@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_current_tenant_session
 from app.core.permissions import enforce_bu_access, get_user_business_unit_filter, require_role
 from app.core.security import CurrentUser, get_current_user
+from app.domains.contracts import repository as contract_repo
 from app.domains.tenants import repository as tenant_repo
 from app.domains.contracts import service
+from app.domains.vendors import service as vendor_service
 from app.domains.contracts.schemas import (
     ClauseAnalysisRead,
     ClauseCreate,
@@ -179,6 +181,66 @@ async def get_contract(
                 )
     # Filter out soft-deleted subscriptions from the response
     contract.subscriptions = [s for s in contract.subscriptions if s.deleted_at is None]
+
+    # Vendor procurement enrichment (cross-domain service calls)
+    intel = await vendor_service.get_vendor_procurement_intel(session, contract.vendor_id)
+    conditions = await vendor_service.get_vendor_switching_conditions(session, contract.vendor_id)
+
+    # Compute advisory warnings for discount / escalation bands
+    warnings: list[str] = []
+    if intel:
+        # Check escalation terms against vendor's typical annual uplift
+        terms = await contract_repo.list_escalation_terms_by_contract(session, contract_id)
+        for term in terms:
+            if (
+                term.fixed_rate_pct is not None
+                and intel.typical_annual_uplift_low is not None
+                and intel.typical_annual_uplift_high is not None
+            ):
+                if term.fixed_rate_pct < intel.typical_annual_uplift_low:
+                    warnings.append(
+                        f"Escalation term ({term.fixed_rate_pct}%) is below vendor's "
+                        f"typical annual uplift range "
+                        f"({intel.typical_annual_uplift_low}%–{intel.typical_annual_uplift_high}%)"
+                    )
+                elif term.fixed_rate_pct > intel.typical_annual_uplift_high:
+                    warnings.append(
+                        f"Escalation term ({term.fixed_rate_pct}%) is above vendor's "
+                        f"typical annual uplift range "
+                        f"({intel.typical_annual_uplift_low}%–{intel.typical_annual_uplift_high}%)"
+                    )
+
+        # Check cost component discounts against vendor's typical discount range
+        discounted = await contract_repo.get_discounted_cost_components_by_contract(
+            session, contract_id
+        )
+        for comp in discounted:
+            if (
+                intel.typical_discount_range_low is not None
+                and intel.typical_discount_range_high is not None
+            ):
+                if comp.discount_pct < intel.typical_discount_range_low:
+                    warnings.append(
+                        f"Cost component discount ({comp.discount_pct}%) is below vendor's "
+                        f"typical range "
+                        f"({intel.typical_discount_range_low}%–{intel.typical_discount_range_high}%)"
+                    )
+                elif comp.discount_pct > intel.typical_discount_range_high:
+                    warnings.append(
+                        f"Cost component discount ({comp.discount_pct}%) is above vendor's "
+                        f"typical range "
+                        f"({intel.typical_discount_range_low}%–{intel.typical_discount_range_high}%)"
+                    )
+
+    # Set enrichment attributes for Pydantic serialisation
+    contract.switching_difficulty = intel.switching_difficulty if intel else None
+    contract.switching_difficulty_conditions = [c.model_dump() for c in conditions]
+    contract.negotiation_leverage_notes = intel.negotiation_leverage_notes if intel else None
+    contract.procurement_leverage_notes = intel.procurement_leverage_notes if intel else None
+    contract.typical_discount_range_low = intel.typical_discount_range_low if intel else None
+    contract.typical_discount_range_high = intel.typical_discount_range_high if intel else None
+    contract.vendor_warnings = warnings
+
     return contract
 
 

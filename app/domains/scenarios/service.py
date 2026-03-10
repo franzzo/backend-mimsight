@@ -723,17 +723,15 @@ async def get_suggestions(
         session, config.dormant_threshold_months, bu_ids=bu_ids
     )
     for sub in dormant_subs:
-        product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = (
-            sub.contract.vendor.vendor_name
-            if sub.contract and sub.contract.vendor
-            else "Unknown"
-        )
+        product_name = sub.product_name or "Unknown"
+        vendor_name = sub.contract.vendor_name
+        _vendor_id = sub.contract.vendor_id
         suggestions.append(ScenarioSuggestion(
             action_type=ScenarioActionType.CANCEL_SUBSCRIPTION,
             subscription_id=sub.subscription_id,
             product_name=product_name,
             vendor_name=vendor_name,
+            vendor_id=_vendor_id,
             annual_cost=sub.annual_cost,
             estimated_savings=sub.annual_cost,
             reason=f"No usage recorded in last {config.dormant_threshold_months} months",
@@ -746,12 +744,9 @@ async def get_suggestions(
     for sub, usage_record in under_utilised:
         if not sub.licensed_seats or not sub.per_seat_cost:
             continue
-        product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = (
-            sub.contract.vendor.vendor_name
-            if sub.contract and sub.contract.vendor
-            else "Unknown"
-        )
+        product_name = sub.product_name or "Unknown"
+        vendor_name = sub.contract.vendor_name
+        _vendor_id = sub.contract.vendor_id
         actual = sub.actual_users or 0
         adjusted_savings, volume_warning = compute_seat_reduction_savings(
             current_seats=sub.licensed_seats,
@@ -766,6 +761,7 @@ async def get_suggestions(
             subscription_id=sub.subscription_id,
             product_name=product_name,
             vendor_name=vendor_name,
+            vendor_id=_vendor_id,
             annual_cost=sub.annual_cost,
             estimated_savings=adjusted_savings,
             reason=(
@@ -790,12 +786,19 @@ async def get_suggestions(
                 else None
             )
             target_vendor_name = ov.vendor_b_name
+            # Source vendor from product A side
+            _vendor_id = (
+                ov.product_a.vendor_id
+                if ov.product_a and ov.product_a.vendor_id
+                else None
+            )
 
             suggestions.append(ScenarioSuggestion(
                 action_type=ScenarioActionType.CONSOLIDATE_VENDOR,
                 subscription_id=ov.subscription_a_id,
                 product_name=f"Overlap pair ({ov.overlap_severity})",
                 vendor_name=f"Score: {ov.composite_overlap_score}%",
+                vendor_id=_vendor_id,
                 annual_cost=ov.combined_annual_cost or Decimal("0"),
                 estimated_savings=estimated_savings,
                 reason=(
@@ -832,12 +835,9 @@ async def get_suggestions(
         if premium_pct <= 50:
             continue
 
-        product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = (
-            sub.contract.vendor.vendor_name
-            if sub.contract and sub.contract.vendor
-            else "Unknown"
-        )
+        product_name = sub.product_name or "Unknown"
+        vendor_name = sub.contract.vendor_name
+        _vendor_id = sub.contract.vendor_id
         excess_seats = sub.licensed_seats - sub.actual_users
         adjusted_savings, volume_warning = compute_seat_reduction_savings(
             current_seats=sub.licensed_seats,
@@ -851,6 +851,7 @@ async def get_suggestions(
             subscription_id=sub.subscription_id,
             product_name=product_name,
             vendor_name=vendor_name,
+            vendor_id=_vendor_id,
             annual_cost=sub.annual_cost,
             estimated_savings=adjusted_savings,
             reason=f"Cost premium at {premium_pct}% (active vs licensed seat cost).{warning_note}",

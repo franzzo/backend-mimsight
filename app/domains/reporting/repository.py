@@ -28,7 +28,7 @@ from app.domains.reporting.models import ReportExport
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.tenants.models import BusinessUnit, Tenant
 from app.domains.usage.models import UsageRecord
-from app.domains.vendors.models import Vendor, VendorProduct
+from app.domains.vendors.models import Vendor, VendorProduct, ProductCommodityCoverage  # cross-domain JOIN dependency
 from app.shared.enums import AlertStatus, ScenarioActionType
 
 
@@ -288,7 +288,6 @@ async def get_spend_by_commodity_category(
     BUG-2 fix: when reporting_currency is provided, costs are FX-normalised.
     """
     from app.shared.reference_data import Commodity, CommodityCategory
-    from app.domains.vendors.models import ProductCommodityCoverage
 
     # Subquery: distinct (subscription_id, category_name, annual_cost) pairs
     # For FX normalisation, we include the normalised cost
@@ -1497,3 +1496,122 @@ async def update_report_export(
     await session.flush()
     await session.refresh(export)
     return export
+
+
+# ─── CSV / Report-context query functions ────────────────────────────────────
+# These are repository-layer counterparts to the CSV export and report-context
+# service functions.  Vendor model imports (Vendor, VendorProduct) are already
+# declared top-level with the cross-domain JOIN dependency comment above.
+
+
+async def get_subscription_list_rows(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+):
+    """Return subscription list rows for CSV export and report context.
+
+    Columns (in order): subscription_id, vendor_name, product_name,
+    unit_name, subscription_status, annual_cost, currency_code,
+    licensed_seats, actual_users, start_date, end_date.
+    """
+    q = (
+        select(
+            Subscription.subscription_id,
+            Vendor.vendor_name,
+            VendorProduct.product_name,
+            BusinessUnit.unit_name,
+            Subscription.subscription_status,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+            Subscription.licensed_seats,
+            Subscription.actual_users,
+            Subscription.start_date,
+            Subscription.end_date,
+        )
+        .join(Contract, Subscription.contract_id == Contract.contract_id)
+        .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
+        .where(Subscription.deleted_at.is_(None))
+        .order_by(Vendor.vendor_name, VendorProduct.product_name)
+    )
+    if bu_ids is not None:
+        q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    result = await session.execute(q)
+    return result.all()
+
+
+async def get_renewal_calendar_rows(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+):
+    """Return renewal calendar rows for CSV export and report context.
+
+    Columns (in order): contract_id, contract_reference, vendor_name,
+    contract_status, contract_end_date, annual_contract_value, currency_code,
+    auto_renewal, notice_period_days, notice_deadline_date.
+    """
+    q = (
+        select(
+            Contract.contract_id,
+            Contract.contract_reference,
+            Vendor.vendor_name,
+            Contract.contract_status,
+            Contract.contract_end_date,
+            Contract.annual_contract_value,
+            Contract.currency_code,
+            Contract.auto_renewal,
+            Contract.notice_period_days,
+            Contract.notice_deadline_date,
+        )
+        .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        .where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+        )
+        .order_by(Contract.contract_end_date.asc())
+    )
+    if bu_ids is not None:
+        q = q.where(Contract.contract_id.in_(
+            select(Subscription.contract_id).where(
+                Subscription.business_unit_id.in_(bu_ids),
+                Subscription.deleted_at.is_(None),
+            )
+        ))
+    result = await session.execute(q)
+    return result.all()
+
+
+async def get_overlap_analysis_rows(session: AsyncSession):
+    """Return overlap analysis rows for CSV export and report context.
+
+    Columns (in order): overlap_id, product_a_name, product_b_name,
+    commodity_overlap_pct, geography_overlap_pct, datatype_overlap_pct,
+    composite_overlap_score, overlap_severity, combined_annual_cost,
+    potential_savings_low, potential_savings_high, is_excluded.
+    """
+    product_a = VendorProduct.__table__.alias("product_a")
+    product_b = VendorProduct.__table__.alias("product_b")
+    q = (
+        select(
+            OverlapAnalysis.overlap_id,
+            product_a.c.product_name.label("product_a_name"),
+            product_b.c.product_name.label("product_b_name"),
+            OverlapAnalysis.commodity_overlap_pct,
+            OverlapAnalysis.geography_overlap_pct,
+            OverlapAnalysis.datatype_overlap_pct,
+            OverlapAnalysis.composite_overlap_score,
+            OverlapAnalysis.overlap_severity,
+            OverlapAnalysis.combined_annual_cost,
+            OverlapAnalysis.potential_savings_low,
+            OverlapAnalysis.potential_savings_high,
+            OverlapAnalysis.is_excluded,
+        )
+        .join(product_a, OverlapAnalysis.product_a_id == product_a.c.product_id)
+        .join(product_b, OverlapAnalysis.product_b_id == product_b.c.product_id)
+        .order_by(OverlapAnalysis.composite_overlap_score.desc())
+    )
+    result = await session.execute(q)
+    return result.all()

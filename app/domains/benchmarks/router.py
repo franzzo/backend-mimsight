@@ -220,6 +220,16 @@ async def get_product_trend(
 )
 async def get_vendor_escalation_rate(
     vendor_id: UUID,
+    product_criticality: str | None = Query(
+        None,
+        description="Filter by product criticality (e.g. 'CRITICAL', 'STANDARD'). "
+        "Omit to include all products.",
+    ),
+    pricing_model: str | None = Query(
+        None,
+        description="Filter by product pricing model (e.g. 'PER_TERMINAL', 'PER_ENTERPRISE'). "
+        "Omit to include all pricing structures.",
+    ),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
@@ -227,8 +237,16 @@ async def get_vendor_escalation_rate(
 
     Useful for negotiation intelligence — compares a vendor's typical annual
     escalation behaviour against what the tenant is contractually committed to.
+    Includes vendor uplift reference band and switching difficulty context.
+
+    Use product_criticality to benchmark CRITICAL products separately from STANDARD.
+    Use pricing_model to segment by pricing structure (e.g. PER_TERMINAL vs PER_ENTERPRISE).
     """
-    return await service.get_escalation_rate_benchmark(session, vendor_id)
+    return await service.get_escalation_rate_benchmark(
+        session, vendor_id,
+        product_criticality=product_criticality,
+        pricing_model=pricing_model,
+    )
 
 
 # ─── Subscription-level benchmark summary ────────────────────────────────────

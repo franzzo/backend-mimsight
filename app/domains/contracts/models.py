@@ -131,9 +131,9 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
+    def vendor_name(self) -> str:
         """Denormalized vendor name."""
-        return self.vendor.vendor_name if self.vendor else None
+        return self.vendor.vendor_name
 
     @hybrid_property
     def subscription_count(self) -> int:
@@ -240,6 +240,11 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
             if level in dep_levels:
                 return level
         return None
+
+    @hybrid_property
+    def vendor_id(self) -> uuid.UUID:
+        """Denormalized vendor ID via product relationship."""
+        return self.product.vendor_id
 
     @hybrid_property
     def vendor_name(self) -> str | None:
@@ -459,6 +464,11 @@ class ContractEscalationTerm(TimestampMixin, SoftDeleteMixin, TenantScopedMixin,
     contract: Mapped["Contract"] = relationship(lazy="selectin")
 
     @hybrid_property
+    def vendor_id(self) -> uuid.UUID:
+        """Denormalized vendor ID via contract relationship."""
+        return self.contract.vendor_id
+
+    @hybrid_property
     def vendor_name(self) -> str | None:
         """Denormalized vendor name via contract relationship."""
         if self.contract and self.contract.vendor:
@@ -506,6 +516,11 @@ class ContractClause(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
 
     contract: Mapped["Contract"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def vendor_id(self) -> uuid.UUID:
+        """Denormalized vendor ID via contract relationship."""
+        return self.contract.vendor_id
 
     @hybrid_property
     def vendor_name(self) -> str | None:
@@ -570,6 +585,11 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
     )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
+
+    @hybrid_property
+    def vendor_id(self) -> uuid.UUID:
+        """Denormalized vendor ID via subscription → product relationship."""
+        return self.subscription.product.vendor_id
 
     @hybrid_property
     def product_name(self) -> str | None:

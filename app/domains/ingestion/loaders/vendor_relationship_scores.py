@@ -126,6 +126,7 @@ async def _load_vendor_relationship_scores(
             strategic_importance=StrategicImportance(row.strategic_importance),
             notes=row.notes,
             created_by=user_id,
+            updated_by=user_id,
         )
         session.add(score)
         await session.flush()

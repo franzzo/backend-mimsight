@@ -236,6 +236,7 @@ class SubscriptionRead(ReadBaseModel):
     tenant_id: UUID
     contract_id: UUID
     product_id: UUID
+    vendor_id: UUID
     vendor_name: str | None
     product_name: str | None
     business_unit_id: UUID
@@ -303,11 +304,20 @@ class SubscriptionDetailRead(SubscriptionRead):
 
 
 class ContractDetailRead(ContractRead):
-    """Contract with embedded subscriptions."""
+    """Contract with embedded subscriptions and vendor procurement intel."""
 
     subscription_count: int
     total_subscription_cost: Decimal
     subscriptions: list[SubscriptionRead] = []
+    # Vendor procurement enrichment (populated via vendor_service)
+    switching_difficulty: str | None = None
+    switching_difficulty_conditions: list[dict] = []
+    negotiation_leverage_notes: str | None = None
+    procurement_leverage_notes: str | None = None
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    # Advisory warnings (discount/escalation band checks)
+    vendor_warnings: list[str] = []
 
 
 # ─── SubscriptionUserAssignment ────────────────────────────────────────────
@@ -417,6 +427,7 @@ class EscalationTermRead(ReadBaseModel):
     escalation_term_id: UUID
     tenant_id: UUID
     contract_id: UUID
+    vendor_id: UUID
     vendor_name: str | None
     contract_reference: str | None
     escalation_type: EscalationType
@@ -454,6 +465,7 @@ class ClauseRead(ReadBaseModel):
     clause_id: UUID
     tenant_id: UUID
     contract_id: UUID
+    vendor_id: UUID
     vendor_name: str | None
     contract_reference: str | None
     clause_type: ClauseType
@@ -504,6 +516,7 @@ class CostComponentRead(ReadBaseModel):
     component_id: UUID
     tenant_id: UUID
     subscription_id: UUID
+    vendor_id: UUID
     product_name: str | None
     vendor_name: str | None
     component_type: CostComponentType
@@ -592,3 +605,25 @@ class SubscriptionDependencyRead(ReadBaseModel):
     notes: str | None
     created_at: datetime
     updated_at: datetime
+
+
+# ─── BU Allocation Matrix ─────────────────────────────────────────────────────
+
+
+class BUAllocationMatrixRead(ApiResponseModel):
+    """One (subscription × business_unit) cell in the BU allocation matrix.
+
+    Uses ApiResponseModel (not ReadBaseModel) because this is constructed
+    from a raw aggregation query, not loaded directly from an ORM model.
+    Taxonomy fields (product_category) are plain str — never call .value on them.
+    """
+
+    subscription_id: str
+    subscription_name: str
+    vendor_name: str
+    annual_cost: float
+    currency_code: str
+    business_unit_id: str
+    business_unit_name: str
+    user_count: int
+    product_category: str

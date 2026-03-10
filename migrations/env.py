@@ -33,6 +33,17 @@ from app.domains.vendors.models import (  # noqa: F401
     Vendor,
     VendorProduct,
 )
+from app.domains.taxonomy.models import (  # noqa: F401
+    TaxonomyCriticality,
+    TaxonomyDeliveryMethod,
+    TaxonomyEmbeddedness,
+    TaxonomyPricingModel,
+    TaxonomyProductCategory,
+    TaxonomySegment,
+    TaxonomySubsegment,
+    TaxonomyUsageContext,
+    TaxonomyVendorType,
+)
 from app.domains.contracts.models import (  # noqa: F401
     Contract,
     ContractClause,

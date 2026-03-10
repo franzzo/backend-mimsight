@@ -11,14 +11,11 @@ from app.shared.enums import (
     CommodityCoverageDepth,
     ContactRole,
     DatatypeCoverageDepth,
-    DeliveryMethod,
     GeographyCoverageDepth,
-    PricingModel,
-    ProductCategory,
     StrategicImportance,
+    SwitchingDifficulty,
     UpdateFrequency,
     VendorNoteType,
-    VendorType,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -29,7 +26,9 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 class VendorCreate(BaseModel):
     vendor_name: str = Field(..., min_length=1, max_length=255)
     vendor_aliases: list[str] | None = None
-    vendor_type: VendorType
+    vendor_type: str
+    primary_segment: str
+    secondary_segments: list[str] | None = None
     headquarters_country: str | None = Field(None, min_length=2, max_length=2)
     website_url: str | None = Field(None, max_length=500)
     year_founded: int | None = None
@@ -38,12 +37,26 @@ class VendorCreate(BaseModel):
     market_positioning: str | None = None
     key_strengths: str | None = None
     key_limitations: str | None = None
+    pricing_by_market_data: str | None = None
+    pricing_by_terminal: str | None = None
+    pricing_by_region: str | None = None
+    pricing_by_enterprise: str | None = None
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    typical_annual_uplift_low: Decimal | None = None
+    typical_annual_uplift_high: Decimal | None = None
+    switching_difficulty: SwitchingDifficulty | None = None
+    switching_difficulty_notes: str | None = None
+    negotiation_leverage_notes: str | None = None
+    procurement_leverage_notes: str | None = None
 
 
 class VendorUpdate(BaseModel):
     vendor_name: str | None = Field(None, min_length=1, max_length=255)
     vendor_aliases: list[str] | None = None
-    vendor_type: VendorType | None = None
+    vendor_type: str | None = None
+    primary_segment: str | None = None
+    secondary_segments: list[str] | None = None
     headquarters_country: str | None = Field(None, min_length=2, max_length=2)
     website_url: str | None = Field(None, max_length=500)
     year_founded: int | None = None
@@ -52,6 +65,18 @@ class VendorUpdate(BaseModel):
     market_positioning: str | None = None
     key_strengths: str | None = None
     key_limitations: str | None = None
+    pricing_by_market_data: str | None = None
+    pricing_by_terminal: str | None = None
+    pricing_by_region: str | None = None
+    pricing_by_enterprise: str | None = None
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    typical_annual_uplift_low: Decimal | None = None
+    typical_annual_uplift_high: Decimal | None = None
+    switching_difficulty: SwitchingDifficulty | None = None
+    switching_difficulty_notes: str | None = None
+    negotiation_leverage_notes: str | None = None
+    procurement_leverage_notes: str | None = None
     is_active: bool | None = None
 
 
@@ -60,7 +85,9 @@ class VendorRead(ReadBaseModel):
     vendor_id: UUID
     vendor_name: str
     vendor_aliases: list[str] | None
-    vendor_type: VendorType
+    vendor_type: str
+    primary_segment: str
+    secondary_segments: list[str] | None
     headquarters_country: str | None
     website_url: str | None
     year_founded: int | None
@@ -69,9 +96,57 @@ class VendorRead(ReadBaseModel):
     market_positioning: str | None
     key_strengths: str | None
     key_limitations: str | None
+    pricing_by_market_data: str | None
+    pricing_by_terminal: str | None
+    pricing_by_region: str | None
+    pricing_by_enterprise: str | None
+    typical_discount_range_low: Decimal | None
+    typical_discount_range_high: Decimal | None
+    typical_annual_uplift_low: Decimal | None
+    typical_annual_uplift_high: Decimal | None
+    switching_difficulty: SwitchingDifficulty | None
+    switching_difficulty_notes: str | None
+    negotiation_leverage_notes: str | None
+    procurement_leverage_notes: str | None
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class VendorListItemRead(VendorRead):
+    """Vendor with product count enrichment for the list view.
+
+    Extends VendorRead with product_count computed by the list query via a
+    correlated subquery — no extra round-trips per vendor.
+    """
+
+    product_count: int
+
+
+# ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────
+
+
+class VendorSegmentEntry(ReadBaseModel):
+    """A vendor's presence in a segment."""
+
+    vendor_id: UUID
+    vendor_name: str
+    is_primary: bool  # True if this is the vendor's primary_segment
+
+
+class SegmentOverlapRow(ApiResponseModel):
+    """One row of the segment overlap matrix — all vendors active in a segment."""
+
+    segment: str
+    vendors: list[VendorSegmentEntry]
+    vendor_count: int
+
+
+class SegmentOverlapMatrix(ApiResponseModel):
+    """Complete segment overlap matrix across all active market segments."""
+
+    segments: list[SegmentOverlapRow]
+    total_vendors: int
 
 
 # ─── VendorProduct ──────────────────────────────────────────────────────────
@@ -81,24 +156,30 @@ class ProductCreate(BaseModel):
     vendor_id: UUID
     product_name: str = Field(..., min_length=1, max_length=255)
     product_code: str | None = Field(None, max_length=100)
-    product_category: ProductCategory
+    product_category: str
     product_description: str | None = None
-    delivery_method: list[DeliveryMethod]
+    delivery_method: list[str]
+    product_subsegment: str | None = None
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
     update_frequency: UpdateFrequency | None = None
     target_user_group: str | None = None
-    pricing_model: PricingModel | None = None
+    pricing_model: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
 
 
 class ProductUpdate(BaseModel):
     product_name: str | None = Field(None, min_length=1, max_length=255)
     product_code: str | None = Field(None, max_length=100)
-    product_category: ProductCategory | None = None
+    product_category: str | None = None
     product_description: str | None = None
-    delivery_method: list[DeliveryMethod] | None = None
+    delivery_method: list[str] | None = None
+    product_subsegment: str | None = None
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
     update_frequency: UpdateFrequency | None = None
     target_user_group: str | None = None
-    pricing_model: PricingModel | None = None
+    pricing_model: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
     is_active: bool | None = None
 
@@ -107,15 +188,18 @@ class ProductRead(ReadBaseModel):
 
     product_id: UUID
     vendor_id: UUID
-    vendor_name: str | None
+    vendor_name: str
     product_name: str
     product_code: str | None
-    product_category: ProductCategory
+    product_category: str
     product_description: str | None
     delivery_method: list[str]
+    product_subsegment: str | None
+    product_criticality: str | None
+    embeddedness_indicators: list[str] | None
     update_frequency: UpdateFrequency | None
     target_user_group: str | None
-    pricing_model: PricingModel | None
+    pricing_model: str | None
     indicative_price_range: str | None
     is_active: bool
     created_at: datetime
@@ -129,6 +213,7 @@ class VendorDetailRead(VendorRead):
     tenant_spend: Decimal | None
     tenant_subscription_count: int | None
     products: list[ProductRead] = []
+    switching_difficulty_conditions: list["SwitchingDifficultyConditionRead"] = []
 
 
 # ─── Product Coverage ───────────────────────────────────────────────────────
@@ -145,8 +230,8 @@ class CommodityCoverageRead(ReadBaseModel):
     id: UUID
     product_id: UUID
     commodity_id: UUID
-    commodity_name: str | None
-    category_name: str | None
+    commodity_name: str
+    category_name: str
     coverage_depth: CommodityCoverageDepth
     notes: str | None
     created_at: datetime
@@ -165,8 +250,8 @@ class GeographyCoverageRead(ReadBaseModel):
     id: UUID
     product_id: UUID
     geography_id: UUID
-    geography_name: str | None
-    region_name: str | None
+    geography_name: str
+    region_name: str
     coverage_depth: GeographyCoverageDepth
     created_at: datetime
     updated_at: datetime
@@ -185,7 +270,7 @@ class DatatypeCoverageRead(ReadBaseModel):
     product_id: UUID
     data_type_id: UUID
     coverage_depth: DatatypeCoverageDepth
-    data_type_name: str | None
+    data_type_name: str
     created_at: datetime
     updated_at: datetime
     created_by: UUID | None
@@ -357,3 +442,81 @@ class RelationshipSummaryRead(ApiResponseModel):
     """All vendors with their latest relationship scores."""
     tenant_id: UUID
     vendors: list[RelationshipSummaryEntry]
+
+
+# ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
+
+
+class SwitchingDifficultyConditionCreate(BaseModel):
+    usage_context: str
+    switching_difficulty: SwitchingDifficulty
+    context_notes: str | None = None
+
+
+class SwitchingDifficultyConditionUpdate(BaseModel):
+    usage_context: str | None = None
+    switching_difficulty: SwitchingDifficulty | None = None
+    context_notes: str | None = None
+
+
+class SwitchingDifficultyConditionRead(ReadBaseModel):
+    id: UUID
+    vendor_id: UUID
+    vendor_name: str | None
+    usage_context: str
+    switching_difficulty: SwitchingDifficulty
+    context_notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# Forward reference resolution: VendorDetailRead references SwitchingDifficultyConditionRead
+# which is defined later in this file. model_rebuild() resolves it after all classes exist.
+VendorDetailRead.model_rebuild()
+
+
+# === Cross-Domain DTOs ===
+# These are boundary DTOs for consumer domains. They use ApiResponseModel (manually
+# constructed, not ORM-mapped) and are returned by vendors/service.py functions.
+# Consumer domains import these instead of vendor ORM models.
+
+
+class VendorIdentityRef(ApiResponseModel):
+    """Lightweight vendor identity for cross-domain lookups."""
+
+    vendor_id: UUID
+    vendor_name: str
+    vendor_type: str
+    primary_segment: str
+    is_active: bool
+
+
+class VendorProcurementIntelRef(ApiResponseModel):
+    """Procurement-relevant vendor intelligence for cross-domain consumers."""
+
+    vendor_id: UUID
+    vendor_name: str
+    typical_discount_range_low: Decimal | None
+    typical_discount_range_high: Decimal | None
+    typical_annual_uplift_low: Decimal | None
+    typical_annual_uplift_high: Decimal | None
+    switching_difficulty: str | None
+    switching_difficulty_notes: str | None
+    negotiation_leverage_notes: str | None
+    procurement_leverage_notes: str | None
+
+
+class VendorMarketIntelRef(ApiResponseModel):
+    """Market intelligence for cross-domain consumers."""
+
+    vendor_id: UUID
+    vendor_name: str
+    market_positioning: str | None
+    key_strengths: str | None
+    key_limitations: str | None
+    primary_segment: str
+    secondary_segments: list[str] | None
+    pricing_by_market_data: str | None
+    pricing_by_terminal: str | None
+    pricing_by_region: str | None
+    pricing_by_enterprise: str | None

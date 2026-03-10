@@ -113,6 +113,21 @@ def _validate_vendor_contact_row(
     else:
         validated["is_primary"] = False
 
+    # ── Optional: is_active (default: None — use DB default on INSERT, skip on UPDATE) ──
+    is_active_str = row.get("is_active", "").strip()
+    if is_active_str:
+        is_active_val = _parse_bool(is_active_str)
+        if is_active_val is None:
+            _add_error(
+                errors, row_number, "is_active", "FORMAT",
+                "TRUE/FALSE", is_active_str,
+                f"Invalid boolean: '{is_active_str}'",
+            )
+        else:
+            validated["is_active"] = is_active_val
+    else:
+        validated["is_active"] = None
+
     # ── Optional: notes ──────────────────────────────────────────────────
     validated["notes"] = row.get("notes", "").strip() or None
 

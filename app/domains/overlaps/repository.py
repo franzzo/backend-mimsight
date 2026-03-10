@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import Subscription
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
-from app.domains.vendors.models import VendorProduct
+from app.domains.vendors.models import VendorProduct, ProductCapability  # cross-domain JOIN dependency
 from app.shared.enums import OverlapDimension, SubscriptionStatus
 
 OVERLAP_SORT_COLUMNS = {
@@ -464,3 +464,44 @@ async def get_subscriptions_with_coverage(
         })
 
     return results
+
+
+# ─── Phase 2B: Product queries for overlap detail enrichment ───────────────
+
+
+async def get_product_for_overlap(
+    session: AsyncSession, product_id: UUID
+) -> VendorProduct | None:
+    """Load a VendorProduct with coverage relationships for overlap detail display.
+
+    Cross-domain query (VendorProduct) kept in repository layer per boundary rules.
+    """
+    result = await session.execute(
+        select(VendorProduct).where(VendorProduct.product_id == product_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_capability_comparison(
+    session: AsyncSession, product_a_id: UUID, product_b_id: UUID
+) -> dict:
+    """Compare ProductCapability records between two products.
+
+    Returns dict with product_a_only, product_b_only, and shared capability lists.
+    Cross-domain query (ProductCapability) kept in repository layer per boundary rules.
+    """
+    stmt_a = select(ProductCapability.capability_type).where(
+        ProductCapability.product_id == product_a_id
+    )
+    stmt_b = select(ProductCapability.capability_type).where(
+        ProductCapability.product_id == product_b_id
+    )
+
+    caps_a = set((await session.execute(stmt_a)).scalars().all())
+    caps_b = set((await session.execute(stmt_b)).scalars().all())
+
+    return {
+        "product_a_only": [c.value for c in caps_a - caps_b],
+        "product_b_only": [c.value for c in caps_b - caps_a],
+        "shared": [c.value for c in caps_a & caps_b],
+    }

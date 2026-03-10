@@ -41,6 +41,11 @@ VENDOR_CONTACTS_COLUMNS: list[ColumnDef] = [
         label="Is Primary",
     ),
     ColumnDef(
+        "is_active", False, "boolean",
+        "TRUE/FALSE — defaults to TRUE on INSERT if omitted; set FALSE to deactivate a contact",
+        label="Is Active",
+    ),
+    ColumnDef(
         "notes", False, "text",
         "Additional context",
         label="Notes",
@@ -56,6 +61,7 @@ VENDOR_CONTACTS_EXAMPLES: list[dict[str, str]] = [
         "contact_email": "sarah.chen@bloomberg.com",
         "contact_phone": "+44 20 7392 6300",
         "is_primary": "TRUE",
+        "is_active": "TRUE",
         "notes": "Primary negotiation contact since 2022",
     },
     {
@@ -66,6 +72,7 @@ VENDOR_CONTACTS_EXAMPLES: list[dict[str, str]] = [
         "contact_email": "james.patel@refinitiv.com",
         "contact_phone": "+44 20 7250 1122",
         "is_primary": "FALSE",
+        "is_active": "TRUE",
         "notes": "",
     },
 ]

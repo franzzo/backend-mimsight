@@ -56,6 +56,7 @@ class SpendForecastRead(ReadBaseModel):
     tenant_id: UUID
     subscription_id: UUID
     product_name: str | None
+    vendor_id: UUID | None = None
     vendor_name: str | None
     business_unit_name: str | None
     fiscal_year: int
@@ -66,6 +67,11 @@ class SpendForecastRead(ReadBaseModel):
     computed_at: datetime
     created_at: datetime
     updated_at: datetime
+    # Uplift band calibration (enriched by service layer, not ORM)
+    vendor_annual_uplift_low: Decimal | None = None
+    vendor_annual_uplift_high: Decimal | None = None
+    projected_annual_increase_pct: float | None = None
+    uplift_deviation_warning: str | None = None
 
 
 # ─── Budget vs. Actual Analytics ─────────────────────────────────────────────

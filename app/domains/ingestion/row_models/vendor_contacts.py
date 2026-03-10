@@ -17,4 +17,5 @@ class ValidatedVendorContactRow(BaseModel):
     contact_email: str | None = None
     contact_phone: str | None = None
     is_primary: bool = False
+    is_active: bool | None = None  # None = omitted — use DB default on INSERT, skip on UPDATE
     notes: str | None = None

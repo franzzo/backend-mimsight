@@ -23,6 +23,7 @@ from app.core.dependencies import get_current_tenant_session
 from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.ingestion import service
+from app.domains.ingestion.service import _fetch_valid_taxonomy
 from app.domains.ingestion.schemas import (
     BatchListRead,
     BatchRead,
@@ -36,6 +37,7 @@ from app.domains.ingestion.schemas import (
 )
 from app.domains.ingestion.service import ASYNC_THRESHOLD_ROWS, get_current_alembic_revision
 from app.domains.ingestion.templates import generate_template_csv, generate_template_xlsx
+from app.domains.ingestion.templates.base import TAXONOMY_TEMPLATE_FACTORIES
 from app.shared.enums import IngestionMode, TemplateType
 from app.shared.schemas import PaginatedResponse
 
@@ -51,13 +53,27 @@ async def download_template(
     template_type: TemplateType,
     format: str = Query("xlsx"),  # "xlsx" (default) or "csv"
     current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Download template for the given type (R-ING-01 schema).
 
     Returns .xlsx by default. Use ?format=csv to download a CSV template instead.
+
+    For taxonomy-driven templates (VENDOR_CATALOG, PRODUCT_CATALOG,
+    VENDOR_SWITCHING_CONDITIONS), column definitions are built from live
+    taxonomy values fetched from the DB so they always reflect the current
+    platform configuration without requiring a code deployment.
     """
+    columns = None
+    examples = None
+
+    if template_type in TAXONOMY_TEMPLATE_FACTORIES:
+        factory = TAXONOMY_TEMPLATE_FACTORIES[template_type]
+        valid_taxonomy = await _fetch_valid_taxonomy(session, template_type)
+        columns, examples = factory(valid_taxonomy)
+
     if format == "csv":
-        content = generate_template_csv(template_type)
+        content = generate_template_csv(template_type, columns=columns, examples=examples)
         return Response(
             content=content.encode("utf-8-sig"),
             media_type="text/csv",
@@ -69,7 +85,7 @@ async def download_template(
         )
     else:  # default: xlsx
         return Response(
-            content=generate_template_xlsx(template_type),
+            content=generate_template_xlsx(template_type, columns=columns, examples=examples),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
                 "Content-Disposition": (

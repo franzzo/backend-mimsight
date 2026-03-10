@@ -1,0 +1,124 @@
+"""SQLAlchemy models for vendor intelligence taxonomy tables.
+
+All 9 taxonomy dimensions are stored in DB tables managed at runtime by
+PLATFORM_ADMIN. None are tenant-scoped — they are shared platform vocabulary.
+No RLS is applied to these tables.
+"""
+
+import uuid
+
+from sqlalchemy import Boolean, Integer, String, Text, Uuid
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.shared.models import SoftDeleteMixin, TimestampMixin, new_uuid
+
+
+class TaxonomySegment(TimestampMixin, SoftDeleteMixin, Base):
+    """taxonomy Layer A — top-level market segment."""
+    __tablename__ = "taxonomy_segments"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomySubsegment(TimestampMixin, SoftDeleteMixin, Base):
+    """Taxonomy Layer B — subsegment within a segment."""
+    __tablename__ = "taxonomy_subsegments"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Loose FK by value to taxonomy_segments.code — no DB-level FK constraint
+    segment_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class TaxonomyVendorType(TimestampMixin, SoftDeleteMixin, Base):
+    """Vendor-level type classification."""
+    __tablename__ = "taxonomy_vendor_types"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyProductCategory(TimestampMixin, SoftDeleteMixin, Base):
+    """Taxonomy Layer C — data type classifications."""
+    __tablename__ = "taxonomy_product_categories"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyDeliveryMethod(TimestampMixin, SoftDeleteMixin, Base):
+    """Taxonomy Layer D — delivery mechanisms."""
+    __tablename__ = "taxonomy_delivery_methods"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyPricingModel(TimestampMixin, SoftDeleteMixin, Base):
+    """Taxonomy Layer E — pricing structure types."""
+    __tablename__ = "taxonomy_pricing_models"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyCriticality(TimestampMixin, SoftDeleteMixin, Base):
+    """Taxonomy Layer F — criticality classifications."""
+    __tablename__ = "taxonomy_criticalities"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyEmbeddedness(TimestampMixin, SoftDeleteMixin, Base):
+    """Taxonomy Layer G — embeddedness signals."""
+    __tablename__ = "taxonomy_embeddedness_indicators"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyUsageContext(TimestampMixin, SoftDeleteMixin, Base):
+    """Switching difficulty usage context."""
+    __tablename__ = "taxonomy_usage_contexts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

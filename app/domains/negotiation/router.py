@@ -19,6 +19,7 @@ from app.domains.negotiation.schemas import (
     NegotiationOutcomeCreate,
     NegotiationOutcomeRead,
     NegotiationPlaybookCreate,
+    NegotiationPlaybookDetailRead,
     NegotiationPlaybookRead,
     NegotiationPlaybookUpdate,
     RenewalDecisionPackRead,
@@ -59,6 +60,18 @@ async def get_system_templates(
 ):
     """List system-provided negotiation playbook templates."""
     return await service.get_system_templates(session, current_user)
+
+
+@negotiation_router.get(
+    "/playbooks/{playbook_id}", response_model=NegotiationPlaybookDetailRead
+)
+async def get_playbook_detail(
+    playbook_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get a playbook with embedded vendor procurement and market intelligence."""
+    return await service.get_playbook_detail(session, playbook_id, current_user)
 
 
 @negotiation_router.post(

@@ -29,6 +29,7 @@ from app.domains.usage.schemas import (
     UsageMetricUpdate,
     UtilisationSummaryRead,
 )
+from app.domains.vendors import service as vendor_service
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import (
@@ -40,6 +41,23 @@ from app.shared.enums import (
 # ─── Pure helpers ───────────────────────────────────────────────────────────
 
 STALENESS_THRESHOLD_DAYS = 180  # 6 months
+# CRITICAL products use a tighter decline threshold (60% of normal).
+# E.g. if normal threshold is 25%, CRITICAL products alert at 15%.
+CRITICAL_DECLINE_MULTIPLIER = Decimal("0.6")
+
+
+async def _resolve_vendor_name(
+    session: AsyncSession,
+    vendor_id: UUID,
+    cache: dict[UUID, str],
+) -> str:
+    """Resolve vendor_name via vendor_service, with in-request caching."""
+    if vendor_id in cache:
+        return cache[vendor_id]
+    ref = await vendor_service.get_vendor_identity(session, vendor_id)
+    name = ref.vendor_name if ref else "Unknown"
+    cache[vendor_id] = name
+    return name
 
 
 def determine_utilisation_method(subscription: Subscription) -> UtilisationMethod:
@@ -205,6 +223,7 @@ async def get_utilisation_summary(
         session, bu_ids=bu_ids
     )
 
+    vendor_name_cache: dict[UUID, str] = {}
     summaries: list[UtilisationSummaryRead] = []
     for sub, usage in rows:
         # Determine utilisation method
@@ -235,12 +254,29 @@ async def get_utilisation_summary(
         elif (datetime.now(timezone.utc) - latest_date).days > STALENESS_THRESHOLD_DAYS:
             is_stale = True
 
+        # Resolve names via vendor_service (coupling fix)
+        product = sub.product
+        product_name = product.product_name if product else "Unknown"
+        vendor_name = await _resolve_vendor_name(
+            session, product.vendor_id, vendor_name_cache
+        ) if product else "Unknown"
+        bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+
+        # Product enrichment fields (one-hop to direct FK target)
+        delivery_method = product.delivery_method if product else None
+        criticality = await vendor_service.get_product_criticality(
+            session, product.product_id
+        ) if product else None
+        embeddedness = await vendor_service.get_product_embeddedness(
+            session, product.product_id
+        ) if product else None
+
         summaries.append(
             UtilisationSummaryRead(
                 subscription_id=sub.subscription_id,
-                product_name=sub.product.product_name if sub.product else "Unknown",
-                vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
-                business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
+                product_name=product_name,
+                vendor_name=vendor_name,
+                business_unit_name=bu_name,
                 annual_cost=sub.annual_cost,
                 utilisation_method=method,
                 utilisation_pct=utilisation_pct,
@@ -250,6 +286,9 @@ async def get_utilisation_summary(
                 actual_users=sub.actual_users,
                 latest_usage_date=latest_date,
                 is_stale=is_stale,
+                delivery_method=delivery_method,
+                product_criticality=criticality,
+                embeddedness_indicators=embeddedness,
             )
         )
 
@@ -274,6 +313,7 @@ async def get_under_utilised(
         session, threshold_pct, bu_ids=bu_ids
     )
 
+    vendor_name_cache: dict[UUID, str] = {}
     results: list[UnderUtilisedRead] = []
     for sub, usage in rows:
         utilisation_pct = usage.utilisation_pct or Decimal("0")
@@ -282,12 +322,27 @@ async def get_under_utilised(
         )
         waste_cost = waste_cost.quantize(Decimal("0.01"))
 
+        product = sub.product
+        product_name = product.product_name if product else "Unknown"
+        vendor_name = await _resolve_vendor_name(
+            session, product.vendor_id, vendor_name_cache
+        ) if product else "Unknown"
+        bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+
+        delivery_method = product.delivery_method if product else None
+        criticality = await vendor_service.get_product_criticality(
+            session, product.product_id
+        ) if product else None
+        embeddedness = await vendor_service.get_product_embeddedness(
+            session, product.product_id
+        ) if product else None
+
         results.append(
             UnderUtilisedRead(
                 subscription_id=sub.subscription_id,
-                product_name=sub.product.product_name if sub.product else "Unknown",
-                vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
-                business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
+                product_name=product_name,
+                vendor_name=vendor_name,
+                business_unit_name=bu_name,
                 annual_cost=sub.annual_cost,
                 utilisation_pct=utilisation_pct,
                 waste_cost=waste_cost,
@@ -295,6 +350,9 @@ async def get_under_utilised(
                 confidence_reason=usage.confidence_reason,
                 licensed_seats=sub.licensed_seats,
                 actual_users=sub.actual_users,
+                delivery_method=delivery_method,
+                product_criticality=criticality,
+                embeddedness_indicators=embeddedness,
             )
         )
 
@@ -319,6 +377,7 @@ async def get_dormant_subscriptions(
         session, dormant_months, bu_ids=bu_ids
     )
 
+    vendor_name_cache: dict[UUID, str] = {}
     results: list[DormantSubscriptionRead] = []
     for sub in dormant_subs:
         # Get the last usage record (if any) to report last_usage_date.
@@ -335,17 +394,35 @@ async def get_dormant_subscriptions(
             delta = date.today() - sub.start_date
             months_dormant = max(delta.days // 30, dormant_months)
 
+        product = sub.product
+        product_name = product.product_name if product else "Unknown"
+        vendor_name = await _resolve_vendor_name(
+            session, product.vendor_id, vendor_name_cache
+        ) if product else "Unknown"
+        bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+
+        delivery_method = product.delivery_method if product else None
+        criticality = await vendor_service.get_product_criticality(
+            session, product.product_id
+        ) if product else None
+        embeddedness = await vendor_service.get_product_embeddedness(
+            session, product.product_id
+        ) if product else None
+
         results.append(
             DormantSubscriptionRead(
                 subscription_id=sub.subscription_id,
-                product_name=sub.product.product_name if sub.product else "Unknown",
-                vendor_name=sub.product.vendor.vendor_name if sub.product and sub.product.vendor else "Unknown",
-                business_unit_name=sub.business_unit.unit_name if sub.business_unit else "Unknown",
+                product_name=product_name,
+                vendor_name=vendor_name,
+                business_unit_name=bu_name,
                 annual_cost=sub.annual_cost,
                 waste_cost=sub.annual_cost,  # 100% waste for dormant subscriptions
                 months_dormant=months_dormant,
                 last_usage_date=last_usage_date,
                 licensed_seats=sub.licensed_seats,
+                delivery_method=delivery_method,
+                product_criticality=criticality,
+                embeddedness_indicators=embeddedness,
             )
         )
 
@@ -365,12 +442,13 @@ async def get_usage_decline_alerts(
     Reads threshold from TenantConfiguration.usage_decline_alert_pct (default 25%).
     """
     config = await get_configuration(session, current_user.tenant_id)
-    threshold_pct = config.usage_decline_alert_pct
+    base_threshold_pct = config.usage_decline_alert_pct
 
     sub_ids = await repo.get_subscriptions_with_multiple_usage_records(
         session, bu_ids=bu_ids
     )
 
+    vendor_name_cache: dict[UUID, str] = {}
     results: list[UsageDeclineAlertRead] = []
     for sub_id in sub_ids:
         records = await repo.get_two_most_recent_usage_records(session, sub_id)
@@ -383,6 +461,25 @@ async def get_usage_decline_alerts(
         if prior_record.usage_value <= 0:
             continue
 
+        # Fetch subscription for product context
+        subscription = await contract_repo.get_subscription_by_id(session, sub_id)
+        if not subscription:
+            continue
+
+        product = subscription.product
+
+        # Tier 1a: tighter threshold for CRITICAL products
+        criticality = await vendor_service.get_product_criticality(
+            session, product.product_id
+        ) if product else None
+        if criticality == "CRITICAL":
+            threshold_pct = int(
+                (Decimal(base_threshold_pct) * CRITICAL_DECLINE_MULTIPLIER)
+                .quantize(Decimal("1"))
+            )
+        else:
+            threshold_pct = base_threshold_pct
+
         decline_ratio = current_record.usage_value / prior_record.usage_value
         decline_threshold = Decimal("1") - Decimal(threshold_pct) / Decimal("100")
 
@@ -391,23 +488,37 @@ async def get_usage_decline_alerts(
                 Decimal("0.01")
             )
 
-            # Fetch subscription for product/vendor/BU names
-            subscription = await contract_repo.get_subscription_by_id(session, sub_id)
-            if not subscription:
-                continue
+            # Resolve names via vendor_service (coupling fix)
+            product_name = product.product_name if product else "Unknown"
+            vendor_name = await _resolve_vendor_name(
+                session, product.vendor_id, vendor_name_cache
+            ) if product else "Unknown"
+            bu_name = (
+                subscription.business_unit.unit_name
+                if subscription.business_unit else "Unknown"
+            )
+
+            # Enrichment fields
+            delivery_method = product.delivery_method if product else None
+            embeddedness = await vendor_service.get_product_embeddedness(
+                session, product.product_id
+            ) if product else None
 
             results.append(
                 UsageDeclineAlertRead(
                     subscription_id=sub_id,
-                    product_name=subscription.product.product_name if subscription.product else "Unknown",
-                    vendor_name=subscription.product.vendor.vendor_name if subscription.product and subscription.product.vendor else "Unknown",
-                    business_unit_name=subscription.business_unit.unit_name if subscription.business_unit else "Unknown",
+                    product_name=product_name,
+                    vendor_name=vendor_name,
+                    business_unit_name=bu_name,
                     current_period_end=current_record.period_end,
                     current_usage_value=current_record.usage_value,
                     prior_period_end=prior_record.period_end,
                     prior_usage_value=prior_record.usage_value,
                     decline_pct=decline_pct,
                     threshold_pct=threshold_pct,
+                    delivery_method=delivery_method,
+                    product_criticality=criticality,
+                    embeddedness_indicators=embeddedness,
                 )
             )
 

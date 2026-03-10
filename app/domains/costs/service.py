@@ -18,9 +18,11 @@ from app.core.security import CurrentUser
 
 logger = get_logger(__name__)
 from app.domains.costs import repository as repo
+from app.domains.vendors import service as vendor_service
 from app.domains.costs.models import TenantFxRate
 from app.domains.costs.schemas import (
     CostSummaryRead,
+    DiscountBandAlert,
     NormalisedCostRead,
     OptimisationOpportunityRead,
     PerUserCostRead,
@@ -133,9 +135,8 @@ async def get_cost_summary(
     for sub in all_subs:
         if sub.subscription_id not in normalised_costs:
             continue
-        vendor = sub.contract.vendor if sub.contract else None
-        vendor_id = vendor.vendor_id if vendor else None
-        vendor_name = vendor.vendor_name if vendor else "Unknown"
+        vendor_id = sub.contract.vendor_id if sub.contract else None
+        vendor_name = sub.vendor_name or "Unknown"
         cost_for_agg = normalised_costs[sub.subscription_id]
 
         if vendor_id not in vendor_agg:
@@ -149,17 +150,41 @@ async def get_cost_summary(
         vendor_agg[vendor_id]["subscription_count"] += 1
         total_annual_spend += cost_for_agg
 
-    vendor_breakdown: list[SpendSummaryByVendor] = [
-        SpendSummaryByVendor(
-            vendor_id=v["vendor_id"],
-            vendor_name=v["vendor_name"],
-            total_annual_cost=v["normalised_total"],
-            subscription_count=v["subscription_count"],
-            normalised_cost=v["normalised_total"],
-            reporting_currency=reporting_currency,
+    # Enrich vendor breakdown with procurement intel and relationship scores
+    vendor_breakdown: list[SpendSummaryByVendor] = []
+    for v in vendor_agg.values():
+        vid = v["vendor_id"]
+        value_for_money_score: int | None = None
+        typical_discount_low: Decimal | None = None
+        typical_discount_high: Decimal | None = None
+
+        if vid is not None:
+            rel_score = await vendor_service.get_latest_vendor_relationship_score(
+                session, vid, current_user.tenant_id,
+            )
+            if rel_score:
+                value_for_money_score = rel_score.value_for_money_score
+
+            procurement_intel = await vendor_service.get_vendor_procurement_intel(
+                session, vid,
+            )
+            if procurement_intel:
+                typical_discount_low = procurement_intel.typical_discount_range_low
+                typical_discount_high = procurement_intel.typical_discount_range_high
+
+        vendor_breakdown.append(
+            SpendSummaryByVendor(
+                vendor_id=vid,
+                vendor_name=v["vendor_name"],
+                total_annual_cost=v["normalised_total"],
+                subscription_count=v["subscription_count"],
+                normalised_cost=v["normalised_total"],
+                reporting_currency=reporting_currency,
+                value_for_money_score=value_for_money_score,
+                typical_discount_range_low=typical_discount_low,
+                typical_discount_range_high=typical_discount_high,
+            )
         )
-        for v in vendor_agg.values()
-    ]
 
     # BU breakdown (reuses pre-computed normalised costs, skipping unconverted)
     bu_agg: dict[UUID, dict] = {}
@@ -258,13 +283,9 @@ async def get_per_user_costs(
     results: list[PerUserCostRead] = []
 
     for sub in subscriptions:
-        # Product and vendor names via eagerly-loaded relationships
+        # Product and vendor names via hybrid properties / eagerly-loaded relationships
         product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = (
-            sub.contract.vendor.vendor_name
-            if sub.contract and sub.contract.vendor
-            else "Unknown"
-        )
+        vendor_name = sub.vendor_name or "Unknown"
         business_unit_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
         cost_per_licensed_seat = (sub.annual_cost / Decimal(sub.licensed_seats)).quantize(
@@ -291,6 +312,7 @@ async def get_per_user_costs(
         results.append(
             PerUserCostRead(
                 subscription_id=sub.subscription_id,
+                vendor_id=sub.contract.vendor_id if sub.contract else None,
                 product_name=product_name,
                 vendor_name=vendor_name,
                 business_unit_name=business_unit_name,
@@ -336,11 +358,7 @@ async def get_normalised_costs(
 
     for sub in subscriptions:
         product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = (
-            sub.contract.vendor.vendor_name
-            if sub.contract and sub.contract.vendor
-            else "Unknown"
-        )
+        vendor_name = sub.vendor_name or "Unknown"
         business_unit_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
         normalised_cost, fx_rate, rate_source = await normalise_cost(
@@ -354,6 +372,7 @@ async def get_normalised_costs(
         if normalised_cost is not None:
             normalised_items.append({
                 "subscription_id": sub.subscription_id,
+                "vendor_id": sub.contract.vendor_id if sub.contract else None,
                 "product_name": product_name,
                 "vendor_name": vendor_name,
                 "business_unit_name": business_unit_name,
@@ -384,6 +403,7 @@ async def get_normalised_costs(
         results.append(
             NormalisedCostRead(
                 subscription_id=item["subscription_id"],
+                vendor_id=item["vendor_id"],
                 product_name=item["product_name"],
                 vendor_name=item["vendor_name"],
                 business_unit_name=item["business_unit_name"],
@@ -442,7 +462,7 @@ async def get_optimisation_opportunity(
     Components:
     - seat_reduction_savings (R-CST-03): (licensed - actual) * per_seat * volume_discount_impact_factor
     - consolidation_savings: sum of overlap potential_savings_low from overlap analyses
-    - dormant_subscription_costs: annual_cost of subscriptions with no recent usage
+    - dormant_subscription_savings: annual_cost of subscriptions with no recent usage
     """
     from app.domains.tenants.service import get_configuration, get_tenant
     from app.domains.usage.repository import get_dormant_subscriptions
@@ -568,15 +588,37 @@ async def get_optimisation_opportunity(
     else:
         benchmark = "Fragmented"
 
+    # ── Discount band alerts (Phase 1B) ─────────────────────────────────────
+    # Compare actual contract discount % against each vendor's typical range.
+    discount_band_alerts: list[DiscountBandAlert] = []
+    avg_discounts = await repo.get_avg_discount_pct_by_vendor(session)
+    for vendor_id, vendor_name, avg_discount in avg_discounts:
+        intel = await vendor_service.get_vendor_procurement_intel(session, vendor_id)
+        if not intel or intel.typical_discount_range_low is None:
+            continue
+        if avg_discount < intel.typical_discount_range_low:
+            gap = (intel.typical_discount_range_low - avg_discount).quantize(Decimal("0.01"))
+            discount_band_alerts.append(
+                DiscountBandAlert(
+                    vendor_id=vendor_id,
+                    vendor_name=vendor_name,
+                    actual_discount_pct=Decimal(avg_discount).quantize(Decimal("0.01")),
+                    typical_discount_range_low=intel.typical_discount_range_low,
+                    typical_discount_range_high=intel.typical_discount_range_high or intel.typical_discount_range_low,
+                    gap_pct=gap,
+                )
+            )
+
     return OptimisationOpportunityRead(
         total_annual_spend=total_annual_spend,
         total_potential_savings=total_potential_savings,
         optimisation_opportunity_pct=optimisation_pct,
         seat_reduction_savings=seat_reduction_savings,
         consolidation_savings=consolidation_savings,
-        dormant_subscription_costs=dormant_costs,
+        dormant_subscription_savings=dormant_costs,
         benchmark_category=benchmark,
         reporting_currency=reporting_currency,
+        discount_band_alerts=discount_band_alerts,
         unconverted_count=unconverted_count,
         unconverted_currencies=sorted(unconverted_currencies),
     )
@@ -643,9 +685,23 @@ async def forecast_subscription_cost(
         raise EntityNotFound("Subscription", subscription_id)
 
     contract = sub.contract
+    vendor_id = sub.contract.vendor_id if sub.contract else None
+
+    # Fetch vendor uplift band for calibration context
+    vendor_uplift_low: Decimal | None = None
+    vendor_uplift_high: Decimal | None = None
+    if vendor_id:
+        procurement_intel = await vendor_service.get_vendor_procurement_intel(
+            session, vendor_id,
+        )
+        if procurement_intel:
+            vendor_uplift_low = procurement_intel.typical_annual_uplift_low
+            vendor_uplift_high = procurement_intel.typical_annual_uplift_high
+
     if not contract:
         return {
             "subscription_id": subscription_id,
+            "vendor_id": vendor_id,
             "product_name": sub.product.product_name if sub.product else "Unknown",
             "vendor_name": sub.vendor_name or "Unknown",
             "current_annual_cost": sub.annual_cost,
@@ -655,6 +711,8 @@ async def forecast_subscription_cost(
             "escalation_rate_pct": None,
             "escalation_type": None,
             "notes": "No contract linked",
+            "vendor_typical_uplift_low": vendor_uplift_low,
+            "vendor_typical_uplift_high": vendor_uplift_high,
         }
 
     # Calculate which contract year the target year corresponds to
@@ -669,6 +727,7 @@ async def forecast_subscription_cost(
     if not terms:
         return {
             "subscription_id": subscription_id,
+            "vendor_id": vendor_id,
             "product_name": sub.product.product_name if sub.product else "Unknown",
             "vendor_name": sub.vendor_name or "Unknown",
             "current_annual_cost": sub.annual_cost,
@@ -678,6 +737,8 @@ async def forecast_subscription_cost(
             "escalation_rate_pct": None,
             "escalation_type": None,
             "notes": "No escalation terms defined",
+            "vendor_typical_uplift_low": vendor_uplift_low,
+            "vendor_typical_uplift_high": vendor_uplift_high,
         }
 
     # Apply escalation from contract year 1 up to target year
@@ -710,6 +771,7 @@ async def forecast_subscription_cost(
 
     return {
         "subscription_id": subscription_id,
+        "vendor_id": vendor_id,
         "product_name": sub.product.product_name if sub.product else "Unknown",
         "vendor_name": sub.vendor_name or "Unknown",
         "current_annual_cost": sub.annual_cost,
@@ -719,6 +781,8 @@ async def forecast_subscription_cost(
         "escalation_rate_pct": applicable_rate,
         "escalation_type": applicable_type,
         "escalation_history": escalation_history,
+        "vendor_typical_uplift_low": vendor_uplift_low,
+        "vendor_typical_uplift_high": vendor_uplift_high,
     }
 
 
@@ -794,6 +858,7 @@ async def forecast_contract_cost(
 
     return {
         "contract_id": contract_id,
+        "vendor_id": contract.vendor_id,
         "contract_reference": contract.contract_reference,
         "vendor_name": contract.vendor_name,
         "target_year": target_year,

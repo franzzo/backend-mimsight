@@ -47,6 +47,72 @@ USER_B_ADMIN_ID = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3")
 
 DEFAULT_PASSWORD = "TestPass123!"
 
+PLATFORM_TENANT_ID = uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
+USER_PLATFORM_ADMIN_ID = uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccd")
+
+
+async def seed_platform_admin() -> None:
+    """Seed a PLATFORM_ADMIN user for local development and testing.
+
+    Creates a dedicated 'platform' tenant (tenant_id is NOT NULL on user_accounts)
+    and a PLATFORM_ADMIN user. Idempotent — safe to run multiple times.
+
+    Login: platform-admin@mktintel.internal / TestPass123!
+    """
+    setup_logging()
+    engine = create_async_engine(settings.async_database_url)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with factory() as session:
+        async with session.begin():
+            existing = (
+                await session.execute(
+                    select(UserAccount).where(UserAccount.user_id == USER_PLATFORM_ADMIN_ID)
+                )
+            ).scalar_one_or_none()
+            if existing:
+                logger.info("Platform admin already seeded, skipping")
+                await engine.dispose()
+                return
+
+            roles_result = await session.execute(select(Role))
+            roles = {r.role_name: r.role_id for r in roles_result.scalars().all()}
+
+            if "PLATFORM_ADMIN" not in roles:
+                logger.error("System roles not seeded yet. Run reference_data seed first.")
+                await engine.dispose()
+                return
+
+            platform_tenant = Tenant(
+                tenant_id=PLATFORM_TENANT_ID,
+                tenant_name="MktIntel Platform",
+                display_name="Platform",
+                subscription_tier=SubscriptionTier.ENTERPRISE,
+                max_users=999,
+                onboarding_status=OnboardingStatus.ACTIVE,
+                contract_start_date=date(2026, 1, 1),
+                contract_end_date=date(2099, 12, 31),
+            )
+            session.add(platform_tenant)
+
+            platform_config = TenantConfiguration(tenant_id=PLATFORM_TENANT_ID)
+            session.add(platform_config)
+
+            platform_admin = UserAccount(
+                user_id=USER_PLATFORM_ADMIN_ID,
+                tenant_id=PLATFORM_TENANT_ID,
+                email="platform-admin@mktintel.internal",
+                full_name="Platform Admin",
+                job_title="Platform Administrator",
+                role_id=roles["PLATFORM_ADMIN"],
+                password_hash=hash_password(DEFAULT_PASSWORD),
+            )
+            session.add(platform_admin)
+
+    await engine.dispose()
+    logger.info("Platform admin seeded successfully")
+    logger.info("  Login: platform-admin@mktintel.internal / %s", DEFAULT_PASSWORD)
+
 
 async def seed_auth_test_data() -> None:
     setup_logging()
@@ -176,3 +242,4 @@ async def seed_auth_test_data() -> None:
 
 if __name__ == "__main__":
     asyncio.run(seed_auth_test_data())
+    asyncio.run(seed_platform_admin())

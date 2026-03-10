@@ -1,14 +1,28 @@
-"""Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
+"""Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore, VendorSwitchingDifficultyCondition."""
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.vendors import repository as repo
+from app.domains.taxonomy import service as taxonomy_service
+from app.domains.taxonomy.models import (
+    TaxonomyCriticality,
+    TaxonomyDeliveryMethod,
+    TaxonomyEmbeddedness,
+    TaxonomyPricingModel,
+    TaxonomyProductCategory,
+    TaxonomySegment,
+    TaxonomySubsegment,
+    TaxonomyUsageContext,
+    TaxonomyVendorType,
+)
+from app.shared.enums import SwitchingDifficulty
 from app.domains.vendors.models import (
     ProductCapability,
     ProductCommodityCoverage,
@@ -19,6 +33,7 @@ from app.domains.vendors.models import (
     VendorContact,
     VendorProduct,
     VendorRelationshipScore,
+    VendorSwitchingDifficultyCondition,
 )
 from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
@@ -31,11 +46,22 @@ from app.domains.vendors.schemas import (
     RelationshipSummaryEntry,
     RelationshipSummaryRead,
     RelationshipTrendRead,
+    SegmentOverlapMatrix,
+    SegmentOverlapRow,
+    SwitchingDifficultyConditionCreate,
+    SwitchingDifficultyConditionUpdate,
+    SwitchingDifficultyConditionRead,
     TenantVendorNoteCreate,
     VendorContactCreate,
     VendorContactUpdate,
     VendorCreate,
+    VendorIdentityRef,
+    VendorListItemRead,
+    VendorMarketIntelRef,
+    VendorProcurementIntelRef,
     VendorRelationshipScoreCreate,
+    VendorRelationshipScoreRead,
+    VendorSegmentEntry,
     VendorUpdate,
 )
 from app.shared.audit import model_to_dict, write_audit_log
@@ -51,12 +77,20 @@ async def list_vendors(
     offset: int = 0,
     search: str | None = None,
     vendor_type: str | None = None,
+    primary_segment: str | None = None,
+    switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
-) -> tuple[list[Vendor], int]:
-    return await repo.list_vendors(
+) -> tuple[list[VendorListItemRead], int]:
+    rows, total = await repo.list_vendors(
         session, limit=limit, offset=offset, search=search, vendor_type=vendor_type,
+        primary_segment=primary_segment, switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )
+    items = [
+        VendorListItemRead(**vendor.__dict__, product_count=count)
+        for vendor, count in rows
+    ]
+    return items, total
 
 
 async def get_vendor(session: AsyncSession, vendor_id: UUID) -> Vendor:
@@ -71,6 +105,32 @@ async def create_vendor(
     data: VendorCreate,
     current_user: CurrentUser,
 ) -> Vendor:
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomySegment, data.primary_segment, "primary_segment"
+    )
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomyVendorType, data.vendor_type, "vendor_type"
+    )
+    if data.secondary_segments:
+        await taxonomy_service.validate_taxonomy_codes(
+            session, TaxonomySegment, data.secondary_segments, "secondary_segments"
+        )
+    if data.pricing_by_market_data:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_market_data, "pricing_by_market_data"
+        )
+    if data.pricing_by_terminal:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_terminal, "pricing_by_terminal"
+        )
+    if data.pricing_by_region:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_region, "pricing_by_region"
+        )
+    if data.pricing_by_enterprise:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
+        )
     vendor = Vendor(**data.model_dump())
     vendor = await repo.create_vendor(session, vendor)
     await write_audit_log(
@@ -96,6 +156,34 @@ async def update_vendor(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return vendor
+    if data.primary_segment is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomySegment, data.primary_segment, "primary_segment"
+        )
+    if data.vendor_type is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyVendorType, data.vendor_type, "vendor_type"
+        )
+    if data.secondary_segments:
+        await taxonomy_service.validate_taxonomy_codes(
+            session, TaxonomySegment, data.secondary_segments, "secondary_segments"
+        )
+    if data.pricing_by_market_data is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_market_data, "pricing_by_market_data"
+        )
+    if data.pricing_by_terminal is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_terminal, "pricing_by_terminal"
+        )
+    if data.pricing_by_region is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_region, "pricing_by_region"
+        )
+    if data.pricing_by_enterprise is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
+        )
     vendor = await repo.update_vendor(session, vendor, updates)
     await write_audit_log(
         session,
@@ -121,6 +209,7 @@ async def list_products(
     search: str | None = None,
     vendor_id: UUID | None = None,
     product_category: str | None = None,
+    product_criticality: str | None = None,
     commodity_id: UUID | None = None,
     geography_id: UUID | None = None,
 ) -> tuple[list[VendorProduct], int]:
@@ -131,6 +220,7 @@ async def list_products(
         search=search,
         vendor_id=vendor_id,
         product_category=product_category,
+        product_criticality=product_criticality,
         commodity_id=commodity_id,
         geography_id=geography_id,
     )
@@ -150,8 +240,25 @@ async def create_product(
 ) -> VendorProduct:
     # Ensure vendor exists
     await get_vendor(session, data.vendor_id)
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomyProductCategory, data.product_category, "product_category"
+    )
+    await taxonomy_service.validate_taxonomy_codes(
+        session, TaxonomyDeliveryMethod, data.delivery_method, "delivery_method"
+    )
+    if data.product_subsegment is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomySubsegment, data.product_subsegment, "product_subsegment"
+        )
+    if data.product_criticality is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyCriticality, data.product_criticality, "product_criticality"
+        )
+    if data.embeddedness_indicators:
+        await taxonomy_service.validate_taxonomy_codes(
+            session, TaxonomyEmbeddedness, data.embeddedness_indicators, "embeddedness_indicators"
+        )
     product_data = data.model_dump()
-    product_data["delivery_method"] = [m.value for m in data.delivery_method]
     product = VendorProduct(**product_data)
     product = await repo.create_product(session, product)
     await write_audit_log(
@@ -175,10 +282,28 @@ async def update_product(
     product = await get_product(session, product_id)
     old = model_to_dict(product)
     updates = data.model_dump(exclude_unset=True)
-    if "delivery_method" in updates and updates["delivery_method"] is not None:
-        updates["delivery_method"] = [m.value for m in data.delivery_method]
     if not updates:
         return product
+    if data.product_category is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyProductCategory, data.product_category, "product_category"
+        )
+    if data.delivery_method is not None:
+        await taxonomy_service.validate_taxonomy_codes(
+            session, TaxonomyDeliveryMethod, data.delivery_method, "delivery_method"
+        )
+    if data.product_subsegment is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomySubsegment, data.product_subsegment, "product_subsegment"
+        )
+    if data.product_criticality is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyCriticality, data.product_criticality, "product_criticality"
+        )
+    if data.embeddedness_indicators is not None:
+        await taxonomy_service.validate_taxonomy_codes(
+            session, TaxonomyEmbeddedness, data.embeddedness_indicators, "embeddedness_indicators"
+        )
     product = await repo.update_product(session, product, updates)
     await write_audit_log(
         session,
@@ -490,6 +615,65 @@ async def delete_product_capability(
     )
 
 
+# ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────
+
+
+async def get_segment_overlap_matrix(session: AsyncSession) -> SegmentOverlapMatrix:
+    """Build the segment overlap matrix across all active TaxonomySegment rows.
+
+    Queries TaxonomySegment from DB (zero hardcoded segment values).
+    Fetches all active vendors in one query, then computes the matrix in Python.
+
+    A vendor appears in a segment's row if:
+      - its primary_segment matches the segment code, OR
+      - the segment code is present in its secondary_segments array.
+    """
+    from app.domains.taxonomy import repository as taxonomy_repo
+    segment_rows = await taxonomy_repo.list_segments(session)
+    vendors = await repo.get_all_active_vendors_for_segment_matrix(session)
+    total_vendors = len(vendors)
+
+    rows: list[SegmentOverlapRow] = []
+    for seg in segment_rows:
+        segment_code = seg.code
+        segment_vendors: list[VendorSegmentEntry] = []
+        for vendor in vendors:
+            is_primary = vendor.primary_segment == segment_code
+            secondary = vendor.secondary_segments or []
+            is_secondary = segment_code in secondary
+            if is_primary or is_secondary:
+                segment_vendors.append(
+                    VendorSegmentEntry(
+                        vendor_id=vendor.vendor_id,
+                        vendor_name=vendor.vendor_name,
+                        is_primary=is_primary,
+                    )
+                )
+        if segment_vendors:
+            rows.append(
+                SegmentOverlapRow(
+                    segment=segment_code,
+                    vendors=segment_vendors,
+                    vendor_count=len(segment_vendors),
+                )
+            )
+
+    return SegmentOverlapMatrix(segments=rows, total_vendors=total_vendors)
+
+
+async def list_vendors_by_segment(
+    session: AsyncSession,
+    segment: str,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[Vendor], int]:
+    """Return vendors active in a segment (primary or secondary)."""
+    return await repo.list_vendors_by_segment(
+        session, segment, limit=limit, offset=offset
+    )
+
+
 # ─── VendorContactService (Phase 7) ──────────────────────────────────────────
 
 
@@ -687,3 +871,261 @@ async def get_relationship_summary(
         tenant_id=current_user.tenant_id,
         vendors=entries,
     )
+
+
+# ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
+
+
+async def list_switching_conditions(
+    session: AsyncSession,
+    vendor_id: UUID,
+    current_user: CurrentUser,
+) -> list[VendorSwitchingDifficultyCondition]:
+    await get_vendor(session, vendor_id)
+    return await repo.list_switching_conditions(session, vendor_id)
+
+
+async def get_switching_condition(
+    session: AsyncSession,
+    condition_id: UUID,
+) -> VendorSwitchingDifficultyCondition:
+    condition = await repo.get_switching_condition_by_id(session, condition_id)
+    if not condition:
+        raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
+    return condition
+
+
+async def create_switching_condition(
+    session: AsyncSession,
+    vendor_id: UUID,
+    data: SwitchingDifficultyConditionCreate,
+    current_user: CurrentUser,
+) -> VendorSwitchingDifficultyCondition:
+    # PLATFORM_ADMIN guard — first check, before any DB work
+    if current_user.role_name != "PLATFORM_ADMIN":
+        raise BusinessRuleViolation(
+            "PERMISSION_DENIED",
+            "Creating switching difficulty conditions requires PLATFORM_ADMIN role",
+        )
+    await get_vendor(session, vendor_id)
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomyUsageContext, data.usage_context, "usage_context"
+    )
+    # Application-level uniqueness guard alongside the DB partial index
+    existing = await repo.list_switching_conditions(session, vendor_id)
+    for cond in existing:
+        if cond.usage_context == data.usage_context:
+            raise BusinessRuleViolation(
+                "CONDITION-DUP",
+                f"A condition for usage_context '{data.usage_context}' already exists for this vendor",
+            )
+    condition = VendorSwitchingDifficultyCondition(
+        vendor_id=vendor_id,
+        usage_context=data.usage_context,
+        switching_difficulty=data.switching_difficulty,
+        context_notes=data.context_notes,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    condition = await repo.create_switching_condition(session, condition)
+    await write_audit_log(
+        session,
+        tenant_id=None,
+        user_id=current_user.user_id,
+        action="vendor_switching_condition.create",
+        entity_type="VENDOR_SWITCHING_DIFFICULTY_CONDITION",
+        entity_id=condition.id,
+        new_values=model_to_dict(condition),
+    )
+    return condition
+
+
+async def update_switching_condition(
+    session: AsyncSession,
+    vendor_id: UUID,
+    condition_id: UUID,
+    data: SwitchingDifficultyConditionUpdate,
+    current_user: CurrentUser,
+) -> VendorSwitchingDifficultyCondition:
+    # PLATFORM_ADMIN guard — first check, before any DB work
+    if current_user.role_name != "PLATFORM_ADMIN":
+        raise BusinessRuleViolation(
+            "PERMISSION_DENIED",
+            "Updating switching difficulty conditions requires PLATFORM_ADMIN role",
+        )
+    condition = await get_switching_condition(session, condition_id)
+    if condition.vendor_id != vendor_id:
+        raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
+    old = model_to_dict(condition)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return condition
+    if data.usage_context is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyUsageContext, data.usage_context, "usage_context"
+        )
+    updates["updated_by"] = current_user.user_id
+    condition = await repo.update_switching_condition(session, condition, updates)
+    await write_audit_log(
+        session,
+        tenant_id=None,
+        user_id=current_user.user_id,
+        action="vendor_switching_condition.update",
+        entity_type="VENDOR_SWITCHING_DIFFICULTY_CONDITION",
+        entity_id=condition.id,
+        old_values=old,
+        new_values=model_to_dict(condition),
+    )
+    return condition
+
+
+async def delete_switching_condition(
+    session: AsyncSession,
+    vendor_id: UUID,
+    condition_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    # PLATFORM_ADMIN guard — first check, before any DB work
+    if current_user.role_name != "PLATFORM_ADMIN":
+        raise BusinessRuleViolation(
+            "PERMISSION_DENIED",
+            "Deleting switching difficulty conditions requires PLATFORM_ADMIN role",
+        )
+    condition = await get_switching_condition(session, condition_id)
+    if condition.vendor_id != vendor_id:
+        raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
+    await repo.soft_delete_switching_condition(session, condition)
+    await write_audit_log(
+        session,
+        tenant_id=None,
+        user_id=current_user.user_id,
+        action="vendor_switching_condition.delete",
+        entity_type="VENDOR_SWITCHING_DIFFICULTY_CONDITION",
+        entity_id=condition_id,
+        old_values=model_to_dict(condition),
+    )
+
+
+# === Cross-Domain Service API ===
+# These functions are the public API for consumer domains. They return Pydantic
+# DTOs (never ORM model instances). Other domains call these instead of importing
+# vendor models directly.
+
+
+async def get_vendor_identity(
+    session: AsyncSession, vendor_id: UUID
+) -> VendorIdentityRef | None:
+    """Return lightweight vendor identity for cross-domain lookups."""
+    vendor = await repo.get_vendor_by_id(session, vendor_id)
+    if not vendor:
+        return None
+    return VendorIdentityRef(
+        vendor_id=vendor.vendor_id,
+        vendor_name=vendor.vendor_name,
+        vendor_type=vendor.vendor_type,
+        primary_segment=vendor.primary_segment,
+        is_active=vendor.is_active,
+    )
+
+
+async def get_vendor_procurement_intel(
+    session: AsyncSession, vendor_id: UUID
+) -> VendorProcurementIntelRef | None:
+    """Return procurement-relevant vendor intelligence for cross-domain consumers."""
+    vendor = await repo.get_vendor_by_id(session, vendor_id)
+    if not vendor:
+        return None
+    return VendorProcurementIntelRef(
+        vendor_id=vendor.vendor_id,
+        vendor_name=vendor.vendor_name,
+        typical_discount_range_low=vendor.typical_discount_range_low,
+        typical_discount_range_high=vendor.typical_discount_range_high,
+        typical_annual_uplift_low=vendor.typical_annual_uplift_low,
+        typical_annual_uplift_high=vendor.typical_annual_uplift_high,
+        switching_difficulty=vendor.switching_difficulty.value if vendor.switching_difficulty else None,
+        switching_difficulty_notes=vendor.switching_difficulty_notes,
+        negotiation_leverage_notes=vendor.negotiation_leverage_notes,
+        procurement_leverage_notes=vendor.procurement_leverage_notes,
+    )
+
+
+async def get_vendor_market_intel(
+    session: AsyncSession, vendor_id: UUID
+) -> VendorMarketIntelRef | None:
+    """Return market intelligence for cross-domain consumers."""
+    vendor = await repo.get_vendor_by_id(session, vendor_id)
+    if not vendor:
+        return None
+    return VendorMarketIntelRef(
+        vendor_id=vendor.vendor_id,
+        vendor_name=vendor.vendor_name,
+        market_positioning=vendor.market_positioning,
+        key_strengths=vendor.key_strengths,
+        key_limitations=vendor.key_limitations,
+        primary_segment=vendor.primary_segment,
+        secondary_segments=vendor.secondary_segments,
+        pricing_by_market_data=vendor.pricing_by_market_data,
+        pricing_by_terminal=vendor.pricing_by_terminal,
+        pricing_by_region=vendor.pricing_by_region,
+        pricing_by_enterprise=vendor.pricing_by_enterprise,
+    )
+
+
+async def validate_vendor_exists(
+    session: AsyncSession, vendor_id: UUID
+) -> bool:
+    """Check whether a vendor exists (non-deleted). For cross-domain validation."""
+    vendor = await repo.get_vendor_by_id(session, vendor_id)
+    return vendor is not None
+
+
+async def get_product_ids_for_vendor(
+    session: AsyncSession, vendor_id: UUID
+) -> list[UUID]:
+    """Return active product IDs for a vendor. For cross-domain lookups."""
+    result = await session.execute(
+        select(VendorProduct.product_id).where(
+            VendorProduct.vendor_id == vendor_id,
+            VendorProduct.deleted_at.is_(None),
+            VendorProduct.is_active.is_(True),
+        )
+    )
+    return list(result.scalars().all())
+
+
+async def get_latest_vendor_relationship_score(
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID
+) -> VendorRelationshipScoreRead | None:
+    """Return the latest relationship score for a vendor+tenant. Cross-domain API."""
+    score = await repo.get_latest_relationship_score(session, vendor_id, tenant_id)
+    if not score:
+        return None
+    return VendorRelationshipScoreRead.model_validate(score)
+
+
+async def get_vendor_switching_conditions(
+    session: AsyncSession, vendor_id: UUID
+) -> list[SwitchingDifficultyConditionRead]:
+    """Return switching difficulty conditions for a vendor. Cross-domain API."""
+    conditions = await repo.list_switching_conditions(session, vendor_id)
+    return [SwitchingDifficultyConditionRead.model_validate(c) for c in conditions]
+
+
+async def get_product_criticality(
+    session: AsyncSession, product_id: UUID
+) -> str | None:
+    """Return the product_criticality field for a product. Cross-domain API."""
+    product = await repo.get_product_by_id(session, product_id)
+    if not product:
+        return None
+    return product.product_criticality
+
+
+async def get_product_embeddedness(
+    session: AsyncSession, product_id: UUID
+) -> list[str] | None:
+    """Return the embeddedness_indicators field for a product. Cross-domain API."""
+    product = await repo.get_product_by_id(session, product_id)
+    if not product:
+        return None
+    return product.embeddedness_indicators

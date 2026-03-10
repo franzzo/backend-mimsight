@@ -30,6 +30,7 @@ from app.domains.renewals.schemas import (
     UpcomingContractRead,
 )
 from app.domains.tenants.service import get_configuration
+from app.domains.vendors import service as vendor_service
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import (
     AlertStatus,
@@ -465,15 +466,34 @@ def _compute_dependency_score(total_users: int) -> float:
     return min(total_users / 50 * 100, 100.0)
 
 
-def _compute_alternative_score(alt_count: int) -> float:
-    """Score based on alternative product availability: fewer alts = higher risk."""
+def _compute_alternative_score(
+    alt_count: int, switching_difficulty: str | None = None
+) -> float:
+    """Score based on alternative product availability: fewer alts = higher risk.
+
+    When switching_difficulty is provided from vendor procurement intel, the base
+    score is increased for high-difficulty vendors (harder to replace = higher risk).
+    """
     if alt_count == 0:
-        return 100.0
-    if alt_count == 1:
-        return 75.0
-    if alt_count <= 3:
-        return 40.0
-    return 10.0
+        base = 100.0
+    elif alt_count == 1:
+        base = 75.0
+    elif alt_count <= 3:
+        base = 40.0
+    else:
+        base = 10.0
+
+    # High switching difficulty increases risk even when alternatives exist
+    if switching_difficulty:
+        difficulty_upper = switching_difficulty.upper()
+        if difficulty_upper == "VERY_HIGH":
+            base = min(base + 25.0, 100.0)
+        elif difficulty_upper == "HIGH":
+            base = min(base + 15.0, 100.0)
+        elif difficulty_upper == "MEDIUM":
+            base = min(base + 5.0, 100.0)
+
+    return base
 
 
 async def compute_risk_scores(
@@ -523,13 +543,31 @@ async def compute_risk_scores(
             session, contract.contract_id
         )
 
+        # Fetch vendor procurement intel via cross-domain service API
+        procurement_intel = await vendor_service.get_vendor_procurement_intel(
+            session, contract.vendor_id
+        )
+        switching_difficulty = procurement_intel.switching_difficulty if procurement_intel else None
+
         value_score = _compute_value_score(contract.annual_contract_value, max_value)
         urgency_score = _compute_urgency_score(days_remaining)
         notice_score = _compute_notice_score(
             contract.auto_renewal, contract.notice_deadline_date
         )
         dependency_score = _compute_dependency_score(total_users)
-        alternative_score = _compute_alternative_score(alt_count)
+        alternative_score = _compute_alternative_score(alt_count, switching_difficulty)
+
+        # R-REN-03 enhancement: if contract's historical escalation exceeds
+        # vendor's known uplift band, boost urgency score
+        if procurement_intel and procurement_intel.typical_annual_uplift_high is not None:
+            _, avg_escalation_pct, _ = await repo.get_escalation_data_for_contract(
+                session, contract.contract_id
+            )
+            if (
+                avg_escalation_pct is not None
+                and avg_escalation_pct > procurement_intel.typical_annual_uplift_high
+            ):
+                urgency_score = min(urgency_score + 10.0, 100.0)
 
         composite = (
             value_score * w_value
@@ -542,10 +580,25 @@ async def compute_risk_scores(
 
         vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
 
+        # Discount optimisation flag: true when current contract discount
+        # is below the vendor's typical low-end discount range
+        discount_optimisation_flag = False
+        if procurement_intel and procurement_intel.typical_discount_range_low is not None:
+            # Check subscriptions under this contract for discount_pct
+            contract_discount = await repo.get_max_discount_for_contract(
+                session, contract.contract_id
+            )
+            if (
+                contract_discount is not None
+                and contract_discount < procurement_intel.typical_discount_range_low
+            ):
+                discount_optimisation_flag = True
+
         results.append(
             RiskScoreRead(
                 contract_id=contract.contract_id,
                 contract_reference=contract.contract_reference,
+                vendor_id=contract.vendor_id,
                 vendor_name=vendor_name,
                 contract_end_date=contract.contract_end_date,
                 annual_contract_value=contract.annual_contract_value,
@@ -561,6 +614,14 @@ async def compute_risk_scores(
                 alternative_score=round(alternative_score, 2),
                 composite_score=composite,
                 risk_level=_classify_risk(composite),
+                typical_discount_range_low=procurement_intel.typical_discount_range_low if procurement_intel else None,
+                typical_discount_range_high=procurement_intel.typical_discount_range_high if procurement_intel else None,
+                typical_annual_uplift_low=procurement_intel.typical_annual_uplift_low if procurement_intel else None,
+                typical_annual_uplift_high=procurement_intel.typical_annual_uplift_high if procurement_intel else None,
+                switching_difficulty=switching_difficulty,
+                negotiation_leverage_notes=procurement_intel.negotiation_leverage_notes if procurement_intel else None,
+                procurement_leverage_notes=procurement_intel.procurement_leverage_notes if procurement_intel else None,
+                discount_optimisation_flag=discount_optimisation_flag,
             )
         )
 
@@ -599,6 +660,7 @@ async def get_upcoming_contracts(
             UpcomingContractRead(
                 contract_id=contract.contract_id,
                 contract_reference=contract.contract_reference,
+                vendor_id=contract.vendor_id,
                 vendor_name=vendor_name,
                 contract_status=contract.contract_status,
                 contract_end_date=contract.contract_end_date,
@@ -659,6 +721,7 @@ async def get_escalation_tracking(
             EscalationTrackingRead(
                 contract_id=contract.contract_id,
                 contract_reference=contract.contract_reference,
+                vendor_id=contract.vendor_id,
                 vendor_name=vendor_name,
                 annual_contract_value=contract.annual_contract_value,
                 currency_code=contract.currency_code,

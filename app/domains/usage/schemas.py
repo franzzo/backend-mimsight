@@ -73,6 +73,9 @@ class UtilisationSummaryRead(ReadBaseModel):
     actual_users: int | None
     latest_usage_date: datetime | None
     is_stale: bool
+    delivery_method: list[str] | None = None
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
 
 
 # ─── Under-Utilised ────────────────────────────────────────────────────────
@@ -90,6 +93,9 @@ class UnderUtilisedRead(ReadBaseModel):
     confidence_reason: str | None
     licensed_seats: int | None
     actual_users: int | None
+    delivery_method: list[str] | None = None
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
 
 
 # ─── Dormant Subscription ──────────────────────────────────────────────────
@@ -105,6 +111,9 @@ class DormantSubscriptionRead(ReadBaseModel):
     months_dormant: int
     last_usage_date: date | None
     licensed_seats: int | None
+    delivery_method: list[str] | None = None
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
 
 
 # ─── MoM Usage Decline ───────────────────────────────────────────────────
@@ -121,6 +130,9 @@ class UsageDeclineAlertRead(ApiResponseModel):
     prior_usage_value: Decimal
     decline_pct: Decimal
     threshold_pct: int
+    delivery_method: list[str] | None = None
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
 
 
 # ─── UsageMetric ────────────────────────────────────────────────────────────

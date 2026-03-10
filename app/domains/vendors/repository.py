@@ -1,4 +1,4 @@
-"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore.
+"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore, VendorSwitchingDifficultyCondition.
 
 All SQL lives here.
 """
@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.shared.enums import SwitchingDifficulty
 from app.domains.vendors.models import (
     ProductCapability,
     ProductCommodityCoverage,
@@ -19,6 +20,7 @@ from app.domains.vendors.models import (
     VendorContact,
     VendorProduct,
     VendorRelationshipScore,
+    VendorSwitchingDifficultyCondition,
 )
 
 
@@ -45,11 +47,31 @@ async def list_vendors(
     offset: int = 0,
     search: str | None = None,
     vendor_type: str | None = None,
+    primary_segment: str | None = None,
+    switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
-) -> tuple[list[Vendor], int]:
-    base = select(Vendor).where(Vendor.deleted_at.is_(None), Vendor.is_active.is_(True))
+) -> tuple[list[tuple[Vendor, int]], int]:
+    """List active vendors with per-vendor product counts.
+
+    Uses a correlated subquery so product_count is fetched in the same round-trip
+    as the vendor rows — no N+1 queries.
+    """
+    product_count_subq = (
+        select(func.count(VendorProduct.product_id))
+        .where(
+            VendorProduct.vendor_id == Vendor.vendor_id,
+            VendorProduct.deleted_at.is_(None),
+            VendorProduct.is_active.is_(True),
+        )
+        .scalar_subquery()
+    )
+
+    base = (
+        select(Vendor, product_count_subq.label("product_count"))
+        .where(Vendor.deleted_at.is_(None), Vendor.is_active.is_(True))
+    )
     count_q = select(func.count()).select_from(Vendor).where(
         Vendor.deleted_at.is_(None), Vendor.is_active.is_(True)
     )
@@ -66,6 +88,14 @@ async def list_vendors(
     if vendor_type:
         base = base.where(Vendor.vendor_type == vendor_type)
         count_q = count_q.where(Vendor.vendor_type == vendor_type)
+
+    if primary_segment:
+        base = base.where(Vendor.primary_segment == primary_segment)
+        count_q = count_q.where(Vendor.primary_segment == primary_segment)
+
+    if switching_difficulty:
+        base = base.where(Vendor.switching_difficulty == switching_difficulty)
+        count_q = count_q.where(Vendor.switching_difficulty == switching_difficulty)
 
     if commodity_id:
         # Filter vendors whose products cover the given commodity
@@ -98,7 +128,7 @@ async def list_vendors(
     result = await session.execute(
         base.order_by(order).limit(limit).offset(offset)
     )
-    return list(result.scalars().all()), total
+    return [(row.Vendor, row.product_count) for row in result.all()], total
 
 
 async def get_vendor_by_id(session: AsyncSession, vendor_id: UUID) -> Vendor | None:
@@ -133,6 +163,7 @@ async def list_products(
     search: str | None = None,
     vendor_id: UUID | None = None,
     product_category: str | None = None,
+    product_criticality: str | None = None,
     commodity_id: UUID | None = None,
     geography_id: UUID | None = None,
     sort_by: str | None = None,
@@ -152,6 +183,10 @@ async def list_products(
     if product_category:
         base = base.where(VendorProduct.product_category == product_category)
         count_q = count_q.where(VendorProduct.product_category == product_category)
+
+    if product_criticality:
+        base = base.where(VendorProduct.product_criticality == product_criticality)
+        count_q = count_q.where(VendorProduct.product_criticality == product_criticality)
 
     if commodity_id:
         cov_join = and_(
@@ -690,6 +725,57 @@ async def get_all_vendor_ids_with_scores(
     return list(result.scalars().all())
 
 
+# ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────
+
+
+async def get_all_active_vendors_for_segment_matrix(
+    session: AsyncSession,
+) -> list[Vendor]:
+    """Fetch all active, non-deleted vendors for in-Python segment matrix computation.
+
+    A single query is used (simpler and correct for ~30 vendors). The matrix
+    itself is computed in the service layer.
+    """
+    result = await session.execute(
+        select(Vendor)
+        .where(Vendor.deleted_at.is_(None), Vendor.is_active.is_(True))
+        .order_by(Vendor.vendor_name.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def list_vendors_by_segment(
+    session: AsyncSession,
+    segment: str,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[Vendor], int]:
+    """Return vendors whose primary_segment equals segment OR whose
+    secondary_segments array contains segment.
+
+    secondary_segments is stored as ARRAY(String), so .any(value) generates
+    the efficient PostgreSQL expression: segment_value = ANY(secondary_segments).
+    NULL secondary_segments arrays are handled gracefully (ANY(NULL) → NULL,
+    which is treated as no-match in a WHERE clause).
+    """
+    filt = or_(
+        Vendor.primary_segment == segment,
+        Vendor.secondary_segments.any(segment),
+    )
+    base = select(Vendor).where(
+        Vendor.deleted_at.is_(None), Vendor.is_active.is_(True), filt
+    )
+    count_q = select(func.count()).select_from(Vendor).where(
+        Vendor.deleted_at.is_(None), Vendor.is_active.is_(True), filt
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    result = await session.execute(
+        base.order_by(Vendor.vendor_name.asc()).limit(limit).offset(offset)
+    )
+    return list(result.scalars().all()), total
+
+
 async def get_latest_scores_per_vendor(
     session: AsyncSession, tenant_id: UUID
 ) -> list[VendorRelationshipScore]:
@@ -712,3 +798,63 @@ async def get_latest_scores_per_vendor(
         )
     )
     return list(result.scalars().all())
+
+
+# ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
+
+
+async def list_switching_conditions(
+    session: AsyncSession,
+    vendor_id: UUID,
+) -> list[VendorSwitchingDifficultyCondition]:
+    """Return all active switching difficulty conditions for a vendor, ordered by usage_context."""
+    result = await session.execute(
+        select(VendorSwitchingDifficultyCondition)
+        .where(
+            VendorSwitchingDifficultyCondition.vendor_id == vendor_id,
+            VendorSwitchingDifficultyCondition.deleted_at.is_(None),
+        )
+        .order_by(VendorSwitchingDifficultyCondition.usage_context)
+    )
+    return list(result.scalars().all())
+
+
+async def get_switching_condition_by_id(
+    session: AsyncSession,
+    condition_id: UUID,
+) -> VendorSwitchingDifficultyCondition | None:
+    result = await session.execute(
+        select(VendorSwitchingDifficultyCondition).where(
+            VendorSwitchingDifficultyCondition.id == condition_id,
+            VendorSwitchingDifficultyCondition.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_switching_condition(
+    session: AsyncSession,
+    condition: VendorSwitchingDifficultyCondition,
+) -> VendorSwitchingDifficultyCondition:
+    session.add(condition)
+    await session.flush()
+    return condition
+
+
+async def update_switching_condition(
+    session: AsyncSession,
+    condition: VendorSwitchingDifficultyCondition,
+    updates: dict,
+) -> VendorSwitchingDifficultyCondition:
+    for key, val in updates.items():
+        setattr(condition, key, val)
+    await session.flush()
+    return condition
+
+
+async def soft_delete_switching_condition(
+    session: AsyncSession,
+    condition: VendorSwitchingDifficultyCondition,
+) -> None:
+    condition.deleted_at = datetime.now(timezone.utc)
+    await session.flush()

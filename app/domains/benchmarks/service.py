@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 from app.core.exceptions import EntityNotFound
 from app.domains.benchmarks import repository as repo
+from app.domains.vendors import service as vendor_service
 from app.domains.benchmarks.models import (
     BenchmarkAggregate,
     BenchmarkContribution,
@@ -122,11 +123,7 @@ async def _get_subscription_product_data(
     data (escalation_rate) sourced from ContractEscalationTerm.
     """
     from app.domains.contracts.models import ContractEscalationTerm, Subscription
-    from app.domains.vendors.models import (
-        ProductCommodityCoverage,
-        ProductGeographyCoverage,
-    )
-    from sqlalchemy import func, select
+    from sqlalchemy import select
 
     # Subscription cost and seat data
     sub_result = await session.execute(
@@ -138,7 +135,7 @@ async def _get_subscription_product_data(
     )
     sub = sub_result.scalar_one_or_none()
     if not sub:
-        raise EntityNotFound(f"Subscription {subscription_id} not found")
+        raise EntityNotFound("Subscription", subscription_id)
 
     product_id = sub.product_id
     annual_cost = sub.annual_cost
@@ -156,21 +153,8 @@ async def _get_subscription_product_data(
     )
 
     # Count commodities and geographies covered by this product
-    commodity_count_result = await session.execute(
-        select(func.count(ProductCommodityCoverage.id)).where(
-            ProductCommodityCoverage.product_id == product_id,
-            ProductCommodityCoverage.deleted_at.is_(None),
-        )
-    )
-    commodity_count = commodity_count_result.scalar_one() or 0
-
-    geo_count_result = await session.execute(
-        select(func.count(ProductGeographyCoverage.id)).where(
-            ProductGeographyCoverage.product_id == product_id,
-            ProductGeographyCoverage.deleted_at.is_(None),
-        )
-    )
-    geo_count = geo_count_result.scalar_one() or 0
+    # Delegated to repository layer where vendor model imports are permitted
+    commodity_count, geo_count = await repo.get_product_coverage_counts(session, product_id)
 
     per_commodity = (
         (annual_cost_normalised / Decimal(commodity_count)).quantize(Decimal("0.01"))
@@ -426,7 +410,7 @@ async def opt_out_subscription(
     )
     sub = sub_result.scalar_one_or_none()
     if not sub:
-        raise EntityNotFound(f"Subscription {subscription_id} not found")
+        raise EntityNotFound("Subscription", subscription_id)
 
     found = await repo.deactivate_contribution_by_product(session, tenant_id, sub.product_id)
 
@@ -684,7 +668,7 @@ async def get_subscription_benchmark_summary(
     )
     sub = sub_result.scalar_one_or_none()
     if not sub:
-        raise EntityNotFound(f"Subscription {subscription_id} not found")
+        raise EntityNotFound("Subscription", subscription_id)
 
     position = await get_tenant_position(session, tenant_id, sub.product_id)
 
@@ -757,25 +741,45 @@ async def get_price_trend_benchmark(
 
 
 async def get_escalation_rate_benchmark(
-    session: AsyncSession, vendor_id: UUID
+    session: AsyncSession,
+    vendor_id: UUID,
+    product_criticality: str | None = None,
+    pricing_model: str | None = None,
 ) -> VendorEscalationBenchmarkRead | None:
-    """Average escalation rate across all of a vendor's benchmarked products."""
-    from app.domains.vendors.models import Vendor
-    from sqlalchemy import select
+    """Average escalation rate across all of a vendor's benchmarked products.
 
-    vendor_result = await session.execute(
-        select(Vendor).where(Vendor.vendor_id == vendor_id)
+    Compares observed escalation rates against the vendor's typical_annual_uplift
+    reference band. Includes switching_difficulty context.
+
+    Args:
+        product_criticality: Optional filter — benchmark only products matching
+            this criticality level (e.g. "CRITICAL" or "STANDARD").
+        pricing_model: Optional filter — benchmark only products matching this
+            pricing model (e.g. "PER_TERMINAL" or "PER_ENTERPRISE").
+    """
+    # Cross-domain vendor data via service DTOs (not model imports)
+    procurement_intel = await vendor_service.get_vendor_procurement_intel(session, vendor_id)
+    vendor_name = procurement_intel.vendor_name if procurement_intel else None
+
+    aggregates = await repo.get_aggregates_by_vendor_filtered(
+        session, vendor_id,
+        product_criticality=product_criticality,
+        pricing_model=pricing_model,
     )
-    vendor = vendor_result.scalar_one_or_none()
-
-    aggregates = await repo.get_aggregates_by_vendor(session, vendor_id)
     if not aggregates:
         return VendorEscalationBenchmarkRead(
             vendor_id=vendor_id,
-            vendor_name=vendor.vendor_name if vendor else None,
+            vendor_name=vendor_name,
             avg_escalation_rate=None,
             product_count=0,
             time_period=_current_time_period(),
+            vendor_uplift_low=procurement_intel.typical_annual_uplift_low if procurement_intel else None,
+            vendor_uplift_high=procurement_intel.typical_annual_uplift_high if procurement_intel else None,
+            uplift_assessment=None,
+            switching_difficulty=procurement_intel.switching_difficulty if procurement_intel else None,
+            switching_difficulty_notes=procurement_intel.switching_difficulty_notes if procurement_intel else None,
+            product_criticality_filter=product_criticality,
+            pricing_model_filter=pricing_model,
         )
 
     rates = [a.avg_escalation_rate for a in aggregates if a.avg_escalation_rate is not None]
@@ -784,26 +788,74 @@ async def get_escalation_rate_benchmark(
     # Most recent period from aggregates
     most_recent_period = max(a.time_period for a in aggregates)
 
+    # Compute uplift assessment: compare observed market escalation against
+    # the vendor's stated typical_annual_uplift range
+    uplift_low = procurement_intel.typical_annual_uplift_low if procurement_intel else None
+    uplift_high = procurement_intel.typical_annual_uplift_high if procurement_intel else None
+    uplift_assessment = _assess_uplift(avg_rate, uplift_low, uplift_high)
+
     return VendorEscalationBenchmarkRead(
         vendor_id=vendor_id,
-        vendor_name=vendor.vendor_name if vendor else None,
+        vendor_name=vendor_name,
         avg_escalation_rate=avg_rate,
         product_count=len(aggregates),
         time_period=most_recent_period,
+        vendor_uplift_low=uplift_low,
+        vendor_uplift_high=uplift_high,
+        uplift_assessment=uplift_assessment,
+        switching_difficulty=procurement_intel.switching_difficulty if procurement_intel else None,
+        switching_difficulty_notes=procurement_intel.switching_difficulty_notes if procurement_intel else None,
+        product_criticality_filter=product_criticality,
+        pricing_model_filter=pricing_model,
     )
 
 
+def _assess_uplift(
+    observed_rate: Decimal | None,
+    uplift_low: Decimal | None,
+    uplift_high: Decimal | None,
+) -> str | None:
+    """Compare observed escalation rate against the vendor's uplift reference band.
+
+    Returns:
+        "below_vendor_range"  — observed rate is below typical_annual_uplift_low
+        "within_vendor_range" — observed rate falls within [low, high]
+        "above_vendor_range"  — observed rate exceeds typical_annual_uplift_high
+        None                  — insufficient data (no observed rate or no vendor band)
+    """
+    if observed_rate is None or uplift_low is None or uplift_high is None:
+        return None
+    if observed_rate < uplift_low:
+        return "below_vendor_range"
+    if observed_rate > uplift_high:
+        return "above_vendor_range"
+    return "within_vendor_range"
+
+
 async def get_vendor_pricing_comparison(
-    session: AsyncSession, vendor_ids: list[UUID]
+    session: AsyncSession,
+    vendor_ids: list[UUID],
+    product_criticality: str | None = None,
+    pricing_model: str | None = None,
 ) -> list[dict]:
     """Compare pricing patterns across multiple vendors.
 
     Returns a list of VendorEscalationBenchmarkRead-like dicts, one per vendor.
     Only returns vendors with at least one aggregate (contributor_count >= 5).
+
+    Args:
+        product_criticality: Optional filter — benchmark only products matching
+            this criticality level (e.g. "CRITICAL" or "STANDARD").
+        pricing_model: Optional filter — benchmark only products matching this
+            pricing model (e.g. "PER_TERMINAL" or "PER_ENTERPRISE").
     """
     results = []
     for vendor_id in vendor_ids:
-        escalation = await get_escalation_rate_benchmark(session, vendor_id)
+        escalation = await get_escalation_rate_benchmark(
+            session, vendor_id,
+            product_criticality=product_criticality,
+            pricing_model=pricing_model,
+        )
         if escalation and escalation.product_count > 0:
             results.append(escalation.model_dump())
     return results

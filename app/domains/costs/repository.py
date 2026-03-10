@@ -8,9 +8,13 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from app.domains.contracts.models import Contract, Subscription, SubscriptionCostHistory
+from decimal import Decimal
+
+from app.domains.contracts.models import Contract, Subscription, SubscriptionCostComponent, SubscriptionCostHistory
 from app.domains.costs.models import TenantFxRate
+from app.domains.vendors.models import Vendor  # cross-domain JOIN dependency
 
 
 # ─── FX Rates ──────────────────────────────────────────────────────────────
@@ -96,8 +100,6 @@ async def get_total_spend_by_vendor(
 
     Returns list of (vendor_id, vendor_name, total_annual_cost, subscription_count).
     """
-    from app.domains.vendors.models import Vendor
-
     q = (
         select(
             Vendor.vendor_id,
@@ -162,7 +164,11 @@ async def get_subscriptions_with_seat_data(
     *,
     bu_ids: list[UUID] | None = None,
 ) -> list[Subscription]:
-    """Return active subscriptions where licensed_seats > 0 (for per-user cost analysis)."""
+    """Return active subscriptions where licensed_seats > 0 (for per-user cost analysis).
+
+    Eager-loads contract.vendor and product so the scenarios service can access
+    sub.contract.vendor_name and sub.product_name without N+1 queries.
+    """
     q = (
         select(Subscription)
         .where(
@@ -170,6 +176,10 @@ async def get_subscriptions_with_seat_data(
             Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
             Subscription.licensed_seats.isnot(None),
             Subscription.licensed_seats > 0,
+        )
+        .options(
+            selectinload(Subscription.contract).selectinload(Contract.vendor),
+            selectinload(Subscription.product),
         )
     )
 
@@ -201,3 +211,32 @@ async def get_all_active_subscriptions(
     q = q.order_by(Subscription.annual_cost.desc())
     result = await session.execute(q)
     return list(result.scalars().all())
+
+
+async def get_avg_discount_pct_by_vendor(
+    session: AsyncSession,
+) -> list[tuple[UUID, str, Decimal]]:
+    """AVG(discount_pct) GROUP BY vendor for active cost components.
+
+    Returns list of (vendor_id, vendor_name, avg_discount_pct).
+    Only includes components where discount_pct IS NOT NULL.
+    """
+    q = (
+        select(
+            Vendor.vendor_id,
+            Vendor.vendor_name,
+            func.avg(SubscriptionCostComponent.discount_pct).label("avg_discount_pct"),
+        )
+        .join(Subscription, SubscriptionCostComponent.subscription_id == Subscription.subscription_id)
+        .join(Contract, Subscription.contract_id == Contract.contract_id)
+        .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        .where(
+            SubscriptionCostComponent.deleted_at.is_(None),
+            SubscriptionCostComponent.discount_pct.isnot(None),
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+        .group_by(Vendor.vendor_id, Vendor.vendor_name)
+    )
+    result = await session.execute(q)
+    return list(result.all())

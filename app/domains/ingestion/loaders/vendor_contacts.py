@@ -154,6 +154,9 @@ async def _load_vendor_contacts(
                     )
                 existing.is_primary = row.is_primary
 
+                if row.is_active is not None:
+                    existing.is_active = row.is_active
+
                 await session.flush()
                 await write_audit_log(
                     session,
@@ -189,6 +192,7 @@ async def _load_vendor_contacts(
             contact_phone=row.contact_phone,
             contact_role=ContactRole(row.contact_role),
             is_primary=row.is_primary,
+            is_active=row.is_active if row.is_active is not None else True,
             notes=row.notes,
             created_by=user_id,
         )

@@ -348,7 +348,6 @@ async def _process_renewal_milestones(
     from sqlalchemy.orm import selectinload
     from app.domains.renewals.models import RenewalMilestone
     from app.domains.contracts.models import Contract
-    from app.domains.vendors.models import Vendor
     from app.shared.enums import AlertStatus as MilestoneAlertStatus
 
     today = date.today()
@@ -399,7 +398,7 @@ async def _process_renewal_milestones(
 
         channel, digest_schedule = _determine_channel(priority)
 
-        vendor_name = contract.vendor.vendor_name if contract and contract.vendor else "Unknown"
+        vendor_name = contract.vendor_name
         notification = await create_notification_if_not_exists(
             session,
             tenant_id=tenant_id,
@@ -439,8 +438,6 @@ async def _process_dormant_subscriptions(
     from sqlalchemy.orm import selectinload
     from app.domains.contracts.models import Contract, Subscription
     from app.domains.usage.models import UsageRecord
-    from app.domains.vendors.models import Vendor, VendorProduct
-
     from dateutil.relativedelta import relativedelta
 
     cutoff = date.today() - relativedelta(months=config.dormant_threshold_months)
@@ -471,11 +468,7 @@ async def _process_dormant_subscriptions(
     created = 0
     for sub in dormant_subs:
         contract = sub.contract
-        vendor_name = (
-            contract.vendor.vendor_name
-            if contract and contract.vendor
-            else "Unknown"
-        )
+        vendor_name = contract.vendor_name
         product_name = sub.product.product_name if sub.product else "Unknown"
 
         notification = await create_notification_if_not_exists(
@@ -521,7 +514,6 @@ async def _process_usage_decline(
     from sqlalchemy.orm import selectinload
     from app.domains.contracts.models import Contract, Subscription
     from app.domains.usage import repository as usage_repo
-    from app.domains.vendors.models import Vendor, VendorProduct
 
     threshold_pct = config.usage_decline_alert_pct
     decline_threshold = Decimal("1") - Decimal(threshold_pct) / Decimal("100")
@@ -552,7 +544,7 @@ async def _process_usage_decline(
         result = await session.execute(
             select(Subscription)
             .options(
-                selectinload(Subscription.product).selectinload(VendorProduct.vendor),
+                selectinload(Subscription.product).selectinload("vendor"),
                 selectinload(Subscription.contract),
             )
             .where(
@@ -564,14 +556,8 @@ async def _process_usage_decline(
         if not subscription:
             continue
 
-        product_name = (
-            subscription.product.product_name if subscription.product else "Unknown"
-        )
-        vendor_name = (
-            subscription.product.vendor.vendor_name
-            if subscription.product and subscription.product.vendor
-            else "Unknown"
-        )
+        product_name = subscription.product_name or "Unknown"
+        vendor_name = subscription.vendor_name or "Unknown"
 
         priority = classify_priority(NotificationType.USAGE_DECLINE)
         channel, digest_schedule = _determine_channel(priority)

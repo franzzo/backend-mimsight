@@ -1,0 +1,272 @@
+"""Validation logic for VENDOR_CATALOG template rows.
+
+Validates vendor upsert rows for the shared vendor catalog. Vendor lookup
+pre-loads all non-deleted vendors (including inactive) so that analysts can
+reactivate vendors via CSV without triggering a duplicate-name constraint.
+"""
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domains.ingestion.row_models.vendor_catalog import ValidatedVendorCatalogRow
+from app.domains.ingestion.validators.base import _add_error, _parse_bool, _parse_decimal, _parse_int
+from app.domains.vendors.models import Vendor
+from app.domains.taxonomy import repository as taxonomy_repo
+from app.shared.enums import SwitchingDifficulty
+
+_VALID_SWITCHING_DIFFICULTY = frozenset(e.value for e in SwitchingDifficulty)
+
+
+async def _build_vendor_name_cache(session: AsyncSession) -> dict[str, UUID]:
+    """Pre-load all non-deleted vendors (including inactive) keyed by lowercase name.
+
+    Includes inactive vendors so that analysts can reactivate a deactivated
+    vendor via VENDOR_CATALOG without hitting a duplicate-name unique constraint.
+    """
+    result = await session.execute(
+        select(Vendor.vendor_name, Vendor.vendor_id).where(Vendor.deleted_at.is_(None))
+    )
+    return {name.lower(): vid for name, vid in result.all()}
+
+
+def _validate_vendor_catalog_row(
+    row: dict[str, str],
+    row_number: int,
+    vendor_name_cache: dict[str, UUID],
+    errors: list[dict],
+    valid_vendor_types: frozenset[str],
+    valid_market_segments: frozenset[str],
+    valid_pricing_models: frozenset[str],
+) -> ValidatedVendorCatalogRow | None:
+    """Validate a single VENDOR_CATALOG row.
+
+    Returns ValidatedVendorCatalogRow with resolved existing_vendor_id if valid,
+    None if any validation errors were found for this row.
+    """
+    row_errors_before = len(errors)
+    validated: dict = {"row_number": row_number}
+
+    # ── Required: vendor_name ────────────────────────────────────────────────
+    vendor_name = row.get("vendor_name", "").strip()
+    if not vendor_name:
+        _add_error(
+            errors, row_number, "vendor_name", "REQUIRED",
+            "Non-empty text", "", "vendor_name is required",
+        )
+    else:
+        validated["vendor_name"] = vendor_name
+        existing_id = vendor_name_cache.get(vendor_name.lower())
+        validated["existing_vendor_id"] = existing_id  # None if new vendor
+
+    # ── Required: vendor_type ────────────────────────────────────────────────
+    vendor_type = row.get("vendor_type", "").strip().upper()
+    if not vendor_type:
+        _add_error(
+            errors, row_number, "vendor_type", "REQUIRED",
+            f"One of: {', '.join(sorted(valid_vendor_types))}", "",
+            "vendor_type is required",
+        )
+    elif vendor_type not in valid_vendor_types:
+        _add_error(
+            errors, row_number, "vendor_type", "VALIDATION",
+            f"One of: {', '.join(sorted(valid_vendor_types))}", vendor_type,
+            f"Invalid vendor_type: '{vendor_type}'",
+        )
+    else:
+        validated["vendor_type"] = vendor_type
+
+    # ── Required: primary_segment ────────────────────────────────────────────
+    primary_segment = row.get("primary_segment", "").strip().upper()
+    if not primary_segment:
+        _add_error(
+            errors, row_number, "primary_segment", "REQUIRED",
+            f"One of: {', '.join(sorted(valid_market_segments))}", "",
+            "primary_segment is required",
+        )
+    elif primary_segment not in valid_market_segments:
+        _add_error(
+            errors, row_number, "primary_segment", "VALIDATION",
+            f"One of: {', '.join(sorted(valid_market_segments))}", primary_segment,
+            f"Invalid primary_segment: '{primary_segment}'",
+        )
+    else:
+        validated["primary_segment"] = primary_segment
+
+    # ── Optional: secondary_segments (comma-separated segment codes) ──────────
+    secondary_raw = row.get("secondary_segments", "").strip()
+    if secondary_raw:
+        segments = [s.strip().upper() for s in secondary_raw.split(",") if s.strip()]
+        invalid = [s for s in segments if s not in valid_market_segments]
+        if invalid:
+            _add_error(
+                errors, row_number, "secondary_segments", "VALIDATION",
+                f"Comma-separated values from: {', '.join(sorted(valid_market_segments))}",
+                secondary_raw,
+                f"Invalid secondary_segment value(s): {', '.join(invalid)}",
+            )
+        else:
+            validated["secondary_segments"] = segments
+    else:
+        validated["secondary_segments"] = None
+
+    # ── Optional: vendor_aliases (comma-separated free-text names) ───────────
+    aliases_raw = row.get("vendor_aliases", "").strip()
+    if aliases_raw:
+        validated["vendor_aliases"] = [a.strip() for a in aliases_raw.split(",") if a.strip()]
+    else:
+        validated["vendor_aliases"] = None
+
+    # ── Optional: is_active ──────────────────────────────────────────────────
+    is_active_raw = row.get("is_active", "").strip()
+    if is_active_raw:
+        parsed = _parse_bool(is_active_raw)
+        if parsed is None:
+            _add_error(
+                errors, row_number, "is_active", "FORMAT",
+                'TRUE/FALSE, "yes"/"no", or "1"/"0"', is_active_raw,
+                f"Invalid boolean value for is_active: '{is_active_raw}'",
+            )
+        else:
+            validated["is_active"] = parsed
+    else:
+        validated["is_active"] = None  # omitted — use DB default on INSERT, skip on UPDATE
+
+    # ── Optional: headquarters_country ──────────────────────────────────────
+    validated["headquarters_country"] = row.get("headquarters_country", "").strip().upper() or None
+
+    # ── Optional: website_url ────────────────────────────────────────────────
+    validated["website_url"] = row.get("website_url", "").strip() or None
+
+    # ── Optional: year_founded ───────────────────────────────────────────────
+    year_raw = row.get("year_founded", "").strip()
+    if year_raw:
+        year_val = _parse_int(year_raw)
+        if year_val is None:
+            _add_error(
+                errors, row_number, "year_founded", "FORMAT",
+                "Four-digit integer e.g. 1981", year_raw,
+                f"year_founded must be an integer, got: '{year_raw}'",
+            )
+        else:
+            validated["year_founded"] = year_val
+    else:
+        validated["year_founded"] = None
+
+    # ── Optional: parent_company ─────────────────────────────────────────────
+    validated["parent_company"] = row.get("parent_company", "").strip() or None
+
+    # ── Optional: free-text Market Intelligence fields ───────────────────────
+    validated["vendor_description"] = row.get("vendor_description", "").strip() or None
+    validated["market_positioning"] = row.get("market_positioning", "").strip() or None
+    validated["key_strengths"] = row.get("key_strengths", "").strip() or None
+    validated["key_limitations"] = row.get("key_limitations", "").strip() or None
+
+    # ── Optional: numeric Procurement Intelligence fields ────────────────────
+    for field in (
+        "typical_discount_range_low",
+        "typical_discount_range_high",
+        "typical_annual_uplift_low",
+        "typical_annual_uplift_high",
+    ):
+        raw = row.get(field, "").strip()
+        if raw:
+            val = _parse_decimal(raw)
+            if val is None:
+                _add_error(
+                    errors, row_number, field, "FORMAT",
+                    "Decimal number e.g. 5.00", raw,
+                    f"{field} must be a decimal number, got: '{raw}'",
+                )
+            else:
+                validated[field] = val
+        else:
+            validated[field] = None
+
+    # ── Optional: vendor-level pricing dimensions (Gap 4) ────────────────────
+    for pricing_field in (
+        "pricing_by_market_data",
+        "pricing_by_terminal",
+        "pricing_by_region",
+        "pricing_by_enterprise",
+    ):
+        raw = row.get(pricing_field, "").strip().upper()
+        if raw:
+            if raw not in valid_pricing_models:
+                _add_error(
+                    errors, row_number, pricing_field, "VALIDATION",
+                    f"One of: {', '.join(sorted(valid_pricing_models))}", raw,
+                    f"Invalid {pricing_field}: '{raw}'",
+                )
+            else:
+                validated[pricing_field] = raw
+        else:
+            validated[pricing_field] = None
+
+    # ── Optional: switching_difficulty ───────────────────────────────────────
+    sd_raw = row.get("switching_difficulty", "").strip().upper()
+    if sd_raw:
+        if sd_raw not in _VALID_SWITCHING_DIFFICULTY:
+            _add_error(
+                errors, row_number, "switching_difficulty", "VALIDATION",
+                f"One of: {', '.join(sorted(_VALID_SWITCHING_DIFFICULTY))}", sd_raw,
+                f"Invalid switching_difficulty: '{sd_raw}'",
+            )
+        else:
+            validated["switching_difficulty"] = sd_raw
+    else:
+        validated["switching_difficulty"] = None
+
+    # ── Optional: free-text Procurement fields ────────────────────────────────
+    validated["switching_difficulty_notes"] = row.get("switching_difficulty_notes", "").strip() or None
+    validated["negotiation_leverage_notes"] = row.get("negotiation_leverage_notes", "").strip() or None
+    validated["procurement_leverage_notes"] = row.get("procurement_leverage_notes", "").strip() or None
+
+    if len(errors) > row_errors_before:
+        return None
+
+    return ValidatedVendorCatalogRow(**validated)
+
+
+# ─── Public API ───────────────────────────────────────────────────────────────
+
+
+async def validate_vendor_catalog_rows(
+    session: AsyncSession,
+    rows: list[dict[str, str]],
+) -> tuple[list[ValidatedVendorCatalogRow], list[dict]]:
+    """Validate all VENDOR_CATALOG rows.
+
+    Pre-loads all non-deleted vendors once and queries taxonomy tables once
+    to avoid N+1 queries when the same values appear across many rows.
+
+    Returns:
+        (validated_rows, errors) where validated_rows have resolved existing_vendor_id.
+    """
+    vendor_name_cache = await _build_vendor_name_cache(session)
+
+    # Pre-load taxonomy codes from DB (replaces module-level enum frozensets)
+    valid_vendor_types = frozenset(
+        row.code for row in await taxonomy_repo.list_vendor_types(session)
+    )
+    valid_market_segments = frozenset(
+        row.code for row in await taxonomy_repo.list_segments(session)
+    )
+    valid_pricing_models = frozenset(
+        row.code for row in await taxonomy_repo.list_pricing_models(session)
+    )
+
+    validated_rows: list[ValidatedVendorCatalogRow] = []
+    errors: list[dict] = []
+
+    for idx, row in enumerate(rows):
+        row_number = idx + 1
+        result = _validate_vendor_catalog_row(
+            row, row_number, vendor_name_cache, errors,
+            valid_vendor_types, valid_market_segments, valid_pricing_models,
+        )
+        if result is not None:
+            validated_rows.append(result)
+
+    return validated_rows, errors

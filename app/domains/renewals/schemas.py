@@ -89,6 +89,7 @@ class MilestoneDetailRead(MilestoneRead):
 class RiskScoreRead(ReadBaseModel):
     contract_id: UUID
     contract_reference: str | None
+    vendor_id: UUID
     vendor_name: str
     contract_end_date: date
     annual_contract_value: Decimal
@@ -108,6 +109,18 @@ class RiskScoreRead(ReadBaseModel):
 
     risk_level: RenewalRiskLevel
 
+    # Vendor procurement intelligence (populated from vendor cross-domain API)
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    typical_annual_uplift_low: Decimal | None = None
+    typical_annual_uplift_high: Decimal | None = None
+    switching_difficulty: str | None = None
+    negotiation_leverage_notes: str | None = None
+    procurement_leverage_notes: str | None = None
+    discount_optimisation_flag: bool = Field(
+        False, description="True when current contract discount is below vendor's typical range"
+    )
+
 
 # ─── Upcoming Contracts ─────────────────────────────────────────────────────
 
@@ -115,6 +128,7 @@ class RiskScoreRead(ReadBaseModel):
 class UpcomingContractRead(ReadBaseModel):
     contract_id: UUID
     contract_reference: str | None
+    vendor_id: UUID
     vendor_name: str
     contract_status: ContractStatus
     contract_end_date: date
@@ -135,6 +149,7 @@ class UpcomingContractRead(ReadBaseModel):
 class EscalationTrackingRead(ReadBaseModel):
     contract_id: UUID
     contract_reference: str | None
+    vendor_id: UUID
     vendor_name: str
     annual_contract_value: Decimal
     currency_code: str

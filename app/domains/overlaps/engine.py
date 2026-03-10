@@ -18,6 +18,17 @@ from app.shared.enums import DatatypeCoverageDepth, DepthComparison, OverlapSeve
 
 TWO_PLACES = Decimal("0.01")
 
+# Phase 2B: Product criticality weight for overlap risk scoring.
+# Higher weight = more critical to the business = higher risk when overlapping.
+CRITICALITY_WEIGHT: dict[str, int] = {
+    "COMPLIANCE_REQUIRED": 4,
+    "CONTRACT_BENCHMARK": 4,
+    "OPERATIONAL_SIGNAL": 3,
+    "STRATEGIC_PLANNING": 2,
+    "RESEARCH_ONLY": 1,
+    "NICE_TO_HAVE": 0,
+}
+
 # Depth ordering for datatype coverage comparison (Phase 4b)
 DEPTH_ORDER = {
     DatatypeCoverageDepth.BASIC: 1,
@@ -44,6 +55,9 @@ class CoverageSet:
     datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
     # Phase 4b: datatype depth mapping {datatype_id: DatatypeCoverageDepth}
     datatype_depths: dict[UUID, DatatypeCoverageDepth] = field(default_factory=dict)
+    # Phase 2B: product criticality and embeddedness for risk scoring
+    product_criticality: str | None = None
+    embeddedness_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +214,48 @@ def estimate_savings(
     return savings_low, savings_high
 
 
+def _criticality_multiplier(
+    criticality_a: str | None, criticality_b: str | None
+) -> Decimal:
+    """Phase 2B: Compute criticality adjustment multiplier for overlap risk.
+
+    Two high-criticality products overlapping is higher risk than two
+    STANDARD/NICE_TO_HAVE products. Uses the max criticality of the pair,
+    with a bonus when BOTH products are high-criticality.
+    """
+    weight_a = CRITICALITY_WEIGHT.get(criticality_a or "", 0)
+    weight_b = CRITICALITY_WEIGHT.get(criticality_b or "", 0)
+    max_weight = max(weight_a, weight_b)
+
+    if max_weight <= 1:
+        return Decimal("1.00")
+    if max_weight == 2:
+        return Decimal("1.03")
+    if max_weight == 3:
+        return Decimal("1.06")
+    # max_weight >= 4 (COMPLIANCE_REQUIRED / CONTRACT_BENCHMARK)
+    if weight_a >= 4 and weight_b >= 4:
+        return Decimal("1.15")
+    return Decimal("1.10")
+
+
+def _embeddedness_multiplier(
+    embeddedness_count_a: int, embeddedness_count_b: int
+) -> Decimal:
+    """Phase 2B: Compute embeddedness adjustment multiplier for overlap risk.
+
+    Deeply embedded products (more embeddedness indicators) are harder to
+    resolve when overlapping, increasing effective risk.
+    """
+    max_count = max(embeddedness_count_a, embeddedness_count_b)
+
+    if max_count >= 3:
+        return Decimal("1.10")
+    if max_count >= 2:
+        return Decimal("1.05")
+    return Decimal("1.00")
+
+
 def extract_coverage_set(subscription) -> CoverageSet:
     """Extract coverage IDs from a Subscription ORM object with eagerly loaded product.
 
@@ -223,6 +279,8 @@ def extract_coverage_set(subscription) -> CoverageSet:
         cov.data_type_id: cov.coverage_depth
         for cov in (product.datatype_coverages or [])
     }
+    # Phase 2B: Extract product criticality and embeddedness count
+    embeddedness = getattr(product, "embeddedness_indicators", None) or []
     return CoverageSet(
         subscription_id=subscription.subscription_id,
         product_id=subscription.product_id,
@@ -231,6 +289,8 @@ def extract_coverage_set(subscription) -> CoverageSet:
         geography_ids=geography_ids,
         datatype_ids=datatype_ids,
         datatype_depths=datatype_depths,
+        product_criticality=getattr(product, "product_criticality", None),
+        embeddedness_count=len(embeddedness),
     )
 
 
@@ -276,9 +336,20 @@ def compute_all_pairs(
         geography_pct = compute_jaccard(a.geography_ids, b.geography_ids)
         datatype_pct = compute_jaccard(a.datatype_ids, b.datatype_ids)
 
-        composite = compute_composite_score(
+        raw_composite = compute_composite_score(
             commodity_pct, geography_pct, datatype_pct, config
         )
+
+        # Phase 2B: Adjust composite score for product criticality and embeddedness
+        crit_mult = _criticality_multiplier(a.product_criticality, b.product_criticality)
+        embed_mult = _embeddedness_multiplier(a.embeddedness_count, b.embeddedness_count)
+        composite = min(
+            (raw_composite * crit_mult * embed_mult).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            ),
+            Decimal("100.00"),
+        )
+
         combined_cost = a.annual_cost + b.annual_cost
         severity = classify_severity(composite, combined_cost, config)
         savings_low, savings_high = estimate_savings(

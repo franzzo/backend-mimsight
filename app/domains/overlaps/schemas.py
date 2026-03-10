@@ -20,9 +20,11 @@ class OverlapRead(ReadBaseModel):
     product_a_id: UUID
     product_a_name: str | None
     vendor_a_name: str | None
+    vendor_a_id: UUID | None = None
     product_b_id: UUID
     product_b_name: str | None
     vendor_b_name: str | None
+    vendor_b_id: UUID | None = None
     subscription_a_id: UUID
     subscription_b_id: UUID
     commodity_overlap_pct: Decimal
@@ -69,6 +71,13 @@ class OverlapDetailRead(OverlapRead):
     coverage_breakdown: CoverageBreakdown | None = None
     # Previous computation ID for diff analysis (None when this is the first record)
     previous_overlap_id: UUID | None = None
+    # Phase 2B: Product criticality and embeddedness context
+    product_a_criticality: str | None = None
+    product_b_criticality: str | None = None
+    product_a_embeddedness: list[str] | None = None
+    product_b_embeddedness: list[str] | None = None
+    # Phase 2B: Capability parity comparison between overlapping products
+    capabilities_comparison: dict | None = None
 
 
 # ─── Write Schemas ─────────────────────────────────────────────────────────
@@ -216,6 +225,7 @@ class CancellationImpactRead(ApiResponseModel):
     subscription_id: UUID
     product_name: str | None
     vendor_name: str | None
+    vendor_id: UUID | None = None
     coverage_items_lost: list[CoverageImpactItem] = []
     coverage_items_degraded: list[CoverageImpactItem] = []
     coverage_items_maintained: list[CoverageImpactItem] = []
@@ -274,6 +284,11 @@ class AlternativeProduct(BaseModel):
     coverage_gap_pct: Decimal
     estimated_annual_cost: Decimal | None
     capabilities_comparison: dict = {}
+    # Phase 2B: Enrichment fields for recommendation context
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    switching_difficulty: str | None = None
+    relationship_score: int | None = None
 
 
 class AlternativeProductsRead(ApiResponseModel):

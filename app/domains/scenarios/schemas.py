@@ -120,6 +120,7 @@ class ScenarioActionRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str | None
     vendor_name: str | None
+    vendor_id: UUID | None = None
     current_cost: Decimal
     proposed_cost: Decimal
     savings_amount: Decimal
@@ -251,6 +252,7 @@ class ScenarioSuggestion(ApiResponseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
+    vendor_id: UUID | None = None
     annual_cost: Decimal
     estimated_savings: Decimal
     reason: str
@@ -271,7 +273,34 @@ class TCOYearBreakdown(BaseModel):
     switchover_costs: Decimal
     parallel_running_costs: Decimal
     retraining_costs: Decimal
+    switching_cost_component: Decimal = Decimal("0")
+    vendor_uplift_cost: Decimal = Decimal("0")
+    discount_adjustment: Decimal = Decimal("0")
     net_savings: Decimal
+
+
+class TCOTransitionRisk(BaseModel):
+    """Transition risk assessment for a scenario action."""
+
+    action_id: UUID
+    action_type: str
+    product_criticality: str | None = None
+    embeddedness_indicators: list[str] | None = None
+    risk_level: str = "LOW"
+    risk_notes: str | None = None
+
+
+class TCOVendorIntel(BaseModel):
+    """Vendor procurement intel surfaced in TCO output."""
+
+    vendor_id: UUID | None = None
+    vendor_name: str | None = None
+    switching_difficulty: str | None = None
+    relationship_score: int | None = None
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    typical_annual_uplift_low: Decimal | None = None
+    typical_annual_uplift_high: Decimal | None = None
 
 
 class ScenarioTCORead(ApiResponseModel):
@@ -283,3 +312,6 @@ class ScenarioTCORead(ApiResponseModel):
     breakeven_month: int | None
     total_3year_savings: Decimal
     total_switchover_costs: Decimal
+    total_switching_cost_component: Decimal = Decimal("0")
+    transition_risks: list[TCOTransitionRisk] = []
+    target_vendor_intel: TCOVendorIntel | None = None

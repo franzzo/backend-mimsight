@@ -1,6 +1,9 @@
 """TCO (Total Cost of Ownership) Service for scenario analysis.
 
 Phase 4c: Coverage-Gap-Aware Rationalisation moat feature.
+Phase 2A: Vendor procurement intel integration — switching difficulty,
+          annual uplift projections, discount anchoring, transition risk,
+          and relationship score enrichment.
 """
 
 from decimal import Decimal
@@ -10,10 +13,66 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
-from app.domains.scenarios.schemas import ScenarioTCORead, TCOYearBreakdown
+from app.domains.scenarios.schemas import (
+    ScenarioTCORead,
+    TCOTransitionRisk,
+    TCOVendorIntel,
+    TCOYearBreakdown,
+)
 from app.domains.contracts.models import Subscription, SubscriptionDependency
 from app.shared.enums import ScenarioActionType
 from app.core.exceptions import EntityNotFound
+
+
+# ─── Switching Difficulty → Cost Multiplier ───────────────────────────────────
+# Maps switching difficulty level to a multiplier applied to year-1 subscription
+# cost as an additional one-time switching cost component.
+
+_SWITCHING_DIFFICULTY_MULTIPLIERS: dict[str, Decimal] = {
+    "LOW": Decimal("0.05"),
+    "MEDIUM": Decimal("0.10"),
+    "HIGH": Decimal("0.20"),
+    "VERY_HIGH": Decimal("0.35"),
+}
+
+
+def _switching_cost_from_difficulty(
+    switching_difficulty: str | None,
+    annual_cost: Decimal,
+) -> Decimal:
+    """Compute a one-time switching cost component based on difficulty level."""
+    if not switching_difficulty:
+        return Decimal("0")
+    multiplier = _SWITCHING_DIFFICULTY_MULTIPLIERS.get(switching_difficulty, Decimal("0"))
+    return (annual_cost * multiplier).quantize(Decimal("0.01"))
+
+
+def _transition_risk_level(
+    product_criticality: str | None,
+    embeddedness_indicators: list[str] | None,
+) -> str:
+    """Derive a transition risk level from product criticality and embeddedness."""
+    high_criticalities = {"CRITICAL", "MISSION_CRITICAL"}
+    embed_count = len(embeddedness_indicators) if embeddedness_indicators else 0
+
+    if product_criticality in high_criticalities or embed_count >= 3:
+        return "HIGH"
+    if product_criticality in {"IMPORTANT", "HIGH"} or embed_count >= 2:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _transition_risk_notes(
+    product_criticality: str | None,
+    embeddedness_indicators: list[str] | None,
+) -> str | None:
+    """Generate human-readable risk notes."""
+    parts: list[str] = []
+    if product_criticality:
+        parts.append(f"Product criticality: {product_criticality}")
+    if embeddedness_indicators:
+        parts.append(f"Embeddedness: {', '.join(embeddedness_indicators)}")
+    return "; ".join(parts) if parts else None
 
 
 async def compute_scenario_tco(
@@ -23,24 +82,15 @@ async def compute_scenario_tco(
 ) -> ScenarioTCORead:
     """Compute Total Cost of Ownership for a scenario over 3 years.
 
-    Algorithm:
-    1. Get all scenario actions (cancellations, substitutions)
-    2. For each action:
-       a. Calculate subscription cost savings per year
-       b. Get switchover costs from SubscriptionDependency
-       c. Estimate parallel running period (overlap during transition)
-       d. Estimate retraining costs from dependency data
-    3. Build year-by-year breakdown (Year 1, 2, 3)
-    4. Calculate break-even month
-    5. Calculate net 3-year savings
-
-    Returns:
-        ScenarioTCORead with:
-        - year_breakdowns: Cost/savings for each year
-        - breakeven_month: When cumulative savings turn positive
-        - total_3year_savings: Net savings over 3 years
-        - total_switchover_costs: Total one-time costs
+    Phase 2A enhancements:
+    - Switching difficulty → one-time cost component (Gap 1a)
+    - Vendor annual uplift → multi-year price growth modelling (Gap 1b)
+    - Product criticality/embeddedness → transition risk assessment (Gap 1c)
+    - Discount range anchoring → adjust target vendor cost estimates (Gap 1d)
+    - Relationship score display (Gap 3)
     """
+    from app.domains.vendors import service as vendor_service
+
     # Step 1: Get scenario with actions
     scenario = await _get_scenario_with_actions(session, scenario_id, tenant_id)
 
@@ -51,8 +101,60 @@ async def compute_scenario_tco(
     total_switchover = Decimal(0)
     total_parallel_running = Decimal(0)
     total_retraining = Decimal(0)
+    total_switching_cost = Decimal(0)
+    year1_uplift_cost = Decimal(0)
+    year2_uplift_cost = Decimal(0)
+    year3_uplift_cost = Decimal(0)
+    year1_discount_adj = Decimal(0)
+    year2_discount_adj = Decimal(0)
+    year3_discount_adj = Decimal(0)
+
+    transition_risks: list[TCOTransitionRisk] = []
+    target_vendor_intel: TCOVendorIntel | None = None
+
+    # Collect the target vendor ID from actions (for vendor intel enrichment)
+    _target_vendor_id: UUID | None = None
+    for action in scenario.actions:
+        if action.target_vendor_id is not None:
+            _target_vendor_id = action.target_vendor_id
+            break
+
+    # Fetch vendor procurement intel for the target vendor (if any)
+    procurement_intel = None
+    if _target_vendor_id is not None:
+        procurement_intel = await vendor_service.get_vendor_procurement_intel(
+            session, _target_vendor_id
+        )
+
+    # Fetch relationship score for display enrichment (Gap 3)
+    relationship_score_val: int | None = None
+    if _target_vendor_id is not None:
+        rel_score = await vendor_service.get_latest_vendor_relationship_score(
+            session, _target_vendor_id, tenant_id
+        )
+        if rel_score is not None:
+            relationship_score_val = rel_score.overall_score
+
+    # Build target vendor intel summary
+    if procurement_intel is not None:
+        target_vendor_intel = TCOVendorIntel(
+            vendor_id=procurement_intel.vendor_id,
+            vendor_name=procurement_intel.vendor_name,
+            switching_difficulty=procurement_intel.switching_difficulty,
+            relationship_score=relationship_score_val,
+            typical_discount_range_low=procurement_intel.typical_discount_range_low,
+            typical_discount_range_high=procurement_intel.typical_discount_range_high,
+            typical_annual_uplift_low=procurement_intel.typical_annual_uplift_low,
+            typical_annual_uplift_high=procurement_intel.typical_annual_uplift_high,
+        )
 
     for action in scenario.actions:
+        action_type_val = (
+            action.action_type.value
+            if hasattr(action.action_type, "value")
+            else str(action.action_type)
+        )
+
         if action.action_type in [
             ScenarioActionType.CANCEL_SUBSCRIPTION,
             ScenarioActionType.SUBSTITUTE_PRODUCT,
@@ -80,7 +182,6 @@ async def compute_scenario_tco(
             )
 
             # Estimate parallel running (subscription cost during transition)
-            # Assume parallel running for the switchover period, max 6 months
             parallel_running_months = min(switchover_time_days // 30, 6)
             parallel_cost = (
                 (subscription.annual_cost / Decimal(12))
@@ -90,6 +191,34 @@ async def compute_scenario_tco(
             # Estimate retraining (10% of switchover cost as heuristic)
             retraining_cost = switchover_cost * Decimal("0.1")
 
+            # Phase 2A Gap 1a: Switching difficulty cost for SUBSTITUTE_PRODUCT
+            switching_cost = Decimal("0")
+            if action.action_type == ScenarioActionType.SUBSTITUTE_PRODUCT:
+                if procurement_intel is not None:
+                    switching_cost = _switching_cost_from_difficulty(
+                        procurement_intel.switching_difficulty,
+                        action.current_cost,
+                    )
+
+            # Phase 2A Gap 1c: Transition risk for CANCEL/REPLACE
+            product_id = subscription.product_id if subscription else None
+            if product_id is not None:
+                criticality = await vendor_service.get_product_criticality(
+                    session, product_id
+                )
+                embeddedness = await vendor_service.get_product_embeddedness(
+                    session, product_id
+                )
+                risk_level = _transition_risk_level(criticality, embeddedness)
+                transition_risks.append(TCOTransitionRisk(
+                    action_id=action.action_id,
+                    action_type=action_type_val,
+                    product_criticality=criticality,
+                    embeddedness_indicators=embeddedness,
+                    risk_level=risk_level,
+                    risk_notes=_transition_risk_notes(criticality, embeddedness),
+                ))
+
             # Accumulate
             year1_savings += annual_savings
             year2_savings += annual_savings
@@ -97,37 +226,85 @@ async def compute_scenario_tco(
             total_switchover += switchover_cost
             total_parallel_running += parallel_cost
             total_retraining += retraining_cost
+            total_switching_cost += switching_cost
 
         elif action.action_type == ScenarioActionType.CONSOLIDATE_VENDOR:
-            # Savings = full cost of the cancelled subscription (proposed_cost is 0)
+            # Savings = full cost of the cancelled subscription
             annual_savings = action.current_cost - action.proposed_cost
             year1_savings += annual_savings
             year2_savings += annual_savings
             year3_savings += annual_savings
 
+            # Phase 2A Gap 1a: Switching difficulty cost for CONSOLIDATE_VENDOR
+            if procurement_intel is not None:
+                switching_cost = _switching_cost_from_difficulty(
+                    procurement_intel.switching_difficulty,
+                    action.current_cost,
+                )
+                total_switching_cost += switching_cost
+
             # Model expansion cost on the target vendor's existing subscription
-            # when target_subscription_id is known (Year 1 one-time cost).
             if action.target_subscription_id is not None:
                 try:
                     target_sub = await _get_subscription(
                         session, action.target_subscription_id, tenant_id
                     )
-                    # Expansion premium: 15% of the target subscription's annual cost.
-                    # This reflects typical tier-upgrade or seat-expansion premium when
-                    # absorbing a cancelled vendor's users.
                     expansion_premium = target_sub.annual_cost * Decimal("0.15")
+
+                    # Phase 2A Gap 1d: Anchor expansion premium to discount range
+                    if procurement_intel is not None and procurement_intel.typical_discount_range_high is not None:
+                        discount_factor = Decimal("1") - (
+                            procurement_intel.typical_discount_range_high / Decimal("100")
+                        )
+                        expansion_premium = (expansion_premium * discount_factor).quantize(
+                            Decimal("0.01")
+                        )
+                        discount_adj = target_sub.annual_cost * Decimal("0.15") - expansion_premium
+                        year1_discount_adj += discount_adj
+
                     total_switchover += expansion_premium
                 except EntityNotFound:
-                    # target_subscription was soft-deleted after this action was saved.
-                    # Hard deletes clear the FK via ondelete="SET NULL"; soft deletes
-                    # leave the FK column intact but exclude the row from active queries.
-                    # Omit the expansion premium — TCO remains valid but conservatively
-                    # understates Year 1 switchover costs until the action is updated.
                     pass
-            # If only target_vendor_id is set but no target_subscription_id,
-            # the expansion cost is not modelled (conservative — savings are
-            # understated). The TCO output already surfaces this implicitly via
-            # zero switchover costs on the receiving side.
+
+            # Phase 2A Gap 1b: Multi-year uplift projections
+            if procurement_intel is not None:
+                uplift_low = procurement_intel.typical_annual_uplift_low
+                uplift_high = procurement_intel.typical_annual_uplift_high
+                if uplift_low is not None and uplift_high is not None:
+                    # Use midpoint of uplift range as the projected annual increase
+                    uplift_mid = ((uplift_low + uplift_high) / Decimal("2") / Decimal("100"))
+                    # Uplift applies to the proposed_cost (cost on target vendor)
+                    base_cost = action.proposed_cost
+                    # Year 2: one year of uplift on target vendor cost
+                    y2_uplift = (base_cost * uplift_mid).quantize(Decimal("0.01"))
+                    # Year 3: compounded uplift
+                    y3_uplift = (base_cost * (Decimal("1") + uplift_mid) * uplift_mid).quantize(Decimal("0.01"))
+                    year2_uplift_cost += y2_uplift
+                    year3_uplift_cost += y3_uplift
+
+            # Phase 2A Gap 1c: Transition risk for the subscription being consolidated away
+            product_id = None
+            subscription = await _get_subscription(
+                session, action.subscription_id, tenant_id
+            )
+            if subscription:
+                product_id = subscription.product_id
+            if product_id is not None:
+                criticality = await vendor_service.get_product_criticality(
+                    session, product_id
+                )
+                embeddedness = await vendor_service.get_product_embeddedness(
+                    session, product_id
+                )
+                risk_level = _transition_risk_level(criticality, embeddedness)
+                transition_risks.append(TCOTransitionRisk(
+                    action_id=action.action_id,
+                    action_type=action_type_val,
+                    product_criticality=criticality,
+                    embeddedness_indicators=embeddedness,
+                    risk_level=risk_level,
+                    risk_notes=_transition_risk_notes(criticality, embeddedness),
+                ))
 
         elif action.action_type == ScenarioActionType.REDUCE_SEATS:
             # For seat reductions, savings are immediate and recurring
@@ -136,7 +313,7 @@ async def compute_scenario_tco(
             year2_savings += annual_savings
             year3_savings += annual_savings
 
-    # Build year breakdowns
+    # Build year breakdowns with Phase 2A cost components
     year_breakdowns = [
         TCOYearBreakdown(
             year=1,
@@ -144,18 +321,25 @@ async def compute_scenario_tco(
             switchover_costs=total_switchover,
             parallel_running_costs=total_parallel_running,
             retraining_costs=total_retraining,
+            switching_cost_component=total_switching_cost,
+            vendor_uplift_cost=year1_uplift_cost,
+            discount_adjustment=year1_discount_adj,
             net_savings=year1_savings
             - total_switchover
             - total_parallel_running
-            - total_retraining,
+            - total_retraining
+            - total_switching_cost
+            + year1_discount_adj,
         ),
         TCOYearBreakdown(
             year=2,
             subscription_cost_savings=year2_savings,
-            switchover_costs=Decimal(0),  # One-time cost in Year 1
+            switchover_costs=Decimal(0),
             parallel_running_costs=Decimal(0),
             retraining_costs=Decimal(0),
-            net_savings=year2_savings,
+            vendor_uplift_cost=year2_uplift_cost,
+            discount_adjustment=year2_discount_adj,
+            net_savings=year2_savings - year2_uplift_cost,
         ),
         TCOYearBreakdown(
             year=3,
@@ -163,13 +347,16 @@ async def compute_scenario_tco(
             switchover_costs=Decimal(0),
             parallel_running_costs=Decimal(0),
             retraining_costs=Decimal(0),
-            net_savings=year3_savings,
+            vendor_uplift_cost=year3_uplift_cost,
+            discount_adjustment=year3_discount_adj,
+            net_savings=year3_savings - year3_uplift_cost,
         ),
     ]
 
-    # Calculate break-even month
+    # Calculate break-even month (including new switching cost component)
+    total_upfront = total_switchover + total_parallel_running + total_retraining + total_switching_cost
     breakeven_month = _calculate_breakeven_month(
-        year1_savings, total_switchover, total_parallel_running, total_retraining
+        year1_savings, total_switchover + total_switching_cost, total_parallel_running, total_retraining
     )
 
     # Calculate 3-year totals
@@ -182,6 +369,9 @@ async def compute_scenario_tco(
         breakeven_month=breakeven_month,
         total_3year_savings=total_3year_savings,
         total_switchover_costs=total_switchover,
+        total_switching_cost_component=total_switching_cost,
+        transition_risks=transition_risks,
+        target_vendor_intel=target_vendor_intel,
     )
 
 

@@ -27,6 +27,7 @@ from app.domains.contracts.models import (
     SubscriptionUserAssignment,
 )
 from app.domains.contracts.schemas import (
+    BUAllocationMatrixRead,
     ClauseCreate,
     ClauseUpdate,
     ContractCreate,
@@ -730,7 +731,7 @@ async def get_bu_allocation_matrix(
     tenant_id: UUID,
     *,
     commodity_category: str | None = None,
-) -> list[dict]:
+) -> list[BUAllocationMatrixRead]:
     """Get the subscription × business unit allocation matrix.
 
     Shows which BUs are paying for the same subscriptions/products.

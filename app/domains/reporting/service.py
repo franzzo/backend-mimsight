@@ -634,36 +634,7 @@ async def _generate_csv(
 async def _csv_subscription_list(
     session: AsyncSession, file_path: Path, *, bu_ids: list[UUID] | None = None,
 ) -> None:
-    from sqlalchemy import select
-    from app.domains.contracts.models import Contract, Subscription
-    from app.domains.vendors.models import Vendor, VendorProduct
-    from app.domains.tenants.models import BusinessUnit
-
-    q = (
-        select(
-            Subscription.subscription_id,
-            Vendor.vendor_name,
-            VendorProduct.product_name,
-            BusinessUnit.unit_name,
-            Subscription.subscription_status,
-            Subscription.annual_cost,
-            Subscription.currency_code,
-            Subscription.licensed_seats,
-            Subscription.actual_users,
-            Subscription.start_date,
-            Subscription.end_date,
-        )
-        .join(Contract, Subscription.contract_id == Contract.contract_id)
-        .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
-        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-        .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
-        .where(Subscription.deleted_at.is_(None))
-        .order_by(Vendor.vendor_name, VendorProduct.product_name)
-    )
-    if bu_ids is not None:
-        q = q.where(Subscription.business_unit_id.in_(bu_ids))
-    result = await session.execute(q)
-    rows = result.all()
+    rows = await repo.get_subscription_list_rows(session, bu_ids=bu_ids)
 
     # Use StringIO to build CSV in memory, then write async
     output = io.StringIO()
@@ -684,41 +655,7 @@ async def _csv_subscription_list(
 async def _csv_renewal_calendar(
     session: AsyncSession, file_path: Path, *, bu_ids: list[UUID] | None = None,
 ) -> None:
-    from sqlalchemy import select
-    from app.domains.contracts.models import Contract, Subscription
-    from app.domains.vendors.models import Vendor
-
-    q = (
-        select(
-            Contract.contract_id,
-            Contract.contract_reference,
-            Vendor.vendor_name,
-            Contract.contract_status,
-            Contract.contract_end_date,
-            Contract.annual_contract_value,
-            Contract.currency_code,
-            Contract.auto_renewal,
-            Contract.notice_period_days,
-            Contract.notice_deadline_date,
-        )
-        .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
-        .where(
-            Contract.deleted_at.is_(None),
-            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
-        )
-        .order_by(Contract.contract_end_date.asc())
-    )
-    if bu_ids is not None:
-        # NEW-A fix: use IN subquery instead of JOIN to prevent duplicate
-        # contract rows when a contract has multiple subscriptions in BU scope.
-        q = q.where(Contract.contract_id.in_(
-            select(Subscription.contract_id).where(
-                Subscription.business_unit_id.in_(bu_ids),
-                Subscription.deleted_at.is_(None),
-            )
-        ))
-    result = await session.execute(q)
-    rows = result.all()
+    rows = await repo.get_renewal_calendar_rows(session, bu_ids=bu_ids)
 
     # Use StringIO to build CSV in memory, then write async
     output = io.StringIO()
@@ -738,34 +675,7 @@ async def _csv_renewal_calendar(
 
 async def _csv_overlap_analysis(session: AsyncSession, file_path: Path) -> None:
     """Overlap analysis is cross-BU by design — no BU filtering applied."""
-    from sqlalchemy import select
-    from app.domains.overlaps.models import OverlapAnalysis
-    from app.domains.vendors.models import VendorProduct
-
-    product_a = VendorProduct.__table__.alias("product_a")
-    product_b = VendorProduct.__table__.alias("product_b")
-
-    q = (
-        select(
-            OverlapAnalysis.overlap_id,
-            product_a.c.product_name.label("product_a_name"),
-            product_b.c.product_name.label("product_b_name"),
-            OverlapAnalysis.commodity_overlap_pct,
-            OverlapAnalysis.geography_overlap_pct,
-            OverlapAnalysis.datatype_overlap_pct,
-            OverlapAnalysis.composite_overlap_score,
-            OverlapAnalysis.overlap_severity,
-            OverlapAnalysis.combined_annual_cost,
-            OverlapAnalysis.potential_savings_low,
-            OverlapAnalysis.potential_savings_high,
-            OverlapAnalysis.is_excluded,
-        )
-        .join(product_a, OverlapAnalysis.product_a_id == product_a.c.product_id)
-        .join(product_b, OverlapAnalysis.product_b_id == product_b.c.product_id)
-        .order_by(OverlapAnalysis.composite_overlap_score.desc())
-    )
-    result = await session.execute(q)
-    rows = result.all()
+    rows = await repo.get_overlap_analysis_rows(session)
 
     # Use StringIO to build CSV in memory, then write async
     output = io.StringIO()
@@ -957,99 +867,37 @@ async def _build_pdf_context(
         }
 
     if report_type == ReportType.SUBSCRIPTION_LIST:
-        from sqlalchemy import select
-        from app.domains.contracts.models import Contract, Subscription
-        from app.domains.vendors.models import Vendor, VendorProduct
-        from app.domains.tenants.models import BusinessUnit
-
-        q = (
-            select(
-                Vendor.vendor_name,
-                VendorProduct.product_name,
-                BusinessUnit.unit_name,
-                Subscription.subscription_status,
-                Subscription.annual_cost,
-                Subscription.currency_code,
-                Subscription.licensed_seats,
-                Subscription.actual_users,
-                Subscription.start_date,
-                Subscription.end_date,
-            )
-            .join(Contract, Subscription.contract_id == Contract.contract_id)
-            .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-            .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
-            .where(Subscription.deleted_at.is_(None))
-            .order_by(Vendor.vendor_name, VendorProduct.product_name)
-        )
-        if bu_ids is not None:
-            q = q.where(Subscription.business_unit_id.in_(bu_ids))
-        result = await session.execute(q)
-        rows = result.all()
+        rows = await repo.get_subscription_list_rows(session, bu_ids=bu_ids)
         subscriptions = [
             {
-                "vendor_name": r[0],
-                "product_name": r[1],
-                "business_unit": r[2],
-                "status": r[3].value if hasattr(r[3], "value") else str(r[3]),
-                "annual_cost": r[4],
-                "currency": r[5],
-                "licensed_seats": r[6],
-                "actual_users": r[7],
-                "start_date": str(r[8]) if r[8] else "",
-                "end_date": str(r[9]) if r[9] else "",
+                "vendor_name": r.vendor_name,
+                "product_name": r.product_name,
+                "business_unit": r.unit_name,
+                "status": r.subscription_status.value if hasattr(r.subscription_status, "value") else str(r.subscription_status),
+                "annual_cost": r.annual_cost,
+                "currency": r.currency_code,
+                "licensed_seats": r.licensed_seats,
+                "actual_users": r.actual_users,
+                "start_date": str(r.start_date) if r.start_date else "",
+                "end_date": str(r.end_date) if r.end_date else "",
             }
             for r in rows
         ]
         return {"subscriptions": subscriptions}
 
     if report_type == ReportType.RENEWAL_CALENDAR:
-        from sqlalchemy import select
-        from app.domains.contracts.models import Contract, Subscription
-        from app.domains.vendors.models import Vendor
-
-        q = (
-            select(
-                Contract.contract_reference,
-                Vendor.vendor_name,
-                Contract.contract_status,
-                Contract.contract_end_date,
-                Contract.annual_contract_value,
-                Contract.currency_code,
-                Contract.auto_renewal,
-                Contract.notice_period_days,
-                Contract.notice_deadline_date,
-            )
-            .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
-            .where(
-                Contract.deleted_at.is_(None),
-                Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
-            )
-            .order_by(Contract.contract_end_date.asc())
-        )
-        if bu_ids is not None:
-            # Filter contracts that have subscriptions in the user's BU scope
-            q = q.where(
-                Contract.contract_id.in_(
-                    select(Subscription.contract_id).where(
-                        Subscription.business_unit_id.in_(bu_ids),
-                        Subscription.deleted_at.is_(None),
-                    )
-                )
-            )
-        result = await session.execute(q)
-        rows = result.all()
+        rows = await repo.get_renewal_calendar_rows(session, bu_ids=bu_ids)
         contracts = [
             {
-                "reference": r[0] or "",
-                "vendor_name": r[1],
-                "status": r[2].value if hasattr(r[2], "value") else str(r[2]),
-                "end_date": str(r[3]) if r[3] else "",
-                "annual_value": r[4] or Decimal("0"),
-                "currency": r[5] or "",
-                "auto_renewal": bool(r[6]),
-                "notice_days": r[7],
-                "notice_deadline": str(r[8]) if r[8] else "",
+                "reference": r.contract_reference or "",
+                "vendor_name": r.vendor_name,
+                "status": r.contract_status.value if hasattr(r.contract_status, "value") else str(r.contract_status),
+                "end_date": str(r.contract_end_date) if r.contract_end_date else "",
+                "annual_value": r.annual_contract_value or Decimal("0"),
+                "currency": r.currency_code or "",
+                "auto_renewal": bool(r.auto_renewal),
+                "notice_days": r.notice_period_days,
+                "notice_deadline": str(r.notice_deadline_date) if r.notice_deadline_date else "",
             }
             for r in rows
         ]
@@ -1057,46 +905,20 @@ async def _build_pdf_context(
 
     if report_type == ReportType.OVERLAP_ANALYSIS:
         # Overlap analysis is intentionally unscoped (cross-BU by design)
-        from sqlalchemy import select
-        from app.domains.overlaps.models import OverlapAnalysis
-        from app.domains.vendors.models import VendorProduct
-
-        product_a = VendorProduct.__table__.alias("product_a")
-        product_b = VendorProduct.__table__.alias("product_b")
-
-        q = (
-            select(
-                product_a.c.product_name.label("product_a_name"),
-                product_b.c.product_name.label("product_b_name"),
-                OverlapAnalysis.commodity_overlap_pct,
-                OverlapAnalysis.geography_overlap_pct,
-                OverlapAnalysis.datatype_overlap_pct,
-                OverlapAnalysis.composite_overlap_score,
-                OverlapAnalysis.overlap_severity,
-                OverlapAnalysis.combined_annual_cost,
-                OverlapAnalysis.potential_savings_low,
-                OverlapAnalysis.potential_savings_high,
-                OverlapAnalysis.is_excluded,
-            )
-            .join(product_a, OverlapAnalysis.product_a_id == product_a.c.product_id)
-            .join(product_b, OverlapAnalysis.product_b_id == product_b.c.product_id)
-            .order_by(OverlapAnalysis.composite_overlap_score.desc())
-        )
-        result = await session.execute(q)
-        rows = result.all()
+        rows = await repo.get_overlap_analysis_rows(session)
         overlaps = [
             {
-                "product_a_name": r[0],
-                "product_b_name": r[1],
-                "commodity_pct": r[2],
-                "geography_pct": r[3],
-                "datatype_pct": r[4],
-                "composite_score": r[5],
-                "severity": r[6].value if hasattr(r[6], "value") else str(r[6]),
-                "combined_cost": r[7] or Decimal("0"),
-                "savings_low": r[8] or Decimal("0"),
-                "savings_high": r[9] or Decimal("0"),
-                "is_excluded": bool(r[10]),
+                "product_a_name": r.product_a_name,
+                "product_b_name": r.product_b_name,
+                "commodity_pct": r.commodity_overlap_pct,
+                "geography_pct": r.geography_overlap_pct,
+                "datatype_pct": r.datatype_overlap_pct,
+                "composite_score": r.composite_overlap_score,
+                "severity": r.overlap_severity.value if hasattr(r.overlap_severity, "value") else str(r.overlap_severity),
+                "combined_cost": r.combined_annual_cost or Decimal("0"),
+                "savings_low": r.potential_savings_low or Decimal("0"),
+                "savings_high": r.potential_savings_high or Decimal("0"),
+                "is_excluded": bool(r.is_excluded),
             }
             for r in rows
         ]

@@ -9,14 +9,13 @@ from uuid import UUID
 
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import Subscription, SubscriptionDependency
-from app.domains.vendors.models import (
+from app.domains.vendors import service as vendor_service  # cross-domain service boundary
+from app.domains.vendors.models import (  # cross-domain JOIN dependency — repository-style queries only
     VendorProduct,
     ProductCapability,
-    ProductCommodityCoverage,
-    ProductGeographyCoverage,
-    ProductDatatypeCoverage,
 )
 from app.domains.overlaps.models import OverlapDimension
 from app.domains.overlaps.schemas import (
@@ -29,6 +28,7 @@ from app.shared.enums import (
     Criticality,
     DatatypeCoverageDepth,
     SubscriptionStatus,
+    SwitchingDifficulty,
 )
 from app.core.exceptions import EntityNotFound
 
@@ -127,10 +127,13 @@ async def compute_cancellation_impact(
         else Decimal(0)
     )
 
+    _vendor_id = subscription.product.vendor_id
+    _vendor_identity = await vendor_service.get_vendor_identity(session, _vendor_id)
     return CancellationImpactRead(
         subscription_id=subscription_id,
         product_name=subscription.product.product_name,
-        vendor_name=subscription.product.vendor.vendor_name,
+        vendor_name=_vendor_identity.vendor_name if _vendor_identity else "",
+        vendor_id=_vendor_id,
         coverage_items_lost=coverage_items_lost,
         coverage_items_degraded=coverage_items_degraded,
         coverage_items_maintained=coverage_items_maintained,
@@ -173,6 +176,7 @@ async def find_alternative_products(
     )
 
     # Step 3 & 4: Analyze and filter candidates
+    # Phase 2B: Use vendor_service for procurement intel and relationship scores
     alternatives = []
     for product in available_products:
         product_coverage = _extract_product_coverage_profile(product)
@@ -190,22 +194,51 @@ async def find_alternative_products(
                 session, subscription.product_id, product.product_id
             )
 
+            # Phase 2B: Enrich with vendor procurement intel and relationship score
+            procurement_intel = await vendor_service.get_vendor_procurement_intel(
+                session, product.vendor_id
+            )
+            rel_score = await vendor_service.get_latest_vendor_relationship_score(
+                session, product.vendor_id, tenant_id
+            )
+
             alternatives.append(
                 AlternativeProduct(
                     product_id=product.product_id,
                     product_name=product.product_name,
                     vendor_id=product.vendor_id,
-                    vendor_name=product.vendor.vendor_name,
+                    vendor_name=product.vendor_name,
                     coverage_match_pct=coverage_match_pct,
                     coverage_gap_pct=coverage_gap_pct,
                     estimated_annual_cost=estimated_cost,
                     capabilities_comparison=capabilities,
+                    typical_discount_range_low=(
+                        procurement_intel.typical_discount_range_low
+                        if procurement_intel else None
+                    ),
+                    typical_discount_range_high=(
+                        procurement_intel.typical_discount_range_high
+                        if procurement_intel else None
+                    ),
+                    switching_difficulty=(
+                        procurement_intel.switching_difficulty
+                        if procurement_intel else None
+                    ),
+                    relationship_score=(
+                        rel_score.overall_score if rel_score else None
+                    ),
                 )
             )
 
     # Step 5: Rank alternatives
+    # Phase 2B: Factor switching_difficulty into ranking — prefer vendors that are
+    # easier to switch TO (lower switching difficulty = better recommendation).
     alternatives.sort(
-        key=lambda x: (-x.coverage_match_pct, x.estimated_annual_cost or Decimal("999999"))
+        key=lambda x: (
+            -x.coverage_match_pct,
+            _switching_difficulty_order(x.switching_difficulty),
+            x.estimated_annual_cost or Decimal("999999"),
+        )
     )
 
     return AlternativeProductsRead(
@@ -241,13 +274,18 @@ async def _get_subscription_with_coverage(
     subscription_id: UUID,
     tenant_id: UUID,
 ) -> Subscription:
-    """Get subscription with product and all coverage relationships loaded."""
+    """Get subscription with product coverage relationships pre-loaded."""
     stmt = (
         select(Subscription)
         .where(
             Subscription.subscription_id == subscription_id,
             Subscription.tenant_id == tenant_id,
             Subscription.deleted_at.is_(None),
+        )
+        .options(
+            selectinload(Subscription.product).selectinload(VendorProduct.commodity_coverages),
+            selectinload(Subscription.product).selectinload(VendorProduct.geography_coverages),
+            selectinload(Subscription.product).selectinload(VendorProduct.datatype_coverages),
         )
     )
     result = await session.execute(stmt)
@@ -264,12 +302,20 @@ async def _get_other_active_subscriptions(
     tenant_id: UUID,
     exclude_subscription_id: UUID,
 ) -> list[Subscription]:
-    """Get all other active subscriptions for the tenant."""
-    stmt = select(Subscription).where(
-        Subscription.tenant_id == tenant_id,
-        Subscription.subscription_id != exclude_subscription_id,
-        Subscription.subscription_status == SubscriptionStatus.ACTIVE,
-        Subscription.deleted_at.is_(None),
+    """Get all other active subscriptions with coverage pre-loaded — prevents N+1."""
+    stmt = (
+        select(Subscription)
+        .where(
+            Subscription.tenant_id == tenant_id,
+            Subscription.subscription_id != exclude_subscription_id,
+            Subscription.subscription_status == SubscriptionStatus.ACTIVE,
+            Subscription.deleted_at.is_(None),
+        )
+        .options(
+            selectinload(Subscription.product).selectinload(VendorProduct.commodity_coverages),
+            selectinload(Subscription.product).selectinload(VendorProduct.geography_coverages),
+            selectinload(Subscription.product).selectinload(VendorProduct.datatype_coverages),
+        )
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
@@ -615,3 +661,21 @@ async def _compare_capabilities(
         "alternative_only": [c.value for c in alt_caps - current_caps],
         "shared": [c.value for c in current_caps & alt_caps],
     }
+
+
+# Phase 2B: Switching difficulty ordering for recommendation ranking
+_SWITCHING_DIFFICULTY_ORDER: dict[str, int] = {
+    SwitchingDifficulty.LOW.value: 1,
+    SwitchingDifficulty.MEDIUM.value: 2,
+    SwitchingDifficulty.HIGH.value: 3,
+    SwitchingDifficulty.VERY_HIGH.value: 4,
+}
+
+
+def _switching_difficulty_order(difficulty: str | None) -> int:
+    """Return numeric order for switching difficulty (lower = easier to switch to).
+
+    Unknown or None values sort last (highest order) so vendors with known
+    switching difficulty are preferred over unknowns.
+    """
+    return _SWITCHING_DIFFICULTY_ORDER.get(difficulty or "", 5)

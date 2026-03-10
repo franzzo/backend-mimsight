@@ -1,0 +1,254 @@
+"""Pydantic v2 schemas for all taxonomy dimensions."""
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from app.shared.schemas import ReadBaseModel
+
+
+# ─── Segment ─────────────────────────────────────────────────────────────────
+
+class TaxonomySegmentRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomySegmentCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomySegmentUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Subsegment ──────────────────────────────────────────────────────────────
+
+class TaxonomySubsegmentRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    segment_code: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomySubsegmentCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+    segment_code: str | None = None
+
+
+class TaxonomySubsegmentUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+    segment_code: str | None = None
+
+
+# ─── Taxonomy VendorType ─────────────────────────────────────────────────────
+
+class TaxonomyVendorTypeRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyVendorTypeCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyVendorTypeUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy ProductCategory ────────────────────────────────────────────────
+
+class TaxonomyProductCategoryRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyProductCategoryCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyProductCategoryUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy DeliveryMethod ─────────────────────────────────────────────────
+
+class TaxonomyDeliveryMethodRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyDeliveryMethodCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyDeliveryMethodUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy PricingModel ────────────────────────────────────────────────────
+
+class TaxonomyPricingModelRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyPricingModelCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyPricingModelUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Criticality ─────────────────────────────────────────────────────────────
+
+class TaxonomyCriticalityRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyCriticalityCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyCriticalityUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Embeddedness ─────────────────────────────────────────────────────────────
+
+class TaxonomyEmbeddednessRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyEmbeddednessCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyEmbeddednessUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy UsageContext ────────────────────────────────────────────────────
+
+class TaxonomyUsageContextRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyUsageContextCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyUsageContextUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None

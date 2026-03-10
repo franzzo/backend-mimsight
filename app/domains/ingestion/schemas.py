@@ -115,6 +115,26 @@ class LoadResult(BaseModel):
     bu_created: int = 0
     bu_updated: int = 0
     bu_skipped: int = 0
+    # Vendor catalog loading
+    vendors_created: int = 0
+    vendors_updated: int = 0
+    vendors_skipped: int = 0
+    # Product catalog loading
+    products_created: int = 0
+    products_updated: int = 0
+    products_skipped: int = 0
+    # Vendor switching conditions loading
+    conditions_created: int = 0
+    conditions_updated: int = 0
+    conditions_skipped: int = 0
+    # Product coverage loading
+    coverages_created: int = 0
+    coverages_updated: int = 0
+    coverages_skipped: int = 0
+    # Product capabilities loading
+    capabilities_created: int = 0
+    capabilities_updated: int = 0
+    capabilities_skipped: int = 0
     # Warnings across all loaded rows (informational — rows still loaded)
     warnings_count: int = 0
     # Rows skipped due to dedup or missing subscription

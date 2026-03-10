@@ -12,6 +12,7 @@ from app.shared.enums import (
     NegotiationEventType,
     OutcomeAssessment,
     PlaybookScenarioType,
+    SwitchingDifficulty,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -60,6 +61,31 @@ class NegotiationPlaybookRead(ReadBaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class VendorSwitchingConditionRef(ApiResponseModel):
+    """Switching difficulty condition reference for playbook detail."""
+    usage_context: str
+    switching_difficulty: SwitchingDifficulty
+    context_notes: str | None
+
+
+class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
+    """Playbook with embedded vendor procurement and market intelligence."""
+    # Procurement intel
+    typical_discount_range_low: Decimal | None = None
+    typical_discount_range_high: Decimal | None = None
+    typical_annual_uplift_low: Decimal | None = None
+    typical_annual_uplift_high: Decimal | None = None
+    negotiation_leverage_notes: str | None = None
+    procurement_leverage_notes: str | None = None
+    # Market intel
+    key_strengths: str | None = None
+    key_limitations: str | None = None
+    market_positioning: str | None = None
+    # Switching intel
+    switching_difficulty: SwitchingDifficulty | None = None
+    switching_difficulty_conditions: list[VendorSwitchingConditionRef] = []
 
 
 # ─── NegotiationEvent ────────────────────────────────────────────────────────
@@ -201,6 +227,7 @@ class LeverageEffectivenessRead(ApiResponseModel):
 class RenewalDecisionPackRead(ApiResponseModel):
     """Aggregated renewal decision data for a contract."""
     contract_id: UUID
+    vendor_id: UUID
     vendor_name: str | None
     contract_reference: str | None
     annual_contract_value: Decimal | None

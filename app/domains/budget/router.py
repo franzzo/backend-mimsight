@@ -118,9 +118,8 @@ async def list_forecasts(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """List spend forecast records for the tenant."""
-    from app.domains.budget import repository as repo
-    return await repo.list_forecasts(session, fiscal_year=fiscal_year)
+    """List spend forecast records enriched with vendor uplift band calibration."""
+    return await service.list_forecasts_enriched(session, fiscal_year=fiscal_year)
 
 
 @forecast_router.post("/generate", response_model=dict, status_code=200)

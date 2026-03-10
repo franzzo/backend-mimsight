@@ -13,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.contracts.models import (
     Contract,
     Subscription,
+    SubscriptionCostComponent,
     SubscriptionCostHistory,
 )
 from app.domains.renewals.models import RenewalMilestone
-from app.domains.vendors.models import Vendor, VendorProduct
+from app.domains.vendors.models import Vendor, VendorProduct  # cross-domain JOIN dependency
 from app.shared.enums import AlertStatus, CostChangeReason
 
 MILESTONE_SORT_COLUMNS = {
@@ -350,6 +351,27 @@ async def count_alternative_products(
         )
     )
     return result.scalar_one()
+
+
+async def get_max_discount_for_contract(
+    session: AsyncSession, contract_id: UUID
+) -> Decimal | None:
+    """Return the maximum discount_pct across cost components for a contract's subscriptions."""
+    sub_ids_q = (
+        select(Subscription.subscription_id)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    result = await session.execute(
+        select(func.max(SubscriptionCostComponent.discount_pct)).where(
+            SubscriptionCostComponent.subscription_id.in_(sub_ids_q),
+            SubscriptionCostComponent.deleted_at.is_(None),
+            SubscriptionCostComponent.discount_pct.isnot(None),
+        )
+    )
+    return result.scalar_one_or_none()
 
 
 # ─── Escalation tracking queries ────────────────────────────────────────────

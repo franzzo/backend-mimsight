@@ -112,10 +112,24 @@ class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
         return self.product_b.product_name if self.product_b else None
 
     @hybrid_property
+    def vendor_a_id(self) -> uuid.UUID | None:
+        """Denormalized vendor A ID via product A."""
+        if self.product_a and self.product_a.vendor:
+            return self.product_a.vendor.vendor_id
+        return None
+
+    @hybrid_property
     def vendor_b_name(self) -> str | None:
         """Denormalized vendor B name via product B."""
         if self.product_b and self.product_b.vendor:
             return self.product_b.vendor.vendor_name
+        return None
+
+    @hybrid_property
+    def vendor_b_id(self) -> uuid.UUID | None:
+        """Denormalized vendor B ID via product B."""
+        if self.product_b and self.product_b.vendor:
+            return self.product_b.vendor.vendor_id
         return None
 
 

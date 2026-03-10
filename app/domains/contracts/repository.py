@@ -20,6 +20,12 @@ from app.domains.contracts.models import (
     SubscriptionDependency,
     SubscriptionUserAssignment,
 )
+from app.domains.contracts.schemas import BUAllocationMatrixRead
+from app.domains.vendors.models import (  # cross-domain JOIN dependency
+    ProductCommodityCoverage,
+    Vendor,
+    VendorProduct,
+)
 
 CONTRACT_SORT_COLUMNS = {
     "contract_reference": Contract.contract_reference,
@@ -458,7 +464,7 @@ async def get_bu_allocation_matrix(
     tenant_id: UUID,
     *,
     commodity_category: str | None = None,
-) -> list[dict]:
+) -> list[BUAllocationMatrixRead]:
     """Get subscription × business unit allocation matrix, enriched with display metadata.
 
     Returns a flat list of (subscription × business_unit) pairs with subscription
@@ -477,7 +483,6 @@ async def get_bu_allocation_matrix(
         product_category
     """
     from app.domains.tenants.models import BusinessUnit
-    from app.domains.vendors.models import Vendor, VendorProduct
 
     stmt = (
         select(
@@ -531,7 +536,6 @@ async def get_bu_allocation_matrix(
 
     if commodity_category:
         from sqlalchemy import literal
-        from app.domains.vendors.models import ProductCommodityCoverage
         from app.shared.reference_data import Commodity, CommodityCategory
 
         commodity_filter = (
@@ -552,17 +556,17 @@ async def get_bu_allocation_matrix(
     rows = result.all()
 
     return [
-        {
-            "subscription_id": str(row.subscription_id),
-            "subscription_name": row.product_name,
-            "vendor_name": row.vendor_name,
-            "annual_cost": float(row.annual_cost),
-            "currency_code": row.currency_code,
-            "business_unit_id": str(row.business_unit_id),
-            "business_unit_name": row.business_unit_name,
-            "user_count": row.user_count,
-            "product_category": row.product_category.value,
-        }
+        BUAllocationMatrixRead(
+            subscription_id=str(row.subscription_id),
+            subscription_name=row.product_name,
+            vendor_name=row.vendor_name,
+            annual_cost=float(row.annual_cost),
+            currency_code=row.currency_code,
+            business_unit_id=str(row.business_unit_id),
+            business_unit_name=row.business_unit_name,
+            user_count=row.user_count,
+            product_category=row.product_category,
+        )
         for row in rows
     ]
 
@@ -876,6 +880,24 @@ async def get_cost_breakdown(
             ),
         )
         .order_by(SubscriptionCostComponent.component_type.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_discounted_cost_components_by_contract(
+    session: AsyncSession,
+    contract_id: UUID,
+) -> list[SubscriptionCostComponent]:
+    """Cost components with a discount_pct set, across all subscriptions of a contract."""
+    result = await session.execute(
+        select(SubscriptionCostComponent)
+        .join(Subscription, SubscriptionCostComponent.subscription_id == Subscription.subscription_id)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+            SubscriptionCostComponent.deleted_at.is_(None),
+            SubscriptionCostComponent.discount_pct.is_not(None),
+        )
     )
     return list(result.scalars().all())
 

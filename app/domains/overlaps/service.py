@@ -280,28 +280,18 @@ async def get_overlap(session: AsyncSession, overlap_id: UUID) -> OverlapAnalysi
 async def get_overlap_detail(
     session: AsyncSession, overlap_id: UUID
 ) -> "OverlapDetailRead":
-    """Return overlap with product/vendor names and coverage breakdown."""
-    from sqlalchemy import select as sa_select
+    """Return overlap with product/vendor names and coverage breakdown.
 
+    Phase 2B: Also returns product criticality, embeddedness, and capability comparison.
+    """
     from app.domains.overlaps.schemas import CoverageBreakdown, OverlapDetailRead, OverlapRead
-    from app.domains.vendors.models import VendorProduct
+    from app.domains.vendors import service as vendor_service
 
     overlap = await get_overlap(session, overlap_id)
 
-    # Load products for both sides
-    result_a = await session.execute(
-        sa_select(VendorProduct).where(
-            VendorProduct.product_id == overlap.product_a_id
-        )
-    )
-    product_a = result_a.scalar_one_or_none()
-
-    result_b = await session.execute(
-        sa_select(VendorProduct).where(
-            VendorProduct.product_id == overlap.product_b_id
-        )
-    )
-    product_b = result_b.scalar_one_or_none()
+    # Load products via vendor_service (cross-domain boundary compliant)
+    product_a = await repo.get_product_for_overlap(session, overlap.product_a_id)
+    product_b = await repo.get_product_for_overlap(session, overlap.product_b_id)
 
     # Build coverage breakdown from eagerly-loaded coverage relations
     coverage_breakdown = None
@@ -375,6 +365,27 @@ async def get_overlap_detail(
     # Resolve the immediately prior computation for this product pair (Gap 3 fix)
     previous_overlap_id = await repo.get_previous_overlap_id(session, overlap_id)
 
+    # Phase 2B: Fetch product criticality and embeddedness via vendor_service
+    product_a_criticality = await vendor_service.get_product_criticality(
+        session, overlap.product_a_id
+    )
+    product_b_criticality = await vendor_service.get_product_criticality(
+        session, overlap.product_b_id
+    )
+    product_a_embeddedness = await vendor_service.get_product_embeddedness(
+        session, overlap.product_a_id
+    )
+    product_b_embeddedness = await vendor_service.get_product_embeddedness(
+        session, overlap.product_b_id
+    )
+
+    # Phase 2B: Capability parity comparison between the two overlapping products
+    capabilities_comparison = None
+    if product_a and product_b:
+        capabilities_comparison = await repo.get_capability_comparison(
+            session, overlap.product_a_id, overlap.product_b_id
+        )
+
     # Build response dict from ORM model + calculated fields
     overlap_dict = OverlapRead.model_validate(overlap, from_attributes=True).model_dump()
     overlap_dict.update({
@@ -387,6 +398,11 @@ async def get_overlap_detail(
         "shared_data_types": shared_data_types,
         "coverage_breakdown": coverage_breakdown.model_dump() if coverage_breakdown else None,
         "previous_overlap_id": previous_overlap_id,
+        "product_a_criticality": product_a_criticality,
+        "product_b_criticality": product_b_criticality,
+        "product_a_embeddedness": product_a_embeddedness,
+        "product_b_embeddedness": product_b_embeddedness,
+        "capabilities_comparison": capabilities_comparison,
     })
 
     return OverlapDetailRead(**overlap_dict)
@@ -464,18 +480,13 @@ async def get_overlap_trend(
 
     overlaps = await repo.get_overlap_history(session, product_a_id, product_b_id, tenant_id)
 
-    # Get product names for response
-    from app.domains.vendors.models import VendorProduct
-
-    product_a_result = await session.execute(
-        sa_select(VendorProduct).where(VendorProduct.product_id == product_a_id)
-    )
-    product_a = product_a_result.scalar_one_or_none()
-
-    product_b_result = await session.execute(
-        sa_select(VendorProduct).where(VendorProduct.product_id == product_b_id)
-    )
-    product_b = product_b_result.scalar_one_or_none()
+    # Get product names from the first overlap's hybrid properties (avoids
+    # cross-domain VendorProduct import — Phase 2B coupling fix)
+    product_a_name: str | None = None
+    product_b_name: str | None = None
+    if overlaps:
+        product_a_name = overlaps[0].product_a_name
+        product_b_name = overlaps[0].product_b_name
 
     trend_points = [
         OverlapTrendPoint(
@@ -491,8 +502,8 @@ async def get_overlap_trend(
     return OverlapTrendRead(
         product_a_id=product_a_id,
         product_b_id=product_b_id,
-        product_a_name=product_a.product_name if product_a else None,
-        product_b_name=product_b.product_name if product_b else None,
+        product_a_name=product_a_name,
+        product_b_name=product_b_name,
         trend_points=trend_points,
     )
 

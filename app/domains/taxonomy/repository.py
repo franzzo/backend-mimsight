@@ -1,0 +1,528 @@
+"""Repository layer for all taxonomy dimensions. All SQL lives here."""
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domains.taxonomy.models import (
+    TaxonomyCriticality,
+    TaxonomyDeliveryMethod,
+    TaxonomyEmbeddedness,
+    TaxonomyPricingModel,
+    TaxonomyProductCategory,
+    TaxonomySegment,
+    TaxonomySubsegment,
+    TaxonomyUsageContext,
+    TaxonomyVendorType,
+)
+
+
+# ─── Generic helpers ─────────────────────────────────────────────────────────
+
+async def validate_codes_exist(
+    session: AsyncSession,
+    model_class,
+    codes: list[str],
+) -> list[str]:
+    """Return which codes do NOT exist as active rows in model_class.
+
+    Used by vendor/product service layer for input validation.
+    """
+    if not codes:
+        return []
+    result = await session.execute(
+        select(model_class.code).where(
+            model_class.code.in_(codes),
+            model_class.is_active.is_(True),
+            model_class.deleted_at.is_(None),
+        )
+    )
+    found = set(result.scalars().all())
+    return [c for c in codes if c not in found]
+
+
+# ─── TaxonomySegment ─────────────────────────────────────────────────────────
+
+async def list_segments(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomySegment]:
+    q = select(TaxonomySegment).where(TaxonomySegment.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomySegment.is_active.is_(True))
+    q = q.order_by(TaxonomySegment.display_order, TaxonomySegment.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_segment_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomySegment | None:
+    result = await session.execute(
+        select(TaxonomySegment).where(
+            TaxonomySegment.code == code,
+            TaxonomySegment.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_segment_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomySegment | None:
+    result = await session.execute(
+        select(TaxonomySegment).where(
+            TaxonomySegment.id == id,
+            TaxonomySegment.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_segment(
+    session: AsyncSession, obj: TaxonomySegment
+) -> TaxonomySegment:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_segment(
+    session: AsyncSession, obj: TaxonomySegment, data: dict
+) -> TaxonomySegment:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomySubsegment ──────────────────────────────────────────────────────
+
+async def list_subsegments(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomySubsegment]:
+    q = select(TaxonomySubsegment).where(TaxonomySubsegment.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomySubsegment.is_active.is_(True))
+    q = q.order_by(TaxonomySubsegment.display_order, TaxonomySubsegment.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_subsegment_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomySubsegment | None:
+    result = await session.execute(
+        select(TaxonomySubsegment).where(
+            TaxonomySubsegment.code == code,
+            TaxonomySubsegment.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_subsegment_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomySubsegment | None:
+    result = await session.execute(
+        select(TaxonomySubsegment).where(
+            TaxonomySubsegment.id == id,
+            TaxonomySubsegment.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_subsegment(
+    session: AsyncSession, obj: TaxonomySubsegment
+) -> TaxonomySubsegment:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_subsegment(
+    session: AsyncSession, obj: TaxonomySubsegment, data: dict
+) -> TaxonomySubsegment:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyVendorType ──────────────────────────────────────────────────────
+
+async def list_vendor_types(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyVendorType]:
+    q = select(TaxonomyVendorType).where(TaxonomyVendorType.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyVendorType.is_active.is_(True))
+    q = q.order_by(TaxonomyVendorType.display_order, TaxonomyVendorType.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_vendor_type_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyVendorType | None:
+    result = await session.execute(
+        select(TaxonomyVendorType).where(
+            TaxonomyVendorType.code == code,
+            TaxonomyVendorType.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_vendor_type_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyVendorType | None:
+    result = await session.execute(
+        select(TaxonomyVendorType).where(
+            TaxonomyVendorType.id == id,
+            TaxonomyVendorType.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_vendor_type(
+    session: AsyncSession, obj: TaxonomyVendorType
+) -> TaxonomyVendorType:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_vendor_type(
+    session: AsyncSession, obj: TaxonomyVendorType, data: dict
+) -> TaxonomyVendorType:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyProductCategory ─────────────────────────────────────────────────
+
+async def list_product_categories(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyProductCategory]:
+    q = select(TaxonomyProductCategory).where(TaxonomyProductCategory.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyProductCategory.is_active.is_(True))
+    q = q.order_by(TaxonomyProductCategory.display_order, TaxonomyProductCategory.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_product_category_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyProductCategory | None:
+    result = await session.execute(
+        select(TaxonomyProductCategory).where(
+            TaxonomyProductCategory.code == code,
+            TaxonomyProductCategory.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_product_category_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyProductCategory | None:
+    result = await session.execute(
+        select(TaxonomyProductCategory).where(
+            TaxonomyProductCategory.id == id,
+            TaxonomyProductCategory.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_product_category(
+    session: AsyncSession, obj: TaxonomyProductCategory
+) -> TaxonomyProductCategory:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_product_category(
+    session: AsyncSession, obj: TaxonomyProductCategory, data: dict
+) -> TaxonomyProductCategory:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyDeliveryMethod ───────────────────────────────────────────────────
+
+async def list_delivery_methods(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyDeliveryMethod]:
+    q = select(TaxonomyDeliveryMethod).where(TaxonomyDeliveryMethod.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyDeliveryMethod.is_active.is_(True))
+    q = q.order_by(TaxonomyDeliveryMethod.display_order, TaxonomyDeliveryMethod.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_delivery_method_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyDeliveryMethod | None:
+    result = await session.execute(
+        select(TaxonomyDeliveryMethod).where(
+            TaxonomyDeliveryMethod.code == code,
+            TaxonomyDeliveryMethod.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_delivery_method_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyDeliveryMethod | None:
+    result = await session.execute(
+        select(TaxonomyDeliveryMethod).where(
+            TaxonomyDeliveryMethod.id == id,
+            TaxonomyDeliveryMethod.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_delivery_method(
+    session: AsyncSession, obj: TaxonomyDeliveryMethod
+) -> TaxonomyDeliveryMethod:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_delivery_method(
+    session: AsyncSession, obj: TaxonomyDeliveryMethod, data: dict
+) -> TaxonomyDeliveryMethod:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyPricingModel ─────────────────────────────────────────────────────
+
+async def list_pricing_models(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyPricingModel]:
+    q = select(TaxonomyPricingModel).where(TaxonomyPricingModel.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyPricingModel.is_active.is_(True))
+    q = q.order_by(TaxonomyPricingModel.display_order, TaxonomyPricingModel.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_pricing_model_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyPricingModel | None:
+    result = await session.execute(
+        select(TaxonomyPricingModel).where(
+            TaxonomyPricingModel.code == code,
+            TaxonomyPricingModel.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_pricing_model_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyPricingModel | None:
+    result = await session.execute(
+        select(TaxonomyPricingModel).where(
+            TaxonomyPricingModel.id == id,
+            TaxonomyPricingModel.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_pricing_model(
+    session: AsyncSession, obj: TaxonomyPricingModel
+) -> TaxonomyPricingModel:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_pricing_model(
+    session: AsyncSession, obj: TaxonomyPricingModel, data: dict
+) -> TaxonomyPricingModel:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyCriticality ──────────────────────────────────────────────────────
+
+async def list_criticalities(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyCriticality]:
+    q = select(TaxonomyCriticality).where(TaxonomyCriticality.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyCriticality.is_active.is_(True))
+    q = q.order_by(TaxonomyCriticality.display_order, TaxonomyCriticality.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_criticality_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyCriticality | None:
+    result = await session.execute(
+        select(TaxonomyCriticality).where(
+            TaxonomyCriticality.code == code,
+            TaxonomyCriticality.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_criticality_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyCriticality | None:
+    result = await session.execute(
+        select(TaxonomyCriticality).where(
+            TaxonomyCriticality.id == id,
+            TaxonomyCriticality.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_criticality(
+    session: AsyncSession, obj: TaxonomyCriticality
+) -> TaxonomyCriticality:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_criticality(
+    session: AsyncSession, obj: TaxonomyCriticality, data: dict
+) -> TaxonomyCriticality:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyEmbeddedness ─────────────────────────────────────────────────────
+
+async def list_embeddedness_indicators(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyEmbeddedness]:
+    q = select(TaxonomyEmbeddedness).where(TaxonomyEmbeddedness.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyEmbeddedness.is_active.is_(True))
+    q = q.order_by(TaxonomyEmbeddedness.display_order, TaxonomyEmbeddedness.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_embeddedness_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyEmbeddedness | None:
+    result = await session.execute(
+        select(TaxonomyEmbeddedness).where(
+            TaxonomyEmbeddedness.code == code,
+            TaxonomyEmbeddedness.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_embeddedness_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyEmbeddedness | None:
+    result = await session.execute(
+        select(TaxonomyEmbeddedness).where(
+            TaxonomyEmbeddedness.id == id,
+            TaxonomyEmbeddedness.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_embeddedness(
+    session: AsyncSession, obj: TaxonomyEmbeddedness
+) -> TaxonomyEmbeddedness:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_embeddedness(
+    session: AsyncSession, obj: TaxonomyEmbeddedness, data: dict
+) -> TaxonomyEmbeddedness:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj
+
+
+# ─── TaxonomyUsageContext ─────────────────────────────────────────────────────
+
+async def list_usage_contexts(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyUsageContext]:
+    q = select(TaxonomyUsageContext).where(TaxonomyUsageContext.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyUsageContext.is_active.is_(True))
+    q = q.order_by(TaxonomyUsageContext.display_order, TaxonomyUsageContext.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_usage_context_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyUsageContext | None:
+    result = await session.execute(
+        select(TaxonomyUsageContext).where(
+            TaxonomyUsageContext.code == code,
+            TaxonomyUsageContext.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_usage_context_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyUsageContext | None:
+    result = await session.execute(
+        select(TaxonomyUsageContext).where(
+            TaxonomyUsageContext.id == id,
+            TaxonomyUsageContext.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_usage_context(
+    session: AsyncSession, obj: TaxonomyUsageContext
+) -> TaxonomyUsageContext:
+    session.add(obj)
+    await session.flush()
+    return obj
+
+
+async def update_usage_context(
+    session: AsyncSession, obj: TaxonomyUsageContext, data: dict
+) -> TaxonomyUsageContext:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    await session.refresh(obj)
+    return obj

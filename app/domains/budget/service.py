@@ -16,6 +16,7 @@ from app.domains.budget.schemas import (
     BudgetVsActualRead,
     BudgetVarianceByBuRead,
     ChargebackLineRead,
+    SpendForecastRead,
 )
 from app.shared.enums import ConfidenceLevel, ForecastBasis
 
@@ -320,6 +321,96 @@ async def generate_forecasts(
         count += 1
 
     return count
+
+
+async def list_forecasts_enriched(
+    session: AsyncSession,
+    fiscal_year: int | None = None,
+) -> list[SpendForecastRead]:
+    """List spend forecasts enriched with vendor uplift band calibration.
+
+    For each forecast, computes the projected annual increase vs. the
+    subscription's current annual_cost and compares it against the
+    vendor's typical_annual_uplift_low/high band.
+    """
+    from app.domains.vendors import service as vendor_service
+    from app.domains.vendors.schemas import VendorProcurementIntelRef
+
+    forecasts = await repository.list_forecasts(session, fiscal_year=fiscal_year)
+    if not forecasts:
+        return []
+
+    # Collect unique vendor_ids and batch-fetch procurement intel
+    vendor_ids: set[uuid.UUID] = set()
+    for f in forecasts:
+        vid = f.vendor_id
+        if vid:
+            vendor_ids.add(vid)
+
+    vendor_intel: dict[uuid.UUID, VendorProcurementIntelRef] = {}
+    for vid in vendor_ids:
+        intel = await vendor_service.get_vendor_procurement_intel(session, vid)
+        if intel:
+            vendor_intel[vid] = intel
+
+    enriched: list[SpendForecastRead] = []
+    for f in forecasts:
+        dto = SpendForecastRead.model_validate(f)
+
+        vid = f.vendor_id
+        if vid and vid in vendor_intel:
+            intel = vendor_intel[vid]
+            dto = dto.model_copy(update={
+                "vendor_annual_uplift_low": intel.typical_annual_uplift_low,
+                "vendor_annual_uplift_high": intel.typical_annual_uplift_high,
+            })
+
+            # Compute projected increase % from subscription base cost
+            base_cost = (
+                float(f.subscription.annual_cost)
+                if f.subscription and f.subscription.annual_cost
+                else 0.0
+            )
+            if base_cost > 0:
+                increase_pct = round(
+                    (float(f.forecast_amount) - base_cost) / base_cost * 100, 2
+                )
+                warning = _compute_uplift_warning(
+                    increase_pct,
+                    intel.typical_annual_uplift_low,
+                    intel.typical_annual_uplift_high,
+                )
+                dto = dto.model_copy(update={
+                    "projected_annual_increase_pct": increase_pct,
+                    "uplift_deviation_warning": warning,
+                })
+
+        enriched.append(dto)
+
+    return enriched
+
+
+def _compute_uplift_warning(
+    increase_pct: float,
+    uplift_low: Decimal | None,
+    uplift_high: Decimal | None,
+) -> str | None:
+    """Compare projected increase against vendor uplift band."""
+    if uplift_low is None or uplift_high is None:
+        return None
+    low = float(uplift_low)
+    high = float(uplift_high)
+    if increase_pct > high:
+        return (
+            f"Projected increase ({increase_pct}%) exceeds vendor's "
+            f"typical uplift band ({low}%–{high}%)"
+        )
+    if increase_pct < low:
+        return (
+            f"Projected increase ({increase_pct}%) is below vendor's "
+            f"typical uplift band ({low}%–{high}%)"
+        )
+    return None
 
 
 async def get_forecast_with_scenario(

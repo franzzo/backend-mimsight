@@ -22,9 +22,11 @@ from app.domains.negotiation.schemas import (
     NegotiationEventUpdate,
     NegotiationOutcomeCreate,
     NegotiationPlaybookCreate,
+    NegotiationPlaybookDetailRead,
     NegotiationPlaybookUpdate,
     RenewalDecisionPackRead,
     VendorNegotiationSummary,
+    VendorSwitchingConditionRef,
 )
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import BatnaStrength, ClauseType, Criticality, OutcomeAssessment
@@ -288,6 +290,67 @@ async def get_playbook(
     return playbook
 
 
+async def get_playbook_detail(
+    session: AsyncSession, playbook_id: UUID, current_user: CurrentUser
+) -> NegotiationPlaybookDetailRead:
+    """Return a playbook enriched with vendor procurement and market intelligence."""
+    from app.domains.vendors import service as vendor_service
+
+    playbook = await get_playbook(session, playbook_id, current_user)
+
+    # Start with base playbook fields
+    detail_data: dict = {
+        "playbook_id": playbook.playbook_id,
+        "tenant_id": playbook.tenant_id,
+        "vendor_id": playbook.vendor_id,
+        "vendor_name": playbook.vendor_name,
+        "scenario_type": playbook.scenario_type,
+        "playbook_name": playbook.playbook_name,
+        "description": playbook.description,
+        "is_template": playbook.is_template,
+        "steps": playbook.steps,
+        "is_active": playbook.is_active,
+        "created_at": playbook.created_at,
+        "updated_at": playbook.updated_at,
+    }
+
+    # Enrich with vendor intelligence when vendor_id is present
+    if playbook.vendor_id:
+        procurement_intel = await vendor_service.get_vendor_procurement_intel(
+            session, playbook.vendor_id
+        )
+        if procurement_intel:
+            detail_data["typical_discount_range_low"] = procurement_intel.typical_discount_range_low
+            detail_data["typical_discount_range_high"] = procurement_intel.typical_discount_range_high
+            detail_data["typical_annual_uplift_low"] = procurement_intel.typical_annual_uplift_low
+            detail_data["typical_annual_uplift_high"] = procurement_intel.typical_annual_uplift_high
+            detail_data["negotiation_leverage_notes"] = procurement_intel.negotiation_leverage_notes
+            detail_data["procurement_leverage_notes"] = procurement_intel.procurement_leverage_notes
+            detail_data["switching_difficulty"] = procurement_intel.switching_difficulty
+
+        market_intel = await vendor_service.get_vendor_market_intel(
+            session, playbook.vendor_id
+        )
+        if market_intel:
+            detail_data["key_strengths"] = market_intel.key_strengths
+            detail_data["key_limitations"] = market_intel.key_limitations
+            detail_data["market_positioning"] = market_intel.market_positioning
+
+        switching_conditions = await vendor_service.get_vendor_switching_conditions(
+            session, playbook.vendor_id
+        )
+        detail_data["switching_difficulty_conditions"] = [
+            VendorSwitchingConditionRef(
+                usage_context=c.usage_context,
+                switching_difficulty=c.switching_difficulty,
+                context_notes=c.context_notes,
+            )
+            for c in switching_conditions
+        ]
+
+    return NegotiationPlaybookDetailRead(**detail_data)
+
+
 async def get_system_templates(
     session: AsyncSession, current_user: CurrentUser
 ) -> list[NegotiationPlaybook]:
@@ -457,6 +520,7 @@ async def create_event(
     current_user: CurrentUser,
 ) -> NegotiationEvent:
     from app.domains.contracts.models import Contract
+    from app.domains.vendors import service as vendor_service
 
     # Guard: contract must belong to the current tenant.
     contract_result = await session.execute(
@@ -466,28 +530,31 @@ async def create_event(
             Contract.deleted_at.is_(None),
         )
     )
-    if not contract_result.scalar_one_or_none():
+    contract = contract_result.scalar_one_or_none()
+    if not contract:
         raise EntityNotFound("Contract", contract_id)
 
     # Guard: vendor_contact_id must belong to the current tenant to prevent
     # cross-tenant data leakage via the selectin-loaded vendor_contact relationship.
     if data.vendor_contact_id is not None:
-        from app.domains.vendors.models import VendorContact
-        contact_result = await session.execute(
-            select(VendorContact).where(
-                VendorContact.contact_id == data.vendor_contact_id,
-                VendorContact.tenant_id == current_user.tenant_id,
-                VendorContact.deleted_at.is_(None),
-            )
+        # Raises EntityNotFound if contact doesn't exist or belongs to another tenant
+        await vendor_service.get_vendor_contact(session, data.vendor_contact_id, current_user)
+
+    # Auto-select primary contact when vendor_contact_id is not provided
+    # and the contract has an associated vendor.
+    event_data = data.model_dump()
+    if data.vendor_contact_id is None and contract.vendor_id is not None:
+        primary_contact = await vendor_service.get_primary_contact(
+            session, contract.vendor_id, current_user
         )
-        if not contact_result.scalar_one_or_none():
-            raise EntityNotFound("VendorContact", data.vendor_contact_id)
+        if primary_contact:
+            event_data["vendor_contact_id"] = primary_contact.contact_id
 
     event = NegotiationEvent(
         tenant_id=current_user.tenant_id,
         contract_id=contract_id,
         conducted_by=current_user.user_id,
-        **data.model_dump(),
+        **event_data,
     )
     event = await repo.create_event(session, event)
     await write_audit_log(
@@ -597,22 +664,16 @@ async def get_vendor_negotiation_summary(
     current_user: CurrentUser,
 ) -> VendorNegotiationSummary:
     """Summarise all negotiation outcomes for a vendor."""
-    from app.domains.vendors.models import Vendor
+    from app.domains.vendors import service as vendor_service
 
-    vendor_result = await session.execute(
-        select(Vendor).where(
-            Vendor.vendor_id == vendor_id,
-            Vendor.deleted_at.is_(None),
-        )
-    )
-    vendor = vendor_result.scalar_one_or_none()
-    if not vendor:
+    vendor_ref = await vendor_service.get_vendor_identity(session, vendor_id)
+    if not vendor_ref:
         raise EntityNotFound("Vendor", vendor_id)
 
     outcomes = await repo.get_vendor_negotiation_outcomes(
         session, current_user.tenant_id, vendor_id
     )
-    vendor_name = vendor.vendor_name
+    vendor_name = vendor_ref.vendor_name
     total = len(outcomes)
     discounts = [
         float(o.discount_from_ask_pct)
@@ -882,7 +943,7 @@ async def get_renewal_decision_pack(
 ) -> RenewalDecisionPackRead:
     """Aggregate all relevant data for a contract renewal decision."""
     from app.domains.contracts.models import Contract
-    from app.domains.vendors.models import VendorRelationshipScore
+    from app.domains.vendors import service as vendor_service
     from app.domains.overlaps.models import OverlapAnalysis
     from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 
@@ -901,17 +962,10 @@ async def get_renewal_decision_pack(
     product_ids = [sub.product_id for sub in (contract.subscriptions or [])]
     sub_ids = [sub.subscription_id for sub in (contract.subscriptions or [])]
 
-    # Latest relationship score for vendor
-    latest_score_result = await session.execute(
-        select(VendorRelationshipScore)
-        .where(
-            VendorRelationshipScore.tenant_id == current_user.tenant_id,
-            VendorRelationshipScore.vendor_id == contract.vendor_id,
-        )
-        .order_by(VendorRelationshipScore.assessment_date.desc())
-        .limit(1)
+    # Latest relationship score for vendor (cross-domain service call)
+    latest_score = await vendor_service.get_latest_vendor_relationship_score(
+        session, contract.vendor_id, current_user.tenant_id
     )
-    latest_score = latest_score_result.scalar_one_or_none()
 
     # Count overlaps involving this contract's products
     overlap_count = 0
@@ -962,13 +1016,14 @@ async def get_renewal_decision_pack(
 
     return RenewalDecisionPackRead(
         contract_id=contract_id,
+        vendor_id=contract.vendor_id,
         vendor_name=contract.vendor_name,
         contract_reference=contract.contract_reference,
         annual_contract_value=contract.annual_contract_value,
         contract_end_date=contract.contract_end_date,
         notice_deadline_date=contract.notice_deadline_date,
         latest_relationship_score=latest_score.overall_score if latest_score else None,
-        strategic_importance=latest_score.strategic_importance.value if latest_score else None,
+        strategic_importance=latest_score.strategic_importance if latest_score else None,
         overlap_count=overlap_count,
         scenario_count=scenario_count,
         negotiation_event_count=event_count,

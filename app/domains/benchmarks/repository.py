@@ -16,6 +16,11 @@ from app.domains.benchmarks.models import (
     TenantBenchmarkProfile,
 )
 from app.domains.benchmarks.utils import _percentile  # re-exported; implementation lives in utils.py
+from app.domains.vendors.models import (
+    ProductCommodityCoverage,
+    ProductGeographyCoverage,
+    VendorProduct,
+)  # cross-domain JOIN dependency
 
 
 # ─── TenantBenchmarkProfile ──────────────────────────────────────────────────
@@ -226,8 +231,6 @@ async def get_aggregates_by_vendor(
 
     Uses a sub-query to pick the most recent aggregate per product_id.
     """
-    from app.domains.vendors.models import VendorProduct  # noqa: avoid circular
-
     # Subquery: most recent aggregate per product
     latest_sub = (
         select(
@@ -265,6 +268,84 @@ async def get_all_benchmarked_product_ids(session: AsyncSession) -> list[UUID]:
         )
         .distinct()
     )
+    return list(result.scalars().all())
+
+
+async def get_product_coverage_counts(
+    session: AsyncSession, product_id: UUID
+) -> tuple[int, int]:
+    """Return (commodity_count, geography_count) for a product.
+
+    Used by service layer for per-coverage-unit cost normalisation.
+    Vendor model imports are top-level (cross-domain JOIN dependency).
+    """
+    commodity_count_result = await session.execute(
+        select(func.count(ProductCommodityCoverage.id)).where(
+            ProductCommodityCoverage.product_id == product_id,
+            ProductCommodityCoverage.deleted_at.is_(None),
+        )
+    )
+    commodity_count = commodity_count_result.scalar_one() or 0
+
+    geo_count_result = await session.execute(
+        select(func.count(ProductGeographyCoverage.id)).where(
+            ProductGeographyCoverage.product_id == product_id,
+            ProductGeographyCoverage.deleted_at.is_(None),
+        )
+    )
+    geo_count = geo_count_result.scalar_one() or 0
+
+    return commodity_count, geo_count
+
+
+async def get_aggregates_by_vendor_filtered(
+    session: AsyncSession,
+    vendor_id: UUID,
+    product_criticality: str | None = None,
+    pricing_model: str | None = None,
+) -> list[BenchmarkAggregate]:
+    """Return latest aggregate per product for a vendor, optionally filtered.
+
+    When product_criticality is provided, only products matching that criticality
+    level are included — allowing benchmarking CRITICAL products separately from
+    STANDARD products.
+
+    When pricing_model is provided, only products matching that pricing model
+    are included — segmenting benchmarks by pricing structure
+    (e.g. PER_TERMINAL vs PER_ENTERPRISE).
+    """
+    # Subquery: most recent aggregate per product
+    latest_sub = (
+        select(
+            BenchmarkAggregate.product_id,
+            func.max(BenchmarkAggregate.computed_at).label("max_computed_at"),
+        )
+        .where(BenchmarkAggregate.contributor_count >= MIN_CONTRIBUTORS)
+        .group_by(BenchmarkAggregate.product_id)
+        .subquery()
+    )
+
+    query = (
+        select(BenchmarkAggregate)
+        .join(
+            latest_sub,
+            (BenchmarkAggregate.product_id == latest_sub.c.product_id)
+            & (BenchmarkAggregate.computed_at == latest_sub.c.max_computed_at),
+        )
+        .join(
+            VendorProduct,
+            BenchmarkAggregate.product_id == VendorProduct.product_id,
+        )
+        .where(VendorProduct.vendor_id == vendor_id)
+    )
+
+    if product_criticality is not None:
+        query = query.where(VendorProduct.product_criticality == product_criticality)
+
+    if pricing_model is not None:
+        query = query.where(VendorProduct.pricing_model == pricing_model)
+
+    result = await session.execute(query)
     return list(result.scalars().all())
 
 

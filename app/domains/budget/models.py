@@ -168,13 +168,32 @@ class SpendForecast(SoftDeleteMixin, TimestampMixin, TenantScopedMixin, Base):
 
     @hybrid_property
     def vendor_name(self) -> str | None:
-        """Denormalized vendor name via subscription → product → vendor."""
+        """Denormalized vendor name via subscription → product → vendor.
+
+        ORM traversal across domain boundaries is acceptable here —
+        hybrid properties on the model itself are the one allowed place.
+        """
         if (
             self.subscription
             and self.subscription.product
             and self.subscription.product.vendor
         ):
             return self.subscription.product.vendor.vendor_name
+        return None
+
+    @hybrid_property
+    def vendor_id(self) -> uuid.UUID | None:
+        """Denormalized vendor ID via subscription → product → vendor.
+
+        Same traversal chain as vendor_name. ORM traversal across domain
+        boundaries is acceptable in hybrid properties on the model itself.
+        """
+        if (
+            self.subscription
+            and self.subscription.product
+            and self.subscription.product.vendor
+        ):
+            return self.subscription.product.vendor.vendor_id
         return None
 
     @hybrid_property

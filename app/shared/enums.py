@@ -31,38 +31,14 @@ class BusinessUnitType(str, enum.Enum):
 
 # ─── Vendor ──────────────────────────────────────────────────────────────────
 
-class VendorType(str, enum.Enum):
-    PURE_PLAY_COMMODITY = "PURE_PLAY_COMMODITY"
-    PURE_PLAY_FINANCIAL = "PURE_PLAY_FINANCIAL"
-    MULTI_ASSET = "MULTI_ASSET"
-    NICHE_SPECIALIST = "NICHE_SPECIALIST"
-    EXCHANGE = "EXCHANGE"
-    ANALYTICS_PLATFORM = "ANALYTICS_PLATFORM"
+class SwitchingDifficulty(str, enum.Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    VERY_HIGH = "VERY_HIGH"
 
 
 # ─── Vendor Product ──────────────────────────────────────────────────────────
-
-class ProductCategory(str, enum.Enum):
-    PRICE_ASSESSMENT = "PRICE_ASSESSMENT"
-    MARKET_NEWS = "MARKET_NEWS"
-    ANALYTICS_PLATFORM = "ANALYTICS_PLATFORM"
-    DATA_FEED_API = "DATA_FEED_API"
-    RESEARCH_REPORTS = "RESEARCH_REPORTS"
-    INDEX_BENCHMARK = "INDEX_BENCHMARK"
-    FORECASTING = "FORECASTING"
-    CARGO_TRACKING = "CARGO_TRACKING"
-    TERMINAL_PLATFORM = "TERMINAL_PLATFORM"
-
-
-class DeliveryMethod(str, enum.Enum):
-    TERMINAL = "TERMINAL"
-    WEB_PLATFORM = "WEB_PLATFORM"
-    API = "API"
-    EXCEL_ADDIN = "EXCEL_ADDIN"
-    EMAIL_REPORT = "EMAIL_REPORT"
-    MOBILE_APP = "MOBILE_APP"
-    FTP = "FTP"
-
 
 class UpdateFrequency(str, enum.Enum):
     REAL_TIME = "REAL_TIME"
@@ -72,15 +48,6 @@ class UpdateFrequency(str, enum.Enum):
     MONTHLY = "MONTHLY"
     QUARTERLY = "QUARTERLY"
     AD_HOC = "AD_HOC"
-
-
-class PricingModel(str, enum.Enum):
-    PER_SEAT = "PER_SEAT"
-    ENTERPRISE_LICENSE = "ENTERPRISE_LICENSE"
-    PER_DATASET = "PER_DATASET"
-    PER_API_CALL = "PER_API_CALL"
-    TIERED = "TIERED"
-    BUNDLED = "BUNDLED"
 
 
 # ─── Product Coverage ────────────────────────────────────────────────────────
@@ -331,6 +298,11 @@ class TemplateType(str, enum.Enum):
     VENDOR_RELATIONSHIP_SCORES = "VENDOR_RELATIONSHIP_SCORES"
     CONTRACT_ENRICHMENT = "CONTRACT_ENRICHMENT"
     SUBSCRIPTION_DEPENDENCIES = "SUBSCRIPTION_DEPENDENCIES"
+    VENDOR_CATALOG = "VENDOR_CATALOG"
+    PRODUCT_CATALOG = "PRODUCT_CATALOG"
+    VENDOR_SWITCHING_CONDITIONS = "VENDOR_SWITCHING_CONDITIONS"
+    PRODUCT_COVERAGE = "PRODUCT_COVERAGE"
+    PRODUCT_CAPABILITIES = "PRODUCT_CAPABILITIES"
 
 
 class IngestionBatchStatus(str, enum.Enum):

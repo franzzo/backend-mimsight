@@ -38,10 +38,14 @@ class StructuredFormatter(jsonlogger.JsonFormatter):
         context = log_context.get({})
         log_record.update(context)
 
-        # Add exception info concisely (not full stack trace)
+        # Always capture exception type + message for filtering/alerting.
+        # For ERROR and above also include the full traceback so Railway logs
+        # contain enough information to diagnose the bug without local reproduction.
         if record.exc_info:
             log_record["error_type"] = record.exc_info[0].__name__
             log_record["error_msg"] = str(record.exc_info[1])
+            if record.levelno >= logging.ERROR:
+                log_record["traceback"] = self.formatException(record.exc_info)
 
 
 # ─── Custom Colored Console Formatter ────────────────────────────────────────

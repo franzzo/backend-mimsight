@@ -25,10 +25,15 @@ from app.domains.ingestion.loaders import (
     load_subscriptions,
     load_subscription_dependencies,
     load_usage_data,
+    load_vendor_catalog,
     load_vendor_contacts,
     load_vendor_notes,
+    load_product_catalog,
     load_user_assignments,
     load_vendor_relationship_scores,
+    load_vendor_switching_conditions,
+    load_product_coverage,
+    load_product_capabilities,
 )
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.parsers import parse_upload_bytes, validate_headers
@@ -36,19 +41,26 @@ from app.domains.ingestion.row_models import (
     ValidatedBusinessUnitRow,
     ValidatedContractEnrichmentRow,
     ValidatedCostUpdateRow,
+    ValidatedProductCatalogRow,
     ValidatedSubscriptionRow,
     ValidatedSubscriptionDependencyRow,
     ValidatedUsageDataRow,
+    ValidatedVendorCatalogRow,
     ValidatedVendorContactRow,
     ValidatedVendorNoteRow,
     ValidatedUserAssignmentRow,
     ValidatedVendorRelationshipScoreRow,
+    ValidatedVendorSwitchingConditionRow,
+    ValidatedProductCoverageRow,
+    ValidatedProductCapabilityRow,
 )
 from app.domains.ingestion.templates import (
     generate_template_csv,
     get_required_columns,
     get_template_headers,
 )
+from app.domains.ingestion.templates.base import TAXONOMY_TEMPLATE_FACTORIES
+from app.domains.taxonomy import repository as taxonomy_repo
 from app.domains.ingestion.validators import (
     validate_business_unit_rows,
     validate_contract_enrichment_rows,
@@ -59,7 +71,12 @@ from app.domains.ingestion.validators import (
     validate_vendor_contact_rows,
     validate_vendor_notes_rows,
     validate_user_assignment_rows,
+    validate_vendor_catalog_rows,
+    validate_product_catalog_rows,
     validate_vendor_relationship_score_rows,
+    validate_vendor_switching_condition_rows,
+    validate_product_coverage_rows,
+    validate_product_capability_rows,
 )
 from app.domains.tenants.models import TenantConfiguration
 from app.shared.audit import write_audit_log
@@ -102,6 +119,39 @@ async def _enqueue_arq_job(function_name: str, *args: object) -> None:
         await pool.enqueue_job(function_name, *args)
     finally:
         await pool.aclose()
+
+
+# ─── Taxonomy Helper ──────────────────────────────────────────────────────────
+
+
+async def _fetch_valid_taxonomy(
+    session: AsyncSession,
+    template_type: TemplateType,
+) -> dict[str, list[str]]:
+    """Fetch taxonomy codes needed for the given taxonomy-driven template.
+
+    Queries only the dimensions required by the template to minimise DB round-trips.
+    Returns a dict keyed by dimension name mapping to a list of active code strings.
+    """
+    taxonomy: dict[str, list[str]] = {}
+
+    if template_type == TemplateType.VENDOR_CATALOG:
+        taxonomy["vendor_types"] = [r.code for r in await taxonomy_repo.list_vendor_types(session)]
+        taxonomy["market_segments"] = [r.code for r in await taxonomy_repo.list_segments(session)]
+        taxonomy["pricing_models"] = [r.code for r in await taxonomy_repo.list_pricing_models(session)]
+
+    elif template_type == TemplateType.PRODUCT_CATALOG:
+        taxonomy["product_categories"] = [r.code for r in await taxonomy_repo.list_product_categories(session)]
+        taxonomy["delivery_methods"] = [r.code for r in await taxonomy_repo.list_delivery_methods(session)]
+        taxonomy["pricing_models"] = [r.code for r in await taxonomy_repo.list_pricing_models(session)]
+        taxonomy["product_criticalities"] = [r.code for r in await taxonomy_repo.list_criticalities(session)]
+        taxonomy["embeddedness_indicators"] = [r.code for r in await taxonomy_repo.list_embeddedness_indicators(session)]
+        taxonomy["vendor_subsegments"] = [r.code for r in await taxonomy_repo.list_subsegments(session)]
+
+    elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
+        taxonomy["usage_contexts"] = [r.code for r in await taxonomy_repo.list_usage_contexts(session)]
+
+    return taxonomy
 
 
 # ─── Template Download ────────────────────────────────────────────────────────
@@ -164,8 +214,21 @@ async def upload_and_validate(
         raise IngestionError("Uploaded file contains no data rows")
 
     # Validate headers
-    expected_headers = get_template_headers(template_type)
-    required_headers = get_required_columns(template_type)
+    # Taxonomy-driven templates (VENDOR_CATALOG, PRODUCT_CATALOG,
+    # VENDOR_SWITCHING_CONDITIONS) are NOT in TEMPLATE_REGISTRY — they live in
+    # TAXONOMY_TEMPLATE_FACTORIES and require live DB taxonomy values to build
+    # their column list. Calling get_template_headers / get_required_columns for
+    # these types raises KeyError, crashing the upload before the batch record
+    # is even created.
+    if template_type in TAXONOMY_TEMPLATE_FACTORIES:
+        valid_taxonomy = await _fetch_valid_taxonomy(session, template_type)
+        factory = TAXONOMY_TEMPLATE_FACTORIES[template_type]
+        columns, _ = factory(valid_taxonomy)
+        expected_headers = [c.name for c in columns]
+        required_headers = {c.name for c in columns if c.required}
+    else:
+        expected_headers = get_template_headers(template_type)
+        required_headers = get_required_columns(template_type)
     actual_headers = list(rows[0].keys())
     header_errors = validate_headers(actual_headers, expected_headers, required_headers)
     if header_errors:
@@ -223,6 +286,11 @@ async def upload_and_validate(
             | list[ValidatedVendorRelationshipScoreRow]
             | list[ValidatedContractEnrichmentRow]
             | list[ValidatedSubscriptionDependencyRow]
+            | list[ValidatedVendorCatalogRow]
+            | list[ValidatedProductCatalogRow]
+            | list[ValidatedVendorSwitchingConditionRow]
+            | list[ValidatedProductCoverageRow]
+            | list[ValidatedProductCapabilityRow]
         )
         errors: list[dict]
         try:
@@ -246,6 +314,16 @@ async def upload_and_validate(
                 validated_rows, errors = await validate_contract_enrichment_rows(session, rows)
             elif template_type == TemplateType.SUBSCRIPTION_DEPENDENCIES:
                 validated_rows, errors = await validate_subscription_dependency_rows(session, rows)
+            elif template_type == TemplateType.VENDOR_CATALOG:
+                validated_rows, errors = await validate_vendor_catalog_rows(session, rows)
+            elif template_type == TemplateType.PRODUCT_CATALOG:
+                validated_rows, errors = await validate_product_catalog_rows(session, rows)
+            elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
+                validated_rows, errors = await validate_vendor_switching_condition_rows(session, rows)
+            elif template_type == TemplateType.PRODUCT_COVERAGE:
+                validated_rows, errors = await validate_product_coverage_rows(session, rows)
+            elif template_type == TemplateType.PRODUCT_CAPABILITIES:
+                validated_rows, errors = await validate_product_capability_rows(session, rows)
             else:
                 raise IngestionError(f"Unsupported template type: {template_type.value}")
         except Exception:
@@ -554,6 +632,21 @@ async def load_batch(
     elif batch.template_type == TemplateType.SUBSCRIPTION_DEPENDENCIES:
         dep_rows = [ValidatedSubscriptionDependencyRow(**r) for r in raw_rows_to_load]
         result = await load_subscription_dependencies(session, dep_rows, batch, user_id)
+    elif batch.template_type == TemplateType.VENDOR_CATALOG:
+        catalog_rows = [ValidatedVendorCatalogRow(**r) for r in raw_rows_to_load]
+        result = await load_vendor_catalog(session, catalog_rows, batch, user_id)
+    elif batch.template_type == TemplateType.PRODUCT_CATALOG:
+        product_rows = [ValidatedProductCatalogRow(**r) for r in raw_rows_to_load]
+        result = await load_product_catalog(session, product_rows, batch, user_id)
+    elif batch.template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
+        condition_rows = [ValidatedVendorSwitchingConditionRow(**r) for r in raw_rows_to_load]
+        result = await load_vendor_switching_conditions(session, condition_rows, batch, user_id)
+    elif batch.template_type == TemplateType.PRODUCT_COVERAGE:
+        coverage_rows = [ValidatedProductCoverageRow(**r) for r in raw_rows_to_load]
+        result = await load_product_coverage(session, coverage_rows, batch, user_id)
+    elif batch.template_type == TemplateType.PRODUCT_CAPABILITIES:
+        capability_rows = [ValidatedProductCapabilityRow(**r) for r in raw_rows_to_load]
+        result = await load_product_capabilities(session, capability_rows, batch, user_id)
     else:
         raise IngestionError(
             f"Loading for template type '{batch.template_type.value}' "

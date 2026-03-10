@@ -1,4 +1,15 @@
-"""AttestationCampaign and AttestationResponse models (Phase 9A)."""
+"""AttestationCampaign and AttestationResponse models (Phase 9A).
+
+Vendor Scoping Decision (Phase 4 — Vendors Consumer Enhancement):
+    Adding vendor_id to attestation models was considered and REJECTED.
+    Attestations are subscription-centric: campaigns target specific subscriptions
+    (via target_subscriptions UUID array), and responses are keyed by subscription_id.
+    Vendor context is already reachable via subscription → product → vendor, and the
+    AttestationResponse.subscription_product_name hybrid property already surfaces
+    product-level detail. A vendor_id FK here would be redundant denormalization with
+    no clear query benefit — campaigns never target "all subscriptions for vendor X",
+    they target explicit subscription lists.
+"""
 
 import uuid
 from datetime import date, datetime

@@ -1,5 +1,5 @@
 import time
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -42,6 +42,17 @@ from app.domains.approvals.router import approval_chain_router, approval_request
 from app.domains.attestations.router import attestation_router
 from app.domains.benchmarks.router import benchmark_router
 from app.shared.reference_router import router as reference_router
+from app.domains.taxonomy.router import (
+    criticality_router,
+    delivery_method_router,
+    embeddedness_router,
+    pricing_model_router,
+    product_category_router,
+    segment_router,
+    subsegment_router,
+    usage_context_router,
+    vendor_type_router,
+)
 
 
 def create_app() -> FastAPI:
@@ -69,22 +80,70 @@ def create_app() -> FastAPI:
     )
 
     # --- Exception handlers ---------------------------------------------------
+    # Every handler logs before responding so that no domain error is ever silent.
+    # Severity guide:
+    #   warning  — expected domain errors (404, 403, 400): client did something wrong.
+    #   error    — unexpected / unhandled exceptions (500): always a programmer bug.
+
+    _exception_log = get_logger("app.exceptions")
 
     @app.exception_handler(EntityNotFound)
-    async def entity_not_found_handler(_req: Request, exc: EntityNotFound):
+    async def entity_not_found_handler(req: Request, exc: EntityNotFound) -> JSONResponse:
+        _exception_log.warning(
+            "404 %s %s — %s",
+            req.method,
+            req.url.path,
+            exc.message,
+            extra={"entity_type": exc.entity_type, "entity_id": str(exc.entity_id)},
+        )
         return JSONResponse(status_code=404, content={"detail": exc.message})
 
     @app.exception_handler(TenantIsolationViolation)
-    async def tenant_isolation_handler(_req: Request, exc: TenantIsolationViolation):
+    async def tenant_isolation_handler(req: Request, exc: TenantIsolationViolation) -> JSONResponse:
+        _exception_log.warning(
+            "403 %s %s — tenant isolation violation",
+            req.method,
+            req.url.path,
+        )
         return JSONResponse(status_code=403, content={"detail": exc.message})
 
     @app.exception_handler(PermissionDenied)
-    async def permission_denied_handler(_req: Request, exc: PermissionDenied):
+    async def permission_denied_handler(req: Request, exc: PermissionDenied) -> JSONResponse:
+        _exception_log.warning(
+            "403 %s %s — %s",
+            req.method,
+            req.url.path,
+            exc.message,
+            extra={"action": exc.action, "role": exc.role},
+        )
         return JSONResponse(status_code=403, content={"detail": exc.message})
 
     @app.exception_handler(DomainException)
-    async def domain_exception_handler(_req: Request, exc: DomainException):
+    async def domain_exception_handler(req: Request, exc: DomainException) -> JSONResponse:
+        _exception_log.warning(
+            "400 %s %s — %s",
+            req.method,
+            req.url.path,
+            exc.message,
+        )
         return JSONResponse(status_code=400, content={"detail": exc.message})
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(req: Request, exc: Exception) -> JSONResponse:
+        # Re-raise HTTP exceptions so FastAPI's built-in handler processes them.
+        if isinstance(exc, HTTPException):
+            raise exc
+        _exception_log.error(
+            "500 %s %s — unhandled %s",
+            req.method,
+            req.url.path,
+            type(exc).__name__,
+            exc_info=exc,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error"},
+        )
 
     # --- Middleware -----------------------------------------------------------
 
@@ -132,6 +191,17 @@ def create_app() -> FastAPI:
 
     # Reference data (shared, read-only)
     app.include_router(reference_router)
+
+    # Taxonomy (shared platform vocabulary — managed by PLATFORM_ADMIN)
+    app.include_router(segment_router)
+    app.include_router(subsegment_router)
+    app.include_router(vendor_type_router)
+    app.include_router(product_category_router)
+    app.include_router(delivery_method_router)
+    app.include_router(pricing_model_router)
+    app.include_router(criticality_router)
+    app.include_router(embeddedness_router)
+    app.include_router(usage_context_router)
 
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)

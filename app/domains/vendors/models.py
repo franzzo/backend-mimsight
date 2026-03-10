@@ -15,14 +15,11 @@ from app.shared.enums import (
     CommodityCoverageDepth,
     ContactRole,
     DatatypeCoverageDepth,
-    DeliveryMethod,
     GeographyCoverageDepth,
-    PricingModel,
-    ProductCategory,
     StrategicImportance,
+    SwitchingDifficulty,
     UpdateFrequency,
     VendorNoteType,
-    VendorType,
 )
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
@@ -39,8 +36,8 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     vendor_aliases: Mapped[list[str] | None] = mapped_column(
         ARRAY(String(255)), nullable=True,
     )
-    vendor_type: Mapped[VendorType] = mapped_column(
-        nullable=False,
+    vendor_type: Mapped[str] = mapped_column(
+        String(50), nullable=False,
     )
     headquarters_country: Mapped[str | None] = mapped_column(
         String(2), nullable=True,
@@ -66,11 +63,63 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     key_limitations: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    primary_segment: Mapped[str] = mapped_column(
+        String(50), nullable=False,
+    )
+    # Stored as ARRAY(String) by design — same pattern as VendorProduct.delivery_method.
+    # Enum validation enforced at the Pydantic layer.
+    secondary_segments: Mapped[list[str] | None] = mapped_column(
+        ARRAY(String(50)), nullable=True,
+    )
+    # ── Vendor-level pricing structure — multi-dimensional per CSV ────────────
+    # CSV Vendor Library has 4 separate pricing columns per vendor.
+    # Stored as varchar(50) — validated against taxonomy_pricing_models at API boundary.
+    pricing_by_market_data: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    pricing_by_terminal: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    pricing_by_region: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    pricing_by_enterprise: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+
+    # ── Procurement intelligence fields ──────────────────────────────────────
+    typical_discount_range_low: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    typical_discount_range_high: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    typical_annual_uplift_low: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    typical_annual_uplift_high: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True,
+    )
+    switching_difficulty: Mapped[SwitchingDifficulty | None] = mapped_column(
+        nullable=True,
+    )
+    switching_difficulty_notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    negotiation_leverage_notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    procurement_leverage_notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,
     )
 
     products: Mapped[list["VendorProduct"]] = relationship(
+        back_populates="vendor", lazy="selectin",
+    )
+    switching_difficulty_conditions: Mapped[list["VendorSwitchingDifficultyCondition"]] = relationship(
         back_populates="vendor", lazy="selectin",
     )
 
@@ -90,8 +139,8 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     product_code: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )
-    product_category: Mapped[ProductCategory] = mapped_column(
-        nullable=False,
+    product_category: Mapped[str] = mapped_column(
+        String(50), nullable=False,
     )
     product_description: Mapped[str | None] = mapped_column(
         Text, nullable=True,
@@ -101,14 +150,29 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     delivery_method: Mapped[list[str]] = mapped_column(
         ARRAY(String(50)), nullable=False,
     )
+    # Taxonomy Layer B — subsegment within the vendor's primary segment.
+    # Stored as varchar(50) — validated against taxonomy_subsegments at API boundary.
+    product_subsegment: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    # Taxonomy Layer F — criticality classification.
+    # Stored as varchar(50) — validated against taxonomy_criticalities at API boundary.
+    product_criticality: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
+    # Same ARRAY(String) pattern as delivery_method — enum validation at Pydantic layer.
+    embeddedness_indicators: Mapped[list[str] | None] = mapped_column(
+        ARRAY(String(50)), nullable=True,
+    )
     update_frequency: Mapped[UpdateFrequency | None] = mapped_column(
         nullable=True,
     )
     target_user_group: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
-    pricing_model: Mapped[PricingModel | None] = mapped_column(
-        nullable=True,
+    # Stored as varchar(50) — validated against taxonomy_pricing_models at API boundary.
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
     )
     indicative_price_range: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
@@ -135,9 +199,9 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     )
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
+    def vendor_name(self) -> str:
         """Denormalized vendor name for API responses."""
-        return self.vendor.vendor_name if self.vendor else None
+        return self.vendor.vendor_name
 
     @hybrid_property
     def commodity_coverage_count(self) -> int:
@@ -189,16 +253,14 @@ class ProductCommodityCoverage(SoftDeleteMixin, TimestampMixin, Base):
     commodity: Mapped["Commodity"] = relationship(lazy="selectin")  # noqa: F821
 
     @hybrid_property
-    def commodity_name(self) -> str | None:
+    def commodity_name(self) -> str:
         """Denormalized commodity name."""
-        return self.commodity.commodity_name if self.commodity else None
+        return self.commodity.commodity_name
 
     @hybrid_property
-    def category_name(self) -> str | None:
+    def category_name(self) -> str:
         """Denormalized category name via commodity relationship."""
-        if self.commodity and self.commodity.category:
-            return self.commodity.category.category_name
-        return None
+        return self.commodity.category.category_name
 
 
 class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
@@ -230,16 +292,14 @@ class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
     geography: Mapped["Geography"] = relationship(lazy="selectin")  # noqa: F821
 
     @hybrid_property
-    def geography_name(self) -> str | None:
+    def geography_name(self) -> str:
         """Denormalized geography name."""
-        return self.geography.geography_name if self.geography else None
+        return self.geography.geography_name
 
     @hybrid_property
-    def region_name(self) -> str | None:
+    def region_name(self) -> str:
         """Denormalized region name via geography relationship."""
-        if self.geography and self.geography.region:
-            return self.geography.region.region_name
-        return None
+        return self.geography.region.region_name
 
 
 class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
@@ -271,9 +331,9 @@ class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
     data_type: Mapped["DataType"] = relationship(lazy="selectin")  # noqa: F821
 
     @hybrid_property
-    def data_type_name(self) -> str | None:
+    def data_type_name(self) -> str:
         """Denormalized data type name."""
-        return self.data_type.type_name if self.data_type else None
+        return self.data_type.type_name
 
 
 # ─── TenantVendorNote ─────────────────────────────────────────────────────────
@@ -482,3 +542,48 @@ class VendorRelationshipScore(SoftDeleteMixin, TenantScopedMixin, TimestampMixin
     def assessed_by_name(self) -> str | None:
         """Denormalized assessor full name."""
         return self.assessor.full_name if self.assessor else None
+
+
+# ─── VendorSwitchingDifficultyCondition (Gap 5) ───────────────────────────────
+
+
+class VendorSwitchingDifficultyCondition(TimestampMixin, SoftDeleteMixin, Base):
+    """Context-dependent switching difficulty for a vendor.
+
+    Addresses the limitation of a single SwitchingDifficulty value on Vendor.
+    Multiple vendors have conditional difficulty (e.g., IIR: 'Very High if
+    embedded in system, otherwise Medium'). This table stores one row per
+    usage context, making switching risk machine-queryable by context.
+
+    Not tenant-scoped — this is shared vendor intelligence, same as Vendor itself.
+    """
+    __tablename__ = "vendor_switching_difficulty_conditions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id"), nullable=False, index=True,
+    )
+    usage_context: Mapped[str] = mapped_column(
+        String(100), nullable=False,
+    )
+    switching_difficulty: Mapped[SwitchingDifficulty] = mapped_column(
+        nullable=False,
+    )
+    context_notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+    vendor: Mapped["Vendor"] = relationship(back_populates="switching_difficulty_conditions", lazy="selectin")
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name."""
+        return self.vendor.vendor_name if self.vendor else None

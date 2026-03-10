@@ -11,6 +11,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.domains.tenants import repository as tenant_repo
 from app.domains.usage import service
 from app.domains.contracts import service as contracts_service
+from app.domains.contracts.schemas import BUAllocationMatrixRead
 from app.domains.usage.schemas import (
     DormantSubscriptionRead,
     UnderUtilisedRead,
@@ -210,7 +211,7 @@ async def update_usage_metric(
 # ─── BU Allocation Matrix ──────────────────────────────────────────────────
 
 
-@usage_router.get("/bu-allocation-matrix", response_model=list[dict])
+@usage_router.get("/bu-allocation-matrix", response_model=list[BUAllocationMatrixRead])
 async def get_bu_allocation_matrix(
     commodity_category: str | None = Query(None),
     current_user: CurrentUser = Depends(get_current_user),
