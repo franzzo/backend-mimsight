@@ -13,6 +13,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app.domains.contracts.models import Contract, Subscription
 from app.domains.usage.models import UsageRecord, UsageMetric
+from app.shared.enums import DataSource
 
 USAGE_RECORD_SORT_COLUMNS = {
     "period_start": UsageRecord.period_start,
@@ -74,6 +75,29 @@ async def get_latest_usage_record(
         select(UsageRecord)
         .where(UsageRecord.subscription_id == subscription_id)
         .order_by(UsageRecord.period_end.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def find_usage_record_by_source(
+    session: AsyncSession,
+    subscription_id: UUID,
+    data_source: DataSource,
+    notes_contains: str,
+) -> UsageRecord | None:
+    """Find existing usage record matching source criteria (idempotency guard).
+
+    Used by the attestation → usage pipeline to check whether a record for
+    a given campaign + subscription was already created.
+    """
+    result = await session.execute(
+        select(UsageRecord)
+        .where(
+            UsageRecord.subscription_id == subscription_id,
+            UsageRecord.data_source == data_source,
+            UsageRecord.notes.contains(notes_contains),
+        )
         .limit(1)
     )
     return result.scalar_one_or_none()

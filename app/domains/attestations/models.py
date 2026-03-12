@@ -14,7 +14,7 @@ Vendor Scoping Decision (Phase 4 — Vendors Consumer Enhancement):
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -73,6 +73,11 @@ class AttestationCampaign(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # Phase 3: timestamp set when campaign transitions DRAFT → ACTIVE
+    # Used as period_start for usage records created on campaign close.
+    activated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
     # p19: audit field (created_by already present; add updated_by only)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
@@ -129,6 +134,13 @@ class AttestationResponse(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
     responded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # Phase 4: overlap/substitution signals
+    alternative_product_ids: Mapped[list[str] | None] = mapped_column(
+        ARRAY(String(36)), nullable=True,
+    )
+    would_notice_if_removed: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True,
+    )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
@@ -156,3 +168,42 @@ class AttestationResponse(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
         if self.subscription and self.subscription.product:
             return self.subscription.product.product_name
         return None
+
+
+class AttestationCampaignRecipient(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
+    """Tracks exactly who was invited to a campaign, whether emailed, and whether responded.
+
+    Enables "who hasn't responded yet?" queries and provides a complete audit trail
+    of campaign participation.
+    """
+    __tablename__ = "attestation_campaign_recipients"
+
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("attestation_campaigns.campaign_id"), nullable=False, index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=False,
+    )
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscription_user_assignments.assignment_id"), nullable=False,
+    )
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id"), nullable=False,
+    )
+    email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    responded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+
+    campaign: Mapped["AttestationCampaign"] = relationship(
+        foreign_keys=[campaign_id], lazy="selectin",
+    )
+    user: Mapped["UserAccount"] = relationship(  # noqa: F821
+        foreign_keys=[user_id], lazy="selectin",
+    )
+    subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821

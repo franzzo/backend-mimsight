@@ -60,6 +60,19 @@ class CoverageSet:
     embeddedness_count: int = 0
 
 
+@dataclass
+class OverlapUsageContext:
+    """Usage and attestation signals for a subscription pair — used to adjust overlap severity.
+
+    Populated from the latest UsageRecord per subscription (if available).
+    sub_a/sub_b correspond to subscription_a_id / subscription_b_id in the OverlapResult.
+    """
+    sub_a_utilisation_pct: Decimal | None
+    sub_b_utilisation_pct: Decimal | None
+    sub_a_dominant_frequency: str | None  # from attestation signal (e.g. "NEVER", "DAILY")
+    sub_b_dominant_frequency: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class OverlapWeights:
     """Tenant-configurable weights and thresholds for overlap scoring."""
@@ -167,6 +180,8 @@ def classify_severity(
     composite_score: Decimal,
     combined_cost: Decimal,
     config: OverlapWeights,
+    *,
+    usage_data: OverlapUsageContext | None = None,
 ) -> OverlapSeverity:
     """R-OVL-02: Classify overlap severity.
 
@@ -174,20 +189,91 @@ def classify_severity(
     - HIGH:     score >= high_threshold OR combined_cost > high_cost_threshold
     - MEDIUM:   score >= medium_threshold (configurable, default 40)
     - LOW:      otherwise
+
+    If usage_data is provided, severity may be adjusted:
+    - If one subscription has NEVER frequency from attestation → reduce by two levels
+      (users explicitly report they never use it, making the overlap much less critical)
+    - If one subscription has utilisation_pct < 20% → reduce by one level
+      (the low-usage one is an obvious cancellation candidate, making the overlap less critical)
+    - If both subscriptions have utilisation_pct > 80% → keep severity as-is
+      (both are heavily used — genuine overlap risk, no downgrade)
     """
+    _SEVERITY_ORDER = [
+        OverlapSeverity.LOW,
+        OverlapSeverity.MEDIUM,
+        OverlapSeverity.HIGH,
+        OverlapSeverity.CRITICAL,
+    ]
+
     if (
         composite_score >= config.critical_threshold
         and combined_cost > config.critical_cost_threshold
     ):
-        return OverlapSeverity.CRITICAL
-    if (
+        base_severity = OverlapSeverity.CRITICAL
+    elif (
         composite_score >= config.high_threshold
         or combined_cost > config.high_cost_threshold
     ):
-        return OverlapSeverity.HIGH
-    if composite_score >= config.medium_threshold:
-        return OverlapSeverity.MEDIUM
-    return OverlapSeverity.LOW
+        base_severity = OverlapSeverity.HIGH
+    elif composite_score >= config.medium_threshold:
+        base_severity = OverlapSeverity.MEDIUM
+    else:
+        base_severity = OverlapSeverity.LOW
+
+    if usage_data is None:
+        return base_severity
+
+    # Usage-weighted adjustments — evaluated in priority order.
+    #
+    # Priority 1 (highest): NEVER frequency from attestation.
+    #   Users explicitly report they never use the subscription.
+    #   This is a direct behavioural signal that cannot be contradicted by
+    #   utilisation percentages (which measure seat occupation, not actual use).
+    #   → Always reduce 2 levels, regardless of utilisation figures.
+    #
+    # Priority 2: Utilisation-based adjustments (only when no NEVER signal).
+    #   both_high guard: if both subs are heavily used (>80%), the overlap is a
+    #   genuine dual-dependency risk — skip the utilisation downgrade entirely.
+    #   one_low: one subscription is barely used (<20%) → reduce 1 level.
+    downgrade_levels = 0
+
+    never_freq = "NEVER"
+    never_signal = (
+        usage_data.sub_a_dominant_frequency == never_freq
+        or usage_data.sub_b_dominant_frequency == never_freq
+    )
+
+    if never_signal:
+        # Strongest signal — bypass utilisation checks.
+        downgrade_levels = 2
+    else:
+        low_threshold = Decimal("20")
+        high_threshold = Decimal("80")
+        sub_a_low = (
+            usage_data.sub_a_utilisation_pct is not None
+            and usage_data.sub_a_utilisation_pct < low_threshold
+        )
+        sub_b_low = (
+            usage_data.sub_b_utilisation_pct is not None
+            and usage_data.sub_b_utilisation_pct < low_threshold
+        )
+        both_high = (
+            usage_data.sub_a_utilisation_pct is not None
+            and usage_data.sub_b_utilisation_pct is not None
+            and usage_data.sub_a_utilisation_pct > high_threshold
+            and usage_data.sub_b_utilisation_pct > high_threshold
+        )
+
+        if not both_high and (sub_a_low or sub_b_low):
+            downgrade_levels = 1
+        # both_high with no NEVER signal → genuine overlap risk, no downgrade
+
+    if downgrade_levels == 0:
+        return base_severity
+
+    current_idx = _SEVERITY_ORDER.index(base_severity)
+    adjusted_idx = max(0, current_idx - downgrade_levels)
+    return _SEVERITY_ORDER[adjusted_idx]
 
 
 def estimate_savings(

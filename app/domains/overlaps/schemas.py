@@ -289,6 +289,9 @@ class AlternativeProduct(BaseModel):
     typical_discount_range_high: Decimal | None = None
     switching_difficulty: str | None = None
     relationship_score: int | None = None
+    # Phase 5: Attestation-validated user signals
+    user_validated: bool = False        # True if users mentioned this product as an alternative
+    user_mention_count: int = 0         # number of times users cited this as an alternative
 
 
 class AlternativeProductsRead(ApiResponseModel):

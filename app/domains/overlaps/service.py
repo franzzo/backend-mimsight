@@ -19,7 +19,9 @@ from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.overlaps import repository as repo
 from app.domains.overlaps.engine import (
+    OverlapUsageContext,
     OverlapWeights,
+    classify_severity,
     compute_all_pairs,
     extract_coverage_set,
 )
@@ -177,27 +179,92 @@ async def compute_overlaps(
     # 6. Compute all pairwise overlaps (now includes shared coverage details - Phase 4b)
     results = compute_all_pairs(coverage_sets, weights, excluded_pairs)
 
-    # 7. Persist new overlap records with detail storage (Phase 4b)
-    now = datetime.now(timezone.utc)
-    overlap_models = [
-        OverlapAnalysis(
-            tenant_id=current_user.tenant_id,
-            product_a_id=r.product_a_id,
-            product_b_id=r.product_b_id,
-            subscription_a_id=r.subscription_a_id,
-            subscription_b_id=r.subscription_b_id,
-            commodity_overlap_pct=r.commodity_overlap_pct,
-            geography_overlap_pct=r.geography_overlap_pct,
-            datatype_overlap_pct=r.datatype_overlap_pct,
-            composite_overlap_score=r.composite_overlap_score,
-            overlap_severity=r.overlap_severity,
-            combined_annual_cost=r.combined_annual_cost,
-            potential_savings_low=r.potential_savings_low,
-            potential_savings_high=r.potential_savings_high,
-            last_computed_at=now,
+    # Phase 5: Fetch latest usage + attestation signals per subscription for severity adjustment.
+    # Inline import follows the pattern from scenarios/service.py::get_suggestions() (line 716).
+    from app.domains.usage import repository as usage_repo
+    from app.domains.attestations import repository as attestation_repo
+
+    # Build unique set of subscription IDs across all pairs
+    all_sub_ids = set()
+    for r in results:
+        all_sub_ids.add(r.subscription_a_id)
+        all_sub_ids.add(r.subscription_b_id)
+
+    # Fetch latest usage record for each subscription (None if no data)
+    usage_by_sub: dict[UUID, object] = {}
+    for sub_id in all_sub_ids:
+        usage_by_sub[sub_id] = await usage_repo.get_latest_usage_record(session, sub_id)
+
+    # Fetch dominant_frequency per subscription from the latest closed campaign responses.
+    # We use get_responses_from_closed_campaigns and group by subscription_id.
+    frequency_by_sub: dict[UUID, str | None] = {}
+    try:
+        closed_rows = await attestation_repo.get_responses_from_closed_campaigns(
+            session, current_user.tenant_id
         )
-        for r in results
-    ]
+        # Map subscription_id -> list of (usage_frequency, campaign_created_at)
+        from collections import defaultdict
+        sub_freq_entries: dict[UUID, list] = defaultdict(list)
+        for row in closed_rows:
+            response = row[0]
+            campaign_created_at = row[2]
+            freq_val = (
+                response.usage_frequency.value
+                if hasattr(response.usage_frequency, "value")
+                else response.usage_frequency
+            )
+            sub_freq_entries[response.subscription_id].append((freq_val, campaign_created_at))
+
+        # For each subscription, dominant frequency from most recent campaign's responses
+        for sub_id, entries in sub_freq_entries.items():
+            if not entries:
+                continue
+            max_date = max(e[1] for e in entries)
+            latest_freqs = [e[0] for e in entries if e[1] == max_date]
+            freq_counts: dict[str, int] = {}
+            for f in latest_freqs:
+                freq_counts[f] = freq_counts.get(f, 0) + 1
+            frequency_by_sub[sub_id] = max(freq_counts, key=lambda k: freq_counts[k])
+    except Exception:
+        # Non-critical enrichment — skip if attestation data unavailable
+        pass
+
+    # 7. Persist new overlap records with usage-adjusted severity (Phase 4b + 5)
+    now = datetime.now(timezone.utc)
+    overlap_models = []
+    for r in results:
+        usage_a = usage_by_sub.get(r.subscription_a_id)
+        usage_b = usage_by_sub.get(r.subscription_b_id)
+        usage_context = OverlapUsageContext(
+            sub_a_utilisation_pct=usage_a.utilisation_pct if usage_a else None,
+            sub_b_utilisation_pct=usage_b.utilisation_pct if usage_b else None,
+            sub_a_dominant_frequency=frequency_by_sub.get(r.subscription_a_id),
+            sub_b_dominant_frequency=frequency_by_sub.get(r.subscription_b_id),
+        )
+        adjusted_severity = classify_severity(
+            r.composite_overlap_score,
+            r.combined_annual_cost,
+            weights,
+            usage_data=usage_context,
+        )
+        overlap_models.append(
+            OverlapAnalysis(
+                tenant_id=current_user.tenant_id,
+                product_a_id=r.product_a_id,
+                product_b_id=r.product_b_id,
+                subscription_a_id=r.subscription_a_id,
+                subscription_b_id=r.subscription_b_id,
+                commodity_overlap_pct=r.commodity_overlap_pct,
+                geography_overlap_pct=r.geography_overlap_pct,
+                datatype_overlap_pct=r.datatype_overlap_pct,
+                composite_overlap_score=r.composite_overlap_score,
+                overlap_severity=adjusted_severity,
+                combined_annual_cost=r.combined_annual_cost,
+                potential_savings_low=r.potential_savings_low,
+                potential_savings_high=r.potential_savings_high,
+                last_computed_at=now,
+            )
+        )
 
     created_count = 0
     if overlap_models:

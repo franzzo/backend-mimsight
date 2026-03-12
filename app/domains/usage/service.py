@@ -34,6 +34,7 @@ from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import (
     ConfidenceLevel,
+    DataSource,
     UsageType,
     UtilisationMethod,
 )
@@ -166,6 +167,7 @@ async def create_usage_record(
         utilisation_pct=utilisation_pct,
         data_source=data.data_source,
         confidence_level=data.confidence_level,
+        confidence_reason=data.confidence_reason,
         notes=data.notes,
     )
     record = await repo.create_usage_record(session, record)
@@ -271,6 +273,19 @@ async def get_utilisation_summary(
             session, product.product_id
         ) if product else None
 
+        # Phase 5: Derive data_source_label for frontend display
+        data_source_label: str | None = None
+        if usage is not None:
+            usage_data_source = usage.data_source
+            if usage_data_source == DataSource.SELF_REPORTED:
+                data_source_label = "Attestation Survey"
+            elif usage_data_source == DataSource.SYSTEM_TRACKED:
+                data_source_label = "System Tracked"
+            elif usage_data_source in (DataSource.USER_PROVIDED, DataSource.CLIENT_PROVIDED):
+                data_source_label = "Manual Entry"
+            elif usage_data_source in (DataSource.VENDOR_REPORT, DataSource.ESTIMATED, DataSource.INFERRED):
+                data_source_label = usage_data_source.value.replace("_", " ").title()
+
         summaries.append(
             UtilisationSummaryRead(
                 subscription_id=sub.subscription_id,
@@ -289,6 +304,7 @@ async def get_utilisation_summary(
                 delivery_method=delivery_method,
                 product_criticality=criticality,
                 embeddedness_indicators=embeddedness,
+                data_source_label=data_source_label,
             )
         )
 

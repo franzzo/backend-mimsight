@@ -113,6 +113,14 @@ def classify_priority(
     if notification_type == NotificationType.ESCALATION:
         return AlertPriority.CRITICAL
 
+    # Phase 5: Attestation-triggered notification priorities
+    if notification_type == NotificationType.ATTESTATION_CANCEL_SIGNAL:
+        return AlertPriority.HIGH     # urgent: users recommend cancelling
+    if notification_type == NotificationType.ATTESTATION_UNDER_UTILISATION:
+        return AlertPriority.MEDIUM   # informational: sync results show waste
+    if notification_type == NotificationType.ATTESTATION_LOW_RESPONSE_RATE:
+        return AlertPriority.MEDIUM   # reminder: campaign approaching deadline
+
     return AlertPriority.LOW
 
 
@@ -796,3 +804,191 @@ async def _resolve_next_milestone_date(
 
     logger.warning("No milestones or end date for contract %s, falling back to 30 days", contract_id)
     return default_fallback
+
+
+# ─── Phase 5: Attestation-Triggered Notifications ────────────────────────────
+
+
+async def notify_attestation_under_utilisation(
+    session: AsyncSession,
+    tenant_id: UUID,
+    campaign_name: str,
+    under_utilised_subs: list[dict],
+) -> int:
+    """Trigger 1: After campaign sync, notify PROCUREMENT_MANAGER of under-utilised subscriptions.
+
+    Fires when at least one subscription is flagged as under-utilised after
+    attestation → usage sync completes for a closed campaign.
+
+    Returns the number of notifications created.
+    """
+    if not under_utilised_subs:
+        return 0
+
+    from app.domains.tenants.models import UserAccount, Role
+
+    # Find a PROCUREMENT_MANAGER to notify
+    pm_q = (
+        select(UserAccount.user_id)
+        .join(Role, UserAccount.role_id == Role.role_id)
+        .where(
+            UserAccount.tenant_id == tenant_id,
+            UserAccount.is_active.is_(True),
+            Role.role_name == "PROCUREMENT_MANAGER",
+        )
+        .limit(1)
+    )
+    result = await session.execute(pm_q)
+    pm_id = result.scalar_one_or_none()
+
+    total_waste = sum(
+        Decimal(str(sub.get("annual_cost", 0))) for sub in under_utilised_subs
+    )
+    n = len(under_utilised_subs)
+
+    priority = classify_priority(NotificationType.ATTESTATION_UNDER_UTILISATION)
+    channel, digest_schedule = _determine_channel(priority)
+
+    notification = await create_notification_if_not_exists(
+        session,
+        tenant_id=tenant_id,
+        notification_type=NotificationType.ATTESTATION_UNDER_UTILISATION,
+        priority=priority,
+        entity_type="ATTESTATION_CAMPAIGN",
+        entity_id=tenant_id,  # tenant-level — no single entity
+        title=f"Attestation Results: {n} Under-utilised Subscription{'s' if n != 1 else ''}",
+        message=(
+            f"Attestation campaign '{campaign_name}' results: "
+            f"{n} subscription{'s' if n != 1 else ''} flagged as under-utilised. "
+            f"Total potential waste: ${total_waste:,.2f}"
+        ),
+        assigned_to=pm_id,
+        channel=channel,
+        digest_schedule=digest_schedule,
+        dedup_key=f"attestation_underutil_{campaign_name}",
+    )
+    return 1 if notification else 0
+
+
+async def notify_attestation_cancel_signal(
+    session: AsyncSession,
+    tenant_id: UUID,
+    subscription_id: UUID,
+    product_name: str,
+    annual_cost: Decimal,
+    cancel_pct: Decimal,
+    *,
+    contract_owner_id: UUID | None = None,
+) -> int:
+    """Trigger 2: Notify PROCUREMENT_MANAGER and contract owner when ≥70% recommend CANCEL.
+
+    Sends urgent notification when an overwhelming majority of users recommend
+    cancelling a subscription, so stakeholders can act before the next renewal.
+    Two separate notifications are created — one for PROCUREMENT_MANAGER (queried
+    by role) and one for the contract's internal owner (passed by caller, who
+    already has the subscription loaded).
+
+    Returns the total number of notifications created.
+    """
+    from app.domains.tenants.models import UserAccount, Role
+
+    priority = classify_priority(NotificationType.ATTESTATION_CANCEL_SIGNAL)
+    channel, digest_schedule = _determine_channel(priority)
+
+    title = f"Cancel Signal: {cancel_pct:.0f}% recommend cancelling {product_name}"
+    message = (
+        f"{cancel_pct:.0f}% of users recommend cancelling {product_name}. "
+        f"Annual cost: ${annual_cost:,.2f}. Review attestation results."
+    )
+
+    created = 0
+
+    # Notification 1: PROCUREMENT_MANAGER (role-based lookup)
+    pm_q = (
+        select(UserAccount.user_id)
+        .join(Role, UserAccount.role_id == Role.role_id)
+        .where(
+            UserAccount.tenant_id == tenant_id,
+            UserAccount.is_active.is_(True),
+            Role.role_name == "PROCUREMENT_MANAGER",
+        )
+        .limit(1)
+    )
+    result = await session.execute(pm_q)
+    pm_id = result.scalar_one_or_none()
+
+    pm_notification = await create_notification_if_not_exists(
+        session,
+        tenant_id=tenant_id,
+        notification_type=NotificationType.ATTESTATION_CANCEL_SIGNAL,
+        priority=priority,
+        entity_type="SUBSCRIPTION",
+        entity_id=subscription_id,
+        title=title,
+        message=message,
+        assigned_to=pm_id,
+        channel=channel,
+        digest_schedule=digest_schedule,
+        dedup_key=f"attestation_cancel_{subscription_id}_pm",
+    )
+    if pm_notification:
+        created += 1
+
+    # Notification 2: contract owner (internal_owner_id on the contract).
+    # Only created when a distinct owner exists and differs from the PM to
+    # avoid duplicate alerts to the same user.
+    if contract_owner_id is not None and contract_owner_id != pm_id:
+        owner_notification = await create_notification_if_not_exists(
+            session,
+            tenant_id=tenant_id,
+            notification_type=NotificationType.ATTESTATION_CANCEL_SIGNAL,
+            priority=priority,
+            entity_type="SUBSCRIPTION",
+            entity_id=subscription_id,
+            title=title,
+            message=message,
+            assigned_to=contract_owner_id,
+            channel=channel,
+            digest_schedule=digest_schedule,
+            dedup_key=f"attestation_cancel_{subscription_id}_owner",
+        )
+        if owner_notification:
+            created += 1
+
+    return created
+
+
+async def notify_low_response_rate(
+    session: AsyncSession,
+    tenant_id: UUID,
+    campaign_id: UUID,
+    campaign_name: str,
+    response_rate: float,
+    days_until_due: int,
+    campaign_creator_id: UUID,
+) -> int:
+    """Trigger 3: Warn campaign creator when response rate is <50% with ≤3 days remaining.
+
+    Returns the number of notifications created.
+    """
+    priority = classify_priority(NotificationType.ATTESTATION_LOW_RESPONSE_RATE)
+    channel, digest_schedule = _determine_channel(priority)
+
+    notification = await create_notification_if_not_exists(
+        session,
+        tenant_id=tenant_id,
+        notification_type=NotificationType.ATTESTATION_LOW_RESPONSE_RATE,
+        priority=priority,
+        entity_type="ATTESTATION_CAMPAIGN",
+        entity_id=campaign_id,
+        title=f"Low Response Rate: {campaign_name}",
+        message=(
+            f"Campaign '{campaign_name}' has only {response_rate:.1f}% response rate "
+            f"with {days_until_due} day{'s' if days_until_due != 1 else ''} remaining."
+        ),
+        assigned_to=campaign_creator_id,
+        channel=channel,
+        digest_schedule=digest_schedule,
+        dedup_key=f"attestation_low_rate_{campaign_id}_{days_until_due}",
+    )
+    return 1 if notification else 0

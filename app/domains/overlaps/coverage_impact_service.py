@@ -230,12 +230,32 @@ async def find_alternative_products(
                 )
             )
 
-    # Step 5: Rank alternatives
+    # Phase 5: Enrich alternatives with attestation-reported user signals.
+    # Products mentioned by real users as alternatives get a validation boost.
+    from app.domains.attestations import repository as attestation_repo
+
+    attestation_alternatives = await attestation_repo.get_alternative_product_signals(
+        session, tenant_id, subscription_ids=[subscription_id]
+    )
+    # Build lookup: alternative_product_id -> mention_count
+    attest_by_product: dict[UUID, int] = {
+        a.alternative_product_id: a.mention_count for a in attestation_alternatives
+    }
+
+    for alt in alternatives:
+        mention_count = attest_by_product.get(alt.product_id, 0)
+        if mention_count > 0:
+            alt.user_validated = True
+            alt.user_mention_count = mention_count
+
+    # Step 5: Rank alternatives.
     # Phase 2B: Factor switching_difficulty into ranking — prefer vendors that are
     # easier to switch TO (lower switching difficulty = better recommendation).
+    # Phase 5: User-validated alternatives (mentioned by real users) rank higher.
     alternatives.sort(
         key=lambda x: (
             -x.coverage_match_pct,
+            0 if x.user_validated else 1,  # user-validated ranks before non-validated
             _switching_difficulty_order(x.switching_difficulty),
             x.estimated_annual_cost or Decimal("999999"),
         )

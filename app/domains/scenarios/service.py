@@ -710,10 +710,12 @@ async def get_suggestions(
     - CRITICAL/HIGH overlaps (overlap engine) -> CONSOLIDATE_VENDOR
     - High cost-premium subscriptions (cost engine) -> REDUCE_SEATS
     """
+    from app.domains.attestations import service as attestation_service
     from app.domains.costs import repository as cost_repo
     from app.domains.overlaps import repository as overlap_repo
     from app.domains.tenants.service import get_configuration
     from app.domains.usage import repository as usage_repo
+    from app.shared.enums import DataSource
 
     config = await get_configuration(session, current_user.tenant_id)
     suggestions: list[ScenarioSuggestion] = []
@@ -756,6 +758,18 @@ async def get_suggestions(
         excess_seats = sub.licensed_seats - actual
 
         warning_note = " Volume discount tier may change." if volume_warning else ""
+        reason = (
+            f"Utilisation at {usage_record.utilisation_pct}% "
+            f"(threshold: {config.under_utilised_threshold_pct}%). "
+            f"{excess_seats} excess seats.{warning_note}"
+        )
+        # Task 2: Enrich reason with attestation context if data source is SELF_REPORTED
+        if usage_record.data_source == DataSource.SELF_REPORTED:
+            signal = await attestation_service.get_attestation_signal(
+                session, sub.subscription_id, current_user
+            )
+            if signal and signal.get("dominant_criticality"):
+                reason += f" User-assessed criticality: {signal['dominant_criticality']}."
         suggestions.append(ScenarioSuggestion(
             action_type=ScenarioActionType.REDUCE_SEATS,
             subscription_id=sub.subscription_id,
@@ -764,11 +778,7 @@ async def get_suggestions(
             vendor_id=_vendor_id,
             annual_cost=sub.annual_cost,
             estimated_savings=adjusted_savings,
-            reason=(
-                f"Utilisation at {usage_record.utilisation_pct}% "
-                f"(threshold: {config.under_utilised_threshold_pct}%). "
-                f"{excess_seats} excess seats.{warning_note}"
-            ),
+            reason=reason,
         ))
 
     # 3. CRITICAL/HIGH overlaps -> suggest vendor consolidation
@@ -855,6 +865,29 @@ async def get_suggestions(
             annual_cost=sub.annual_cost,
             estimated_savings=adjusted_savings,
             reason=f"Cost premium at {premium_pct}% (active vs licensed seat cost).{warning_note}",
+        ))
+
+    # ─── Source 5: Attestation Cancel Signals ────────────────────────────────
+    # Query attestation responses where users overwhelmingly recommend cancellation.
+    # This captures cases where usage data alone might not flag a problem
+    # (e.g., subscription is used monthly but everyone says "NOT_NEEDED").
+    attestation_cancel_signals = await attestation_service.get_cancel_signals(
+        session, current_user, bu_ids
+    )
+    for signal in attestation_cancel_signals:
+        suggestions.append(ScenarioSuggestion(
+            subscription_id=signal.subscription_id,
+            action_type=ScenarioActionType.CANCEL_SUBSCRIPTION,
+            product_name=signal.product_name,
+            vendor_name=signal.vendor_name,
+            vendor_id=signal.vendor_id,
+            annual_cost=signal.annual_cost,
+            estimated_savings=signal.annual_cost,  # full cost savings if cancelled
+            reason=(
+                f"Attestation signal: {signal.cancel_count}/{signal.total_responses} "
+                f"users recommend cancellation. "
+                f"Dominant criticality: {signal.dominant_criticality}"
+            ),
         ))
 
     # Deduplicate: if same subscription+action_type appears more than once,

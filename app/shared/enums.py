@@ -448,6 +448,10 @@ class NotificationType(str, enum.Enum):
     SCENARIO_COMPLETED = "SCENARIO_COMPLETED"
     CONTRACT_STATUS_CHANGE = "CONTRACT_STATUS_CHANGE"
     ESCALATION = "ESCALATION"
+    ATTESTATION_SURVEY = "ATTESTATION_SURVEY"  # Phase 2: survey invite to DATA_USERs
+    ATTESTATION_UNDER_UTILISATION = "ATTESTATION_UNDER_UTILISATION"  # Phase 5: campaign sync flagged under-utilised subs
+    ATTESTATION_CANCEL_SIGNAL = "ATTESTATION_CANCEL_SIGNAL"  # Phase 5: ≥70% of respondents recommend cancellation
+    ATTESTATION_LOW_RESPONSE_RATE = "ATTESTATION_LOW_RESPONSE_RATE"  # Phase 5: campaign approaching deadline with <50% responses
 
 
 class NotificationStatus(str, enum.Enum):

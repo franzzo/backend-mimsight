@@ -1,11 +1,14 @@
 """Repository layer for AttestationCampaign and AttestationResponse (Phase 9A)."""
 
+from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domains.attestations.models import AttestationCampaign, AttestationResponse
+from app.domains.attestations.models import AttestationCampaign, AttestationCampaignRecipient, AttestationResponse
+from app.domains.attestations.schemas import AlternativeProductSignal
+from app.domains.contracts.models import SubscriptionUserAssignment  # cross-domain JOIN dependency
 
 
 # ─── AttestationCampaign ────────────────────────────────────────────────────
@@ -68,7 +71,10 @@ async def list_responses_for_campaign(
 ) -> list[AttestationResponse]:
     result = await session.execute(
         select(AttestationResponse)
-        .where(AttestationResponse.campaign_id == campaign_id)
+        .where(
+            AttestationResponse.campaign_id == campaign_id,
+            AttestationResponse.deleted_at.is_(None),
+        )
         .order_by(AttestationResponse.responded_at.asc())
     )
     return list(result.scalars().all())
@@ -144,3 +150,300 @@ async def create_response(
     session.add(response)
     await session.flush()
     return response
+
+
+# ─── SubscriptionUserAssignment (cross-domain) ──────────────────────────────
+
+
+async def get_subscription_user_assignments(
+    session: AsyncSession,
+    subscription_ids: list[UUID],
+    business_unit_ids: list[UUID] | None,
+) -> list[SubscriptionUserAssignment]:
+    """Query active user assignments for given subscriptions.
+
+    Filters: removed_date IS NULL, user_email IS NOT NULL, deleted_at IS NULL.
+    Optionally further filtered by business_unit_id if business_unit_ids is set.
+    """
+    stmt = (
+        select(SubscriptionUserAssignment)
+        .where(
+            SubscriptionUserAssignment.subscription_id.in_(subscription_ids),
+            SubscriptionUserAssignment.removed_date.is_(None),
+            SubscriptionUserAssignment.user_email.isnot(None),
+            SubscriptionUserAssignment.deleted_at.is_(None),
+        )
+    )
+    if business_unit_ids:
+        stmt = stmt.where(SubscriptionUserAssignment.business_unit_id.in_(business_unit_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def is_licensed_user(
+    session: AsyncSession,
+    subscription_id: UUID,
+    user_email: str,
+) -> bool:
+    """Check if user is an active assignment for this subscription."""
+    result = await session.execute(
+        select(SubscriptionUserAssignment)
+        .where(
+            SubscriptionUserAssignment.subscription_id == subscription_id,
+            SubscriptionUserAssignment.user_email == user_email,
+            SubscriptionUserAssignment.removed_date.is_(None),
+            SubscriptionUserAssignment.deleted_at.is_(None),
+        )
+        .limit(1)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+# ─── AttestationCampaignRecipient ────────────────────────────────────────────
+
+
+async def create_campaign_recipient(
+    session: AsyncSession,
+    recipient: AttestationCampaignRecipient,
+) -> AttestationCampaignRecipient:
+    session.add(recipient)
+    await session.flush()
+    return recipient
+
+
+async def list_campaign_recipients(
+    session: AsyncSession,
+    campaign_id: UUID,
+) -> list[AttestationCampaignRecipient]:
+    result = await session.execute(
+        select(AttestationCampaignRecipient)
+        .where(
+            AttestationCampaignRecipient.campaign_id == campaign_id,
+            AttestationCampaignRecipient.deleted_at.is_(None),
+        )
+        .order_by(AttestationCampaignRecipient.created_at.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_my_survey_recipients(
+    session: AsyncSession,
+    user_id: UUID,
+) -> list[AttestationCampaignRecipient]:
+    """Return all campaign recipient records for a given user (Phase 2).
+
+    Relationships (campaign, subscription) are loaded via lazy="selectin"
+    on the model — no extra options needed.
+    """
+    result = await session.execute(
+        select(AttestationCampaignRecipient)
+        .where(
+            AttestationCampaignRecipient.user_id == user_id,
+            AttestationCampaignRecipient.deleted_at.is_(None),
+        )
+        .order_by(AttestationCampaignRecipient.created_at.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def update_campaign_recipient_responded(
+    session: AsyncSession,
+    campaign_id: UUID,
+    user_id: UUID,
+    subscription_id: UUID,
+    responded_at,
+) -> None:
+    """Set responded_at on the matching recipient record (Task 5)."""
+    from sqlalchemy import update as sql_update
+    await session.execute(
+        sql_update(AttestationCampaignRecipient)
+        .where(
+            AttestationCampaignRecipient.campaign_id == campaign_id,
+            AttestationCampaignRecipient.user_id == user_id,
+            AttestationCampaignRecipient.subscription_id == subscription_id,
+            AttestationCampaignRecipient.deleted_at.is_(None),
+        )
+        .values(responded_at=responded_at)
+    )
+    await session.flush()
+
+
+async def mark_campaign_emails_sent(
+    session: AsyncSession,
+    campaign_id: UUID,
+    email_sent_at,
+) -> None:
+    """Bulk-set email_sent_at on all recipient rows for a campaign (Task 4)."""
+    from sqlalchemy import update as sql_update
+    await session.execute(
+        sql_update(AttestationCampaignRecipient)
+        .where(
+            AttestationCampaignRecipient.campaign_id == campaign_id,
+            AttestationCampaignRecipient.deleted_at.is_(None),
+        )
+        .values(email_sent_at=email_sent_at)
+    )
+    await session.flush()
+
+
+# ─── Response CRUD (Phase 4) ──────────────────────────────────────────────────
+
+
+async def get_response_by_id(
+    session: AsyncSession,
+    response_id: UUID,
+) -> AttestationResponse | None:
+    """Fetch a single AttestationResponse by primary key."""
+    result = await session.execute(
+        select(AttestationResponse).where(
+            AttestationResponse.response_id == response_id,
+            AttestationResponse.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def update_response(
+    session: AsyncSession,
+    response: AttestationResponse,
+    data: dict,
+) -> AttestationResponse:
+    """Apply a partial update dict to an AttestationResponse and flush."""
+    for key, value in data.items():
+        setattr(response, key, value)
+    await session.flush()
+    await session.refresh(response)
+    return response
+
+
+# ─── Cancel Signals (Phase 5) ────────────────────────────────────────────────
+
+
+async def get_responses_from_closed_campaigns(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> list[tuple]:
+    """Return all attestation responses from CLOSED campaigns with campaign metadata.
+
+    Each row is: (AttestationResponse, campaign_name, campaign_created_at, response_count, total_recipients)
+    Used by get_cancel_signals() to compute per-subscription cancel aggregates.
+    """
+    from app.shared.enums import AttestationCampaignStatus
+
+    result = await session.execute(
+        select(
+            AttestationResponse,
+            AttestationCampaign.campaign_name,
+            AttestationCampaign.created_at.label("campaign_created_at"),
+            AttestationCampaign.response_count,
+            AttestationCampaign.total_recipients,
+        )
+        .join(AttestationCampaign, AttestationResponse.campaign_id == AttestationCampaign.campaign_id)
+        .where(
+            AttestationResponse.tenant_id == tenant_id,
+            AttestationResponse.deleted_at.is_(None),
+            AttestationCampaign.status == AttestationCampaignStatus.CLOSED,
+        )
+        .order_by(AttestationCampaign.created_at.desc())
+    )
+    return list(result.all())
+
+
+# ─── Alternative Product Signals (Phase 4) ───────────────────────────────────
+
+
+async def get_alternative_product_signals(
+    session: AsyncSession,
+    tenant_id: UUID,
+    subscription_ids: list[UUID] | None = None,
+) -> list[AlternativeProductSignal]:
+    """Aggregate alternative_product_ids across all responses.
+
+    Returns pairs: (subscription's product_id, alternative_product_id, mention_count)
+    ordered by mention_count DESC.
+
+    Uses LATERAL unnest to expand the alternative_product_ids array.
+    Cross-domain JOIN dependencies: subscriptions, vendor_products (read-only joins).
+
+    subscription_ids: when provided, restricts results to those subscriptions only.
+    Pass [UUID(s) for s in campaign.target_subscriptions] to scope to a campaign.
+    """
+    sub_filter = ""
+    params: dict = {"tenant_id": str(tenant_id)}
+    if subscription_ids:
+        # Numbered named params — safe parameterized IN clause, no SQL injection risk.
+        sub_params = {f"sub_{i}": str(uid) for i, uid in enumerate(subscription_ids)}
+        placeholders = ", ".join(f":sub_{i}::uuid" for i in range(len(subscription_ids)))
+        sub_filter = f"AND ar.subscription_id IN ({placeholders})"
+        params.update(sub_params)
+
+    sql = text(f"""
+        WITH product_respondent_counts AS (
+            -- Total distinct respondents per product across all matching subscriptions.
+            -- Product-scoped (not subscription-scoped) so that one product with two
+            -- subscriptions collapses to a single (product, alternative) row rather
+            -- than producing duplicate pairs with different respondent_counts.
+            -- Applies the same {sub_filter} as the outer query so the denominator
+            -- is consistent with the filtered subscription set.
+            SELECT s.product_id, COUNT(DISTINCT ar.respondent_id) AS total_respondents
+            FROM attestation_responses ar
+            JOIN subscriptions s ON ar.subscription_id = s.subscription_id
+            WHERE ar.tenant_id = :tenant_id::uuid
+              AND ar.deleted_at IS NULL
+              {sub_filter}
+            GROUP BY s.product_id
+        )
+        SELECT
+            s.product_id,
+            mp.product_name,
+            unnested.alt_id::uuid                          AS alternative_product_id,
+            ap.product_name                                AS alternative_product_name,
+            COUNT(*)                                       AS mention_count,
+            prc.total_respondents                          AS respondent_count
+        FROM attestation_responses ar
+        JOIN subscriptions s
+            ON ar.subscription_id = s.subscription_id
+        JOIN product_respondent_counts prc
+            ON prc.product_id = s.product_id
+        LEFT JOIN vendor_products mp
+            ON s.product_id = mp.product_id
+        JOIN LATERAL unnest(ar.alternative_product_ids) AS unnested(alt_id) ON TRUE
+        LEFT JOIN vendor_products ap
+            ON ap.product_id = unnested.alt_id::uuid
+        WHERE ar.tenant_id   = :tenant_id::uuid
+          AND ar.deleted_at  IS NULL
+          AND ar.alternative_product_ids IS NOT NULL
+          {sub_filter}
+        GROUP BY
+            s.product_id,
+            mp.product_name,
+            unnested.alt_id,
+            ap.product_name,
+            prc.total_respondents
+        ORDER BY mention_count DESC
+    """)
+
+    rows = (await session.execute(sql, params)).all()
+
+    signals: list[AlternativeProductSignal] = []
+    for row in rows:
+        respondent_count = int(row.respondent_count or 0)
+        mention_count = int(row.mention_count or 0)
+        mention_pct = (
+            Decimal(mention_count) / Decimal(respondent_count) * Decimal("100")
+            if respondent_count > 0
+            else Decimal("0")
+        )
+        signals.append(
+            AlternativeProductSignal(
+                product_id=row.product_id,
+                product_name=row.product_name,
+                alternative_product_id=row.alternative_product_id,
+                alternative_product_name=row.alternative_product_name,
+                mention_count=mention_count,
+                respondent_count=respondent_count,
+                mention_pct=mention_pct,
+            )
+        )
+
+    return signals

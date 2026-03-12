@@ -76,6 +76,8 @@ class UtilisationSummaryRead(ReadBaseModel):
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
+    # Phase 5: Attestation source label for frontend display
+    data_source_label: str | None = None  # "Attestation Survey" | "System Tracked" | "Manual Entry" | None
 
 
 # ─── Under-Utilised ────────────────────────────────────────────────────────
