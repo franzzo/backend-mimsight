@@ -91,9 +91,9 @@ class AttestationCampaign(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
     )
 
     @hybrid_property
-    def creator_name(self) -> str | None:
+    def creator_name(self) -> str:
         """Denormalized creator full name."""
-        return self.creator.full_name if self.creator else None
+        return self.creator.full_name
 
     @hybrid_property
     def response_rate_pct(self) -> float | None:
@@ -158,16 +158,14 @@ class AttestationResponse(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821
 
     @hybrid_property
-    def respondent_name(self) -> str | None:
+    def respondent_name(self) -> str:
         """Denormalized respondent full name."""
-        return self.respondent.full_name if self.respondent else None
+        return self.respondent.full_name
 
     @hybrid_property
-    def subscription_product_name(self) -> str | None:
+    def subscription_product_name(self) -> str:
         """Denormalized product name via subscription."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
+        return self.subscription.product.product_name
 
 
 class AttestationCampaignRecipient(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):

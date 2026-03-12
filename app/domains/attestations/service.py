@@ -5,9 +5,16 @@ Implements:
 - submit_response: record a business user's attestation response
 - get_campaign_summary: aggregated response rates and sentiment
 - get_attestation_signal: latest attestation data for a subscription
+- get_my_surveys: DATA_USER view of pending survey campaigns (Phase 2)
+- get_recipient_tracking: campaign management tracking view (Phase 2)
+- remind_non_respondents: in-app notifications for pending recipients (Phase 2)
+- update_response: allow original respondent to update their response (Phase 4)
+- get_cancel_signals: attestation-derived cancel recommendations (Phase 5)
 """
 
+from collections import defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,9 +27,31 @@ from app.domains.attestations.schemas import (
     AttestationCampaignCreate,
     AttestationCampaignUpdate,
     AttestationResponseCreate,
+    AttestationResponseUpdate,
+    CancelSignal,
+    MySurveyRead,
+    MySurveySubscription,
+    RecipientTrackingEntry,
+    RecipientTrackingRead,
 )
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import AccessFrequency, AttestationCampaignStatus, CriticalityAssessment, RenewalRecommendation
+from app.shared.enums import (
+    AccessFrequency,
+    AlertChannel,
+    AlertPriority,
+    AttestationCampaignStatus,
+    CriticalityAssessment,
+    DigestSchedule,
+    NotificationType,
+    RenewalRecommendation,
+)
+
+VALID_TRANSITIONS: dict[AttestationCampaignStatus, set[AttestationCampaignStatus]] = {
+    AttestationCampaignStatus.DRAFT: {AttestationCampaignStatus.ACTIVE, AttestationCampaignStatus.CANCELLED},
+    AttestationCampaignStatus.ACTIVE: {AttestationCampaignStatus.CLOSED, AttestationCampaignStatus.CANCELLED},
+    AttestationCampaignStatus.CLOSED: set(),      # terminal state
+    AttestationCampaignStatus.CANCELLED: set(),   # terminal state
+}
 
 
 def _utcnow() -> datetime:
@@ -109,10 +138,64 @@ async def update_campaign_status(
 ) -> AttestationCampaign:
     campaign = await get_campaign(session, campaign_id)
     old = model_to_dict(campaign)
+    old_status = campaign.status
+
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return campaign
+
+    new_status = updates.get("status")
+
+    # ── State-machine guard ──────────────────────────────────────────────────
+    if new_status is not None and new_status != old_status:
+        allowed = VALID_TRANSITIONS.get(old_status, set())
+        if new_status not in allowed:
+            raise BusinessRuleViolation(
+                "ATTESTATION-INVALID-TRANSITION",
+                f"Cannot transition from '{old_status.value}' to '{new_status.value}'. "
+                f"Valid transitions: {', '.join(s.value for s in allowed) or 'none'}",
+            )
+
+    # ── Bug #1: DRAFT → ACTIVE side effects ───────────────────────────────────
+    if (
+        new_status is not None
+        and old_status == AttestationCampaignStatus.DRAFT
+        and new_status == AttestationCampaignStatus.ACTIVE
+    ):
+        from app.domains.attestations import recipient_service
+
+        recipients = await recipient_service.resolve_campaign_recipients(
+            session,
+            target_subscriptions=campaign.target_subscriptions,
+            target_business_units=campaign.target_business_units,
+            tenant_id=current_user.tenant_id,
+        )
+        await recipient_service.provision_data_user_accounts(
+            session,
+            recipients=recipients,
+            tenant_id=current_user.tenant_id,
+            provisioned_by=current_user.user_id,
+        )
+        await recipient_service.store_campaign_recipients(
+            session,
+            campaign_id=campaign.campaign_id,
+            recipients=recipients,
+            tenant_id=current_user.tenant_id,
+        )
+        updates["activated_at"] = _utcnow()
+        updates["total_recipients"] = len(recipients)
+
     campaign = await repo.update_campaign(session, campaign, updates)
+
+    # ── Bug #4: ACTIVE → CLOSED side effects ──────────────────────────────────
+    if (
+        new_status is not None
+        and old_status == AttestationCampaignStatus.ACTIVE
+        and new_status == AttestationCampaignStatus.CLOSED
+    ):
+        from app.domains.attestations.usage_pipeline import sync_campaign_to_usage
+        await sync_campaign_to_usage(session, campaign, current_user)
+
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -169,6 +252,8 @@ async def submit_response(
         criticality_assessment=data.criticality_assessment,
         renewal_recommendation=data.renewal_recommendation,
         comments=data.comments,
+        alternative_product_ids=[str(uid) for uid in data.alternative_product_ids] if data.alternative_product_ids else None,
+        would_notice_if_removed=data.would_notice_if_removed,
         responded_at=_utcnow(),
     )
     response = await repo.create_response(session, response)
@@ -177,6 +262,11 @@ async def submit_response(
     await repo.update_campaign(session, campaign, {
         "response_count": campaign.response_count + 1,
     })
+
+    # Bug #2: Mark recipient as responded
+    await repo.update_campaign_recipient_responded(
+        session, campaign_id, current_user.user_id, data.subscription_id, response.responded_at
+    )
 
     await write_audit_log(
         session,
@@ -297,3 +387,277 @@ async def get_attestation_signal(
         "dominant_recommendation": rec_val,
         "response_count": total_count,
     }
+
+
+# ─── Phase 2: My Surveys ──────────────────────────────────────────────────────
+
+
+async def get_my_surveys(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list[MySurveyRead]:
+    """Return ACTIVE survey campaigns where the current user is a recipient."""
+    recipients = await repo.get_my_survey_recipients(session, current_user.user_id)
+
+    # Group recipient records by campaign_id, keep only ACTIVE campaigns
+    campaigns_map: dict[UUID, list] = defaultdict(list)
+    for r in recipients:
+        if r.campaign and r.campaign.status == AttestationCampaignStatus.ACTIVE:
+            campaigns_map[r.campaign_id].append(r)
+
+    results: list[MySurveyRead] = []
+    for campaign_id, campaign_recipients in campaigns_map.items():
+        campaign = campaign_recipients[0].campaign
+
+        subscriptions: list[MySurveySubscription] = []
+        for r in campaign_recipients:
+            sub = r.subscription
+            product_name = (
+                sub.product.product_name if sub and sub.product else None
+            )
+            vendor_name = sub.vendor_name if sub else None
+            subscriptions.append(MySurveySubscription(
+                subscription_id=r.subscription_id,
+                product_name=product_name,
+                vendor_name=vendor_name,
+                responded=r.responded_at is not None,
+                responded_at=r.responded_at,
+            ))
+
+        completed = sum(1 for s in subscriptions if s.responded)
+        campaign_type_val = (
+            campaign.campaign_type.value
+            if hasattr(campaign.campaign_type, "value")
+            else campaign.campaign_type
+        )
+        status_val = (
+            campaign.status.value
+            if hasattr(campaign.status, "value")
+            else campaign.status
+        )
+        results.append(MySurveyRead(
+            campaign_id=campaign_id,
+            campaign_name=campaign.campaign_name,
+            campaign_type=campaign_type_val,
+            due_date=campaign.due_date,
+            status=status_val,
+            subscriptions=subscriptions,
+            total_subscriptions=len(subscriptions),
+            completed_subscriptions=completed,
+        ))
+
+    return results
+
+
+# ─── Phase 2: Recipient Tracking ─────────────────────────────────────────────
+
+
+async def get_recipient_tracking(
+    session: AsyncSession,
+    campaign_id: UUID,
+    current_user: CurrentUser,
+) -> RecipientTrackingRead:
+    """Return per-recipient response status for campaign management view."""
+    await get_campaign(session, campaign_id)  # validates existence / tenant scope
+    recipients = await repo.list_campaign_recipients(session, campaign_id)
+
+    responded_count = sum(1 for r in recipients if r.responded_at is not None)
+    total = len(recipients)
+    rate_pct = (
+        Decimal(responded_count) / Decimal(total) * Decimal("100")
+        if total > 0
+        else None
+    )
+
+    entries: list[RecipientTrackingEntry] = []
+    for r in recipients:
+        product_name = (
+            r.subscription.product.product_name
+            if r.subscription and r.subscription.product
+            else None
+        )
+        entries.append(RecipientTrackingEntry(
+            recipient_id=r.recipient_id,
+            user_id=r.user_id,
+            user_name=r.user.full_name if r.user else None,
+            user_email=r.user.email if r.user else None,
+            subscription_id=r.subscription_id,
+            subscription_product_name=product_name,
+            email_sent_at=r.email_sent_at,
+            responded_at=r.responded_at,
+        ))
+
+    return RecipientTrackingRead(
+        campaign_id=campaign_id,
+        total_recipients=total,
+        responded_count=responded_count,
+        response_rate_pct=rate_pct,
+        recipients=entries,
+    )
+
+
+# ─── Phase 2: Remind Non-Respondents ────────────────────────────────────────
+
+
+async def remind_non_respondents(
+    session: AsyncSession,
+    campaign_id: UUID,
+    current_user: CurrentUser,
+) -> dict:
+    """Send in-app notifications to recipients who have not yet responded."""
+    campaign = await get_campaign(session, campaign_id)
+
+    if campaign.status != AttestationCampaignStatus.ACTIVE:
+        raise BusinessRuleViolation(
+            "ATTESTATION-CAMPAIGN-NOT-ACTIVE",
+            f"Campaign is in status '{campaign.status.value}' — reminders can only be sent for ACTIVE campaigns.",
+        )
+
+    recipients = await repo.list_campaign_recipients(session, campaign_id)
+    pending = [r for r in recipients if r.responded_at is None]
+
+    from app.domains.notifications.service import create_notification_if_not_exists
+
+    count = 0
+    for r in pending:
+        await create_notification_if_not_exists(
+            session,
+            tenant_id=current_user.tenant_id,
+            notification_type=NotificationType.ATTESTATION_SURVEY,
+            priority=AlertPriority.MEDIUM,
+            entity_type="ATTESTATION_CAMPAIGN",
+            entity_id=campaign_id,
+            title=f"Survey reminder: {campaign.campaign_name}",
+            message=(
+                f"Please complete your attestation survey for '{campaign.campaign_name}'. "
+                f"Due date: {campaign.due_date}."
+            ),
+            assigned_to=r.user_id,
+            channel=AlertChannel.IN_APP,
+            digest_schedule=DigestSchedule.NONE,
+            dedup_key=f"remind-{campaign_id}-{r.user_id}-{r.subscription_id}",
+        )
+        count += 1
+
+    return {"sent": count, "pending_count": len(pending)}
+
+
+# ─── Phase 4: Update Response ────────────────────────────────────────────────
+
+
+async def update_response(
+    session: AsyncSession,
+    campaign_id: UUID,
+    response_id: UUID,
+    data: AttestationResponseUpdate,
+    current_user: CurrentUser,
+) -> AttestationResponse:
+    """Allow the original respondent to update their response (campaign must be ACTIVE)."""
+    campaign = await get_campaign(session, campaign_id)
+
+    if campaign.status != AttestationCampaignStatus.ACTIVE:
+        raise BusinessRuleViolation(
+            "ATTESTATION-CAMPAIGN-NOT-ACTIVE",
+            f"Campaign is in status '{campaign.status.value}' — responses can only be updated in ACTIVE campaigns.",
+        )
+
+    response = await repo.get_response_by_id(session, response_id)
+    if response is None:
+        raise EntityNotFound("AttestationResponse", response_id)
+
+    if response.respondent_id != current_user.user_id:
+        raise BusinessRuleViolation(
+            "ATTESTATION-RESPONSE-FORBIDDEN",
+            "Only the original respondent can update this response.",
+        )
+
+    updates = data.model_dump(exclude_unset=True)
+    if "alternative_product_ids" in updates and updates["alternative_product_ids"] is not None:
+        updates["alternative_product_ids"] = [str(uid) for uid in updates["alternative_product_ids"]]
+    response = await repo.update_response(session, response, updates)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="attestation_response.update",
+        entity_type="ATTESTATION_RESPONSE",
+        entity_id=response_id,
+        new_values={k: str(v) for k, v in updates.items()},
+    )
+    return response
+
+
+# ─── Phase 5: Cancel Signals ─────────────────────────────────────────────────
+
+
+async def get_cancel_signals(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    bu_ids: list[UUID] | None = None,
+) -> list[CancelSignal]:
+    """Return subscriptions where ≥70% of attestation respondents recommend cancellation.
+
+    Called by scenarios/service.py to populate CANCEL_SUBSCRIPTION suggestions.
+    bu_ids parameter is accepted for signature compatibility but subscription-level
+    BU filtering is handled upstream by the scenarios engine.
+    """
+    from app.domains.contracts import repository as contract_repo
+
+    rows = await repo.get_responses_from_closed_campaigns(session, current_user.tenant_id)
+
+    # Group responses by subscription_id
+    by_sub: dict[UUID, list] = defaultdict(list)
+    for row in rows:
+        response = row[0]  # AttestationResponse is first element
+        by_sub[response.subscription_id].append(row)
+
+    signals: list[CancelSignal] = []
+    for sub_id, sub_rows in by_sub.items():
+        total = len(sub_rows)
+        if total == 0:
+            continue
+
+        cancel_count = sum(
+            1 for row in sub_rows
+            if (
+                row[0].renewal_recommendation.value
+                if hasattr(row[0].renewal_recommendation, "value")
+                else row[0].renewal_recommendation
+            ) == "CANCEL"
+        )
+
+        if cancel_count / total < 0.70:
+            continue
+
+        cancel_pct = Decimal(cancel_count) / Decimal(total) * Decimal("100")
+
+        # Dominant criticality
+        crit_counts: dict[str, int] = {}
+        for row in sub_rows:
+            crit_val = (
+                row[0].criticality_assessment.value
+                if hasattr(row[0].criticality_assessment, "value")
+                else row[0].criticality_assessment
+            )
+            crit_counts[crit_val] = crit_counts.get(crit_val, 0) + 1
+        dominant_criticality = max(crit_counts, key=lambda k: crit_counts[k]) if crit_counts else ""
+
+        # Fetch subscription for product/vendor/cost info (cross-domain, repo-level)
+        sub = await contract_repo.get_subscription_by_id(session, sub_id)
+        if sub is None:
+            continue
+
+        signals.append(CancelSignal(
+            subscription_id=sub_id,
+            product_name=sub.product_name,
+            vendor_name=sub.vendor_name,
+            vendor_id=sub.vendor_id,
+            annual_cost=sub.annual_cost,
+            cancel_count=cancel_count,
+            total_responses=total,
+            cancel_pct=cancel_pct,
+            dominant_criticality=dominant_criticality,
+        ))
+
+    return signals

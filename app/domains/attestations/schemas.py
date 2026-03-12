@@ -1,6 +1,7 @@
 """Pydantic v2 schemas for AttestationCampaign and AttestationResponse (Phase 9A)."""
 
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -47,7 +48,7 @@ class AttestationCampaignRead(ReadBaseModel):
     campaign_name: str
     campaign_type: AttestationCampaignType
     created_by: UUID
-    creator_name: str | None
+    creator_name: str
     target_subscriptions: list[str]  # UUID strings from ARRAY column
     target_business_units: list[str] | None
     due_date: date
@@ -69,6 +70,8 @@ class AttestationResponseCreate(BaseModel):
     criticality_assessment: CriticalityAssessment
     renewal_recommendation: RenewalRecommendation | None = None
     comments: str | None = None
+    alternative_product_ids: list[UUID] | None = None
+    would_notice_if_removed: bool | None = None
 
 
 class AttestationResponseRead(ReadBaseModel):
@@ -76,13 +79,15 @@ class AttestationResponseRead(ReadBaseModel):
     campaign_id: UUID
     tenant_id: UUID
     subscription_id: UUID
-    subscription_product_name: str | None
+    subscription_product_name: str
     respondent_id: UUID
-    respondent_name: str | None
+    respondent_name: str
     usage_frequency: AccessFrequency
     criticality_assessment: CriticalityAssessment
     renewal_recommendation: RenewalRecommendation | None
     comments: str | None
+    alternative_product_ids: list[str] | None
+    would_notice_if_removed: bool | None
     responded_at: datetime
 
 
@@ -143,3 +148,124 @@ class AttestationSignalRead(ApiResponseModel):
     dominant_criticality: str | None
     dominant_recommendation: str | None
     response_count: int  # across all campaigns
+
+
+# ─── Alternative Product Signals (Phase 4) ───────────────────────────────────
+
+
+class AlternativeProductSignal(ApiResponseModel):
+    """A product substitutability signal derived from attestation responses."""
+    product_id: UUID
+    product_name: str | None
+    alternative_product_id: UUID
+    alternative_product_name: str | None
+    mention_count: int
+    respondent_count: int
+    mention_pct: Decimal
+
+
+# ─── Campaign Recipients (Phase 1) ───────────────────────────────────────────
+
+
+class CampaignRecipient(BaseModel):
+    """One resolved recipient: a (user, subscription) pair from SubscriptionUserAssignment."""
+    user_email: str
+    user_name: str | None = None
+    user_identifier: str
+    assignment_id: UUID
+    subscription_id: UUID
+    subscription_product_name: str | None = None
+    business_unit_id: UUID | None = None
+
+
+class ProvisioningResult(ApiResponseModel):
+    """Result of auto-provisioning DATA_USER accounts during campaign activation."""
+    created_count: int
+    linked_count: int
+    already_active_count: int
+    total: int
+    provisioned_user_ids: list[UUID]
+
+
+class CampaignRecipientsRead(ApiResponseModel):
+    """Resolved recipients for a campaign (preview or post-activation)."""
+    campaign_id: UUID
+    total_recipients: int
+    recipients: list[CampaignRecipient]
+
+
+# ─── My Surveys (Phase 2) ─────────────────────────────────────────────────────
+
+
+class MySurveySubscription(ApiResponseModel):
+    """Per-subscription progress item within a survey."""
+    subscription_id: UUID
+    product_name: str | None
+    vendor_name: str | None
+    responded: bool
+    responded_at: datetime | None
+
+
+class MySurveyRead(ApiResponseModel):
+    """A survey campaign as seen by the DATA_USER recipient."""
+    campaign_id: UUID
+    campaign_name: str
+    campaign_type: str
+    due_date: date
+    status: str
+    subscriptions: list[MySurveySubscription]
+    total_subscriptions: int
+    completed_subscriptions: int
+
+
+# ─── Recipient Tracking (Phase 2) ─────────────────────────────────────────────
+
+
+class RecipientTrackingEntry(ApiResponseModel):
+    """Per-recipient status row for campaign management tracking."""
+    recipient_id: UUID
+    user_id: UUID
+    user_name: str | None
+    user_email: str | None
+    subscription_id: UUID
+    subscription_product_name: str | None
+    email_sent_at: datetime | None
+    responded_at: datetime | None
+
+
+class RecipientTrackingRead(ApiResponseModel):
+    """Full recipient tracking summary for a campaign."""
+    campaign_id: UUID
+    total_recipients: int
+    responded_count: int
+    response_rate_pct: Decimal | None
+    recipients: list[RecipientTrackingEntry]
+
+
+# ─── Response Update (Phase 4) ────────────────────────────────────────────────
+
+
+class AttestationResponseUpdate(BaseModel):
+    """Partial update for an existing AttestationResponse (original respondent only)."""
+    usage_frequency: AccessFrequency | None = None
+    criticality_assessment: CriticalityAssessment | None = None
+    renewal_recommendation: RenewalRecommendation | None = None
+    comments: str | None = None
+    alternative_product_ids: list[UUID] | None = None
+    would_notice_if_removed: bool | None = None
+
+
+# ─── Cancel Signals (Phase 5) ────────────────────────────────────────────────
+
+
+class CancelSignal(ApiResponseModel):
+    """A subscription where ≥70% of attestation respondents recommend cancellation."""
+    subscription_id: UUID
+    product_name: str | None
+    vendor_name: str | None
+    vendor_id: UUID | None
+    annual_cost: Decimal | None
+    cancel_count: int
+    total_responses: int
+    cancel_pct: Decimal
+    dominant_criticality: str
