@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.shared.enums import (
     AlertAssigneeStrategy,
@@ -99,6 +99,15 @@ class TenantConfigurationUpdate(BaseModel):
     overlap_high_threshold: int | None = Field(None, ge=1, le=100)
     overlap_high_cost_threshold: Decimal | None = Field(None, ge=Decimal("0"))
     escalation_days: int | None = Field(None, ge=3, le=30)
+    survey_notification_channel: str | None = None
+
+    @field_validator("survey_notification_channel")
+    @classmethod
+    def validate_survey_notification_channel(cls, v: str | None) -> str | None:
+        if v is not None and v not in ("IN_APP", "EMAIL", "BOTH"):
+            raise ValueError("Must be one of: IN_APP, EMAIL, BOTH")
+        return v
+
     fx_rate_source: FxRateSource | None = None
     cost_visibility_executive: CostVisibilityLevel | None = None
     data_ingestion_default_mode: IngestionMode | None = None
@@ -144,6 +153,7 @@ class TenantConfigurationRead(ReadBaseModel):
     overlap_high_threshold: int
     overlap_high_cost_threshold: Decimal
     escalation_days: int
+    survey_notification_channel: str
     fx_rate_source: FxRateSource
     cost_visibility_executive: CostVisibilityLevel
     data_ingestion_default_mode: IngestionMode

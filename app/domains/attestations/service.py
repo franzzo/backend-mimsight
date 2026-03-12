@@ -185,6 +185,16 @@ async def update_campaign_status(
         updates["activated_at"] = _utcnow()
         updates["total_recipients"] = len(recipients)
 
+        # Phase 3: Send survey invitations (channel determined by tenant preference)
+        stored_recipients = await repo.list_campaign_recipients(session, campaign.campaign_id)
+        _, channel_pref = await _notify_campaign_recipients(
+            session, campaign, stored_recipients, current_user.tenant_id,
+        )
+
+        # Mark emails as sent (only if email channel is enabled)
+        if channel_pref in ("EMAIL", "BOTH"):
+            await repo.mark_campaign_emails_sent(session, campaign.campaign_id, _utcnow())
+
     campaign = await repo.update_campaign(session, campaign, updates)
 
     # ── Bug #4: ACTIVE → CLOSED side effects ──────────────────────────────────
@@ -387,6 +397,87 @@ async def get_attestation_signal(
         "dominant_recommendation": rec_val,
         "response_count": total_count,
     }
+
+
+# ─── Campaign Notification (Phase 3) ─────────────────────────────────────────
+
+
+async def _notify_campaign_recipients(
+    session: AsyncSession,
+    campaign: AttestationCampaign,
+    recipients: list,
+    tenant_id: UUID,
+) -> tuple[int, str]:
+    """Send survey invitation notifications to all campaign recipients.
+
+    Reads the tenant's survey_notification_channel preference to determine
+    delivery method: IN_APP only, EMAIL only, or BOTH.
+
+    Called during DRAFT -> ACTIVE transition after recipients are stored.
+    Returns (count, channel_preference_value) so the caller can act on the channel
+    without a redundant DB query.
+    """
+    from app.domains.notifications.service import create_notification_if_not_exists
+    from app.core.email import send_email
+    from app.domains.attestations.email_templates import (
+        survey_invitation_html,
+        survey_invitation_subject,
+    )
+    from app.core.config import settings
+    from app.domains.tenants.repository import get_tenant_configuration
+
+    # Read tenant notification channel preference (default: IN_APP)
+    tenant_config = await get_tenant_configuration(session, tenant_id)
+    channel_pref = AlertChannel(
+        tenant_config.survey_notification_channel
+        if tenant_config and tenant_config.survey_notification_channel
+        else AlertChannel.IN_APP.value
+    )
+
+    send_in_app = channel_pref in (AlertChannel.IN_APP, AlertChannel.BOTH)
+    send_email_flag = channel_pref in (AlertChannel.EMAIL, AlertChannel.BOTH)
+
+    count = 0
+    survey_base_url = f"{settings.app_base_url}/survey/{campaign.campaign_id}"
+
+    for r in recipients:
+        # In-app notification (if channel allows)
+        if send_in_app:
+            await create_notification_if_not_exists(
+                session,
+                tenant_id=tenant_id,
+                notification_type=NotificationType.ATTESTATION_SURVEY,
+                priority=AlertPriority.MEDIUM,
+                entity_type="ATTESTATION_CAMPAIGN",
+                entity_id=campaign.campaign_id,
+                title=f"New survey: {campaign.campaign_name}",
+                message=(
+                    f"You have been invited to complete a usage attestation survey "
+                    f"for '{campaign.campaign_name}'. Due date: {campaign.due_date}."
+                ),
+                assigned_to=r.user_id,
+                channel=channel_pref,
+                digest_schedule=DigestSchedule.NONE,
+                dedup_key=f"invite-{campaign.campaign_id}-{r.user_id}-{r.subscription_id}",
+            )
+
+        # Email (if channel allows, best-effort, non-blocking)
+        if send_email_flag and r.user and r.user.email:
+            await send_email(
+                to_email=r.user.email,
+                to_name=r.user.full_name,
+                subject=survey_invitation_subject(campaign.campaign_name),
+                html_content=survey_invitation_html(
+                    recipient_name=r.user.full_name,
+                    campaign_name=campaign.campaign_name,
+                    due_date=str(campaign.due_date),
+                    survey_url=survey_base_url,
+                ),
+            )
+
+        count += 1
+
+    return count, channel_pref.value
 
 
 # ─── Phase 2: My Surveys ──────────────────────────────────────────────────────

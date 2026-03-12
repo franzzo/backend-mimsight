@@ -375,6 +375,7 @@ async def sync_campaign_to_usage(
     await notify_attestation_under_utilisation(
         session,
         tenant_id=current_user.tenant_id,
+        campaign_id=campaign.campaign_id,
         campaign_name=campaign.campaign_name,
         under_utilised_subs=under_utilised_subs,
     )
@@ -410,10 +411,7 @@ async def sync_campaign_to_usage(
                     product_name=subscription.product_name or "Unknown",
                     annual_cost=subscription.annual_cost,
                     cancel_pct=cancel_pct,
-                    contract_owner_id=(
-                        subscription.contract.internal_owner_id
-                        if subscription.contract else None
-                    ),
+                    contract_owner_id=subscription.internal_owner_id,
                 )
 
     return sync_result

@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     cors_allow_credentials: bool = False
 
+    # SendGrid email
+    sendgrid_api_key: str = ""
+    sendgrid_from_email: str = "noreply@example.com"
+    sendgrid_from_name: str = "Market Intelligence"
+    # Frontend URL (Vercel) — used to build survey links in emails.
+    app_base_url: str = "http://localhost:3000"
+
     # Ingestion async threshold
     # Files with total_rows <= threshold are validated/loaded synchronously.
     # Files with total_rows > threshold are processed by a background arq job.

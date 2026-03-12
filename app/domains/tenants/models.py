@@ -283,6 +283,11 @@ class TenantConfiguration(TimestampMixin, Base):
     escalation_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=7,
     )
+    # Survey / attestation notification channel — controls how campaign
+    # invitations and reminders are delivered. Default: IN_APP only.
+    survey_notification_channel: Mapped[str] = mapped_column(
+        String(10), default="IN_APP", server_default="IN_APP",
+    )
 
     # Cost & FX (R-CST-01)
     fx_rate_source: Mapped[FxRateSource] = mapped_column(

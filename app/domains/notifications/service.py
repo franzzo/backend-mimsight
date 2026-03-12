@@ -812,6 +812,7 @@ async def _resolve_next_milestone_date(
 async def notify_attestation_under_utilisation(
     session: AsyncSession,
     tenant_id: UUID,
+    campaign_id: UUID,
     campaign_name: str,
     under_utilised_subs: list[dict],
 ) -> int:
@@ -865,7 +866,7 @@ async def notify_attestation_under_utilisation(
         assigned_to=pm_id,
         channel=channel,
         digest_schedule=digest_schedule,
-        dedup_key=f"attestation_underutil_{campaign_name}",
+        dedup_key=f"attestation_underutil_{campaign_id}",
     )
     return 1 if notification else 0
 
