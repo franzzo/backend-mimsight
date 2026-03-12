@@ -439,7 +439,7 @@ async def get_forecast_with_scenario(
 
     scenario_savings = 0.0
     if scenario:
-        scenario_savings = float(scenario.total_savings or 0)
+        scenario_savings = float(scenario.estimated_annual_savings or 0)
 
     return {
         "fiscal_year": fiscal_year,
