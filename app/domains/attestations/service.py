@@ -82,6 +82,15 @@ async def get_campaign(
     return campaign
 
 
+async def get_response(
+    session: AsyncSession, response_id: UUID
+) -> AttestationResponse:
+    response = await repo.get_response_by_id(session, response_id)
+    if not response:
+        raise EntityNotFound("AttestationResponse", response_id)
+    return response
+
+
 async def list_responses(
     session: AsyncSession,
     campaign_id: UUID,
