@@ -3,7 +3,8 @@
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import bindparam, func, select, text
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.attestations.models import AttestationCampaign, AttestationCampaignRecipient, AttestationResponse
@@ -368,14 +369,21 @@ async def get_alternative_product_signals(
     subscription_ids: when provided, restricts results to those subscriptions only.
     Pass [UUID(s) for s in campaign.target_subscriptions] to scope to a campaign.
     """
+    # Use bindparam with explicit PGUUID type so SQLAlchemy handles UUID coercion —
+    # no ::uuid casts on parameters needed (and :param::uuid is forbidden in text()
+    # because the :: confuses SQLAlchemy's parameter regex, silently dropping substitution).
     sub_filter = ""
-    params: dict = {"tenant_id": str(tenant_id)}
+    typed_params: list = [bindparam("tenant_id", type_=PGUUID(as_uuid=True))]
+    params: dict = {"tenant_id": tenant_id}  # UUID object — no str() conversion needed
+
     if subscription_ids:
-        # Numbered named params — safe parameterized IN clause, no SQL injection risk.
-        sub_params = {f"sub_{i}": str(uid) for i, uid in enumerate(subscription_ids)}
-        placeholders = ", ".join(f":sub_{i}::uuid" for i in range(len(subscription_ids)))
-        sub_filter = f"AND ar.subscription_id IN ({placeholders})"
-        params.update(sub_params)
+        # expanding=True: SQLAlchemy expands a single :subscription_ids param into
+        # ($1, $2, ...) at execution time — no manual numbered placeholder building.
+        sub_filter = "AND ar.subscription_id IN :subscription_ids"
+        typed_params.append(
+            bindparam("subscription_ids", expanding=True, type_=PGUUID(as_uuid=True))
+        )
+        params["subscription_ids"] = subscription_ids  # list[UUID] — no str() conversion
 
     sql = text(f"""
         WITH product_respondent_counts AS (
@@ -383,12 +391,12 @@ async def get_alternative_product_signals(
             -- Product-scoped (not subscription-scoped) so that one product with two
             -- subscriptions collapses to a single (product, alternative) row rather
             -- than producing duplicate pairs with different respondent_counts.
-            -- Applies the same {sub_filter} as the outer query so the denominator
+            -- Applies the same subscription filter as the outer query so the denominator
             -- is consistent with the filtered subscription set.
             SELECT s.product_id, COUNT(DISTINCT ar.respondent_id) AS total_respondents
             FROM attestation_responses ar
             JOIN subscriptions s ON ar.subscription_id = s.subscription_id
-            WHERE ar.tenant_id = :tenant_id::uuid
+            WHERE ar.tenant_id = :tenant_id
               AND ar.deleted_at IS NULL
               {sub_filter}
             GROUP BY s.product_id
@@ -410,7 +418,7 @@ async def get_alternative_product_signals(
         JOIN LATERAL unnest(ar.alternative_product_ids) AS unnested(alt_id) ON TRUE
         LEFT JOIN vendor_products ap
             ON ap.product_id = unnested.alt_id::uuid
-        WHERE ar.tenant_id   = :tenant_id::uuid
+        WHERE ar.tenant_id   = :tenant_id
           AND ar.deleted_at  IS NULL
           AND ar.alternative_product_ids IS NOT NULL
           {sub_filter}
@@ -421,7 +429,7 @@ async def get_alternative_product_signals(
             ap.product_name,
             prc.total_respondents
         ORDER BY mention_count DESC
-    """)
+    """).bindparams(*typed_params)
 
     rows = (await session.execute(sql, params)).all()
 

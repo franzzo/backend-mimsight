@@ -45,6 +45,44 @@ Steps: repo method → `ApiResponseModel` subclass → `response_model=list[XxxR
 
 ---
 
+## Raw SQL (`text()`) Rules
+
+**NEVER write `:param_name::type` in `text()` queries.** SQLAlchemy's parameter regex refuses
+to match `:param_name` when immediately followed by `::` — the substitution is silently skipped,
+the raw `:param_name::type` reaches asyncpg, and PostgreSQL throws `syntax error at or near ":"`.
+
+```python
+# WRONG — :tenant_id is never substituted; asyncpg receives the raw colon
+text("WHERE x = :tenant_id::uuid")
+
+# RIGHT — declare the type on the bindparam; no cast needed in the SQL
+text("WHERE x = :tenant_id").bindparams(bindparam("tenant_id", type_=PGUUID(as_uuid=True)))
+
+# ALSO RIGHT — CAST() syntax avoids the :: conflict (acceptable fallback)
+text("WHERE x = CAST(:tenant_id AS uuid)")
+```
+
+**NEVER build numbered params manually for IN clauses** (`sub_0`, `sub_1`, ...).
+Use `bindparam("name", expanding=True, type_=PGUUID(as_uuid=True))` — pass a `list[UUID]`
+directly; SQLAlchemy expands it into positional placeholders at execution time.
+
+```python
+# WRONG — manual loop, numbered params, ::uuid cast conflict
+placeholders = ", ".join(f":sub_{i}::uuid" for i in range(len(ids)))
+sub_filter = f"AND id IN ({placeholders})"
+
+# RIGHT — single expanding param, no string building, no cast conflict
+sub_filter = "AND id IN :ids"
+bp = bindparam("ids", expanding=True, type_=PGUUID(as_uuid=True))
+sql = text(f"... {sub_filter}").bindparams(bp)
+params = {"ids": ids}  # list[UUID] passed directly
+```
+
+**Column-expression casts are fine** — `unnested.alt_id::uuid` in a SELECT or JOIN is a SQL
+expression cast on a column, not on a parameter. It never involves `:name` syntax and is safe.
+
+---
+
 ## RLS — Mandatory for Every TenantScopedMixin Table
 
 Apply in the **same migration** as `op.create_table`. Use this exact pattern verbatim:
