@@ -70,6 +70,7 @@ class BenchmarkAggregateRead(ReadBaseModel):
     aggregate_id: UUID
     product_id: UUID
     product_name: str | None
+    vendor_id: UUID | None
     vendor_name: str | None
     time_period: str
     contributor_count: int

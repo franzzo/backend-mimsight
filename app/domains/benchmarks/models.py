@@ -201,6 +201,11 @@ class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
         return self.product.product_name if self.product else None
 
     @hybrid_property
+    def vendor_id(self) -> uuid.UUID | None:
+        """Denormalized vendor ID via product."""
+        return self.product.vendor_id if self.product else None
+
+    @hybrid_property
     def vendor_name(self) -> str | None:
         """Denormalized vendor name via product."""
         if self.product and self.product.vendor:
