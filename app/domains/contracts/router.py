@@ -438,8 +438,9 @@ async def list_subscription_users(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     include_removed: bool = Query(False),
+    business_unit_id: UUID | None = Query(None),
 ):
-    """List all users assigned to this subscription."""
+    """List users assigned to this subscription, optionally filtered by business unit."""
     await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
     items, total = await service.list_user_assignments(
         session,
@@ -447,6 +448,7 @@ async def list_subscription_users(
         limit=limit,
         offset=offset,
         include_removed=include_removed,
+        business_unit_id=business_unit_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

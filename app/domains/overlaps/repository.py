@@ -5,11 +5,11 @@ All SQL lives here.
 
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.domains.contracts.models import Subscription
+from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
 from app.domains.vendors.models import VendorProduct, ProductCapability  # cross-domain JOIN dependency
 from app.shared.enums import OverlapDimension, SubscriptionStatus
@@ -37,6 +37,8 @@ async def list_overlaps(
     severity: str | None = None,
     min_score: float | None = None,
     vendor_id: UUID | None = None,
+    subscription_id: UUID | None = None,
+    contract_id: UUID | None = None,
     include_excluded: bool = False,
     sort_by: str | None = None,
     sort_dir: str = "desc",
@@ -69,6 +71,26 @@ async def list_overlaps(
         )
         base = base.where(vendor_filter)
         count_q = count_q.where(vendor_filter)
+
+    if subscription_id is not None:
+        sub_filter = or_(
+            OverlapAnalysis.subscription_a_id == subscription_id,
+            OverlapAnalysis.subscription_b_id == subscription_id,
+        )
+        base = base.where(sub_filter)
+        count_q = count_q.where(sub_filter)
+
+    if contract_id is not None:
+        sub_ids = select(Subscription.subscription_id).where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+        contract_filter = or_(
+            OverlapAnalysis.subscription_a_id.in_(sub_ids),
+            OverlapAnalysis.subscription_b_id.in_(sub_ids),
+        )
+        base = base.where(contract_filter)
+        count_q = count_q.where(contract_filter)
 
     sort_col = OVERLAP_SORT_COLUMNS.get(sort_by) if sort_by else None
     if sort_col is not None:

@@ -21,6 +21,7 @@ from app.domains.contracts.models import (
     SubscriptionUserAssignment,
 )
 from app.domains.contracts.schemas import BUAllocationMatrixRead
+from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCommodityCoverage,
     Vendor,
@@ -334,8 +335,9 @@ async def list_user_assignments_by_subscription(
     limit: int = 50,
     offset: int = 0,
     include_removed: bool = False,
+    business_unit_id: UUID | None = None,
 ) -> tuple[list[SubscriptionUserAssignment], int]:
-    """List all user assignments for a subscription."""
+    """List user assignments for a subscription, optionally filtered by business unit."""
     base = select(SubscriptionUserAssignment).where(
         SubscriptionUserAssignment.subscription_id == subscription_id,
         SubscriptionUserAssignment.deleted_at.is_(None),
@@ -348,6 +350,10 @@ async def list_user_assignments_by_subscription(
             SubscriptionUserAssignment.deleted_at.is_(None),
         )
     )
+
+    if business_unit_id is not None:
+        base = base.where(SubscriptionUserAssignment.business_unit_id == business_unit_id)
+        count_q = count_q.where(SubscriptionUserAssignment.business_unit_id == business_unit_id)
 
     if not include_removed:
         base = base.where(SubscriptionUserAssignment.removed_date.is_(None))
@@ -464,6 +470,8 @@ async def get_bu_allocation_matrix(
     tenant_id: UUID,
     *,
     commodity_category: str | None = None,
+    vendor_name: str | None = None,
+    product_category: str | None = None,
 ) -> list[BUAllocationMatrixRead]:
     """Get subscription × business unit allocation matrix, enriched with display metadata.
 
@@ -482,8 +490,6 @@ async def get_bu_allocation_matrix(
         annual_cost, currency_code, business_unit_id, business_unit_name, user_count,
         product_category
     """
-    from app.domains.tenants.models import BusinessUnit
-
     stmt = (
         select(
             SubscriptionUserAssignment.subscription_id,
@@ -551,6 +557,12 @@ async def get_bu_allocation_matrix(
             .exists()
         )
         stmt = stmt.where(commodity_filter)
+
+    if vendor_name is not None:
+        stmt = stmt.where(Vendor.vendor_name == vendor_name)
+
+    if product_category is not None:
+        stmt = stmt.where(VendorProduct.product_category == product_category)
 
     result = await session.execute(stmt)
     rows = result.all()

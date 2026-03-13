@@ -214,6 +214,8 @@ async def update_usage_metric(
 @usage_router.get("/bu-allocation-matrix", response_model=list[BUAllocationMatrixRead])
 async def get_bu_allocation_matrix(
     commodity_category: str | None = Query(None),
+    vendor_name: str | None = Query(None),
+    product_category: str | None = Query(None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
@@ -225,5 +227,8 @@ async def get_bu_allocation_matrix(
     This helps identify cross-BU shared subscriptions and cost allocation patterns.
     """
     return await contracts_service.get_bu_allocation_matrix(
-        session, current_user.tenant_id, commodity_category=commodity_category
+        session, current_user.tenant_id,
+        commodity_category=commodity_category,
+        vendor_name=vendor_name,
+        product_category=product_category,
     )

@@ -142,6 +142,7 @@ async def list_business_units(
     offset: int = 0,
     search: str | None = None,
     bu_ids: list[UUID] | None = None,
+    ids: list[UUID] | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[BusinessUnit], int]:
@@ -153,6 +154,10 @@ async def list_business_units(
     if bu_ids is not None:
         base = base.where(BusinessUnit.business_unit_id.in_(bu_ids))
         count_q = count_q.where(BusinessUnit.business_unit_id.in_(bu_ids))
+
+    if ids is not None:
+        base = base.where(BusinessUnit.business_unit_id.in_(ids))
+        count_q = count_q.where(BusinessUnit.business_unit_id.in_(ids))
 
     if search:
         pattern = f"%{search}%"

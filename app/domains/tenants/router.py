@@ -135,6 +135,7 @@ async def list_business_units(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: str | None = None,
+    ids: list[UUID] | None = Query(None),
 ):
     """List BUs for current tenant. Respects BU scoping (R-ACC-02)."""
     # Load user to get assigned BUs
@@ -144,7 +145,7 @@ async def list_business_units(
     bu_ids = get_user_business_unit_filter(current_user, user.assigned_business_units)
 
     items, total = await service.list_business_units(
-        session, limit=limit, offset=offset, search=search, bu_ids=bu_ids,
+        session, limit=limit, offset=offset, search=search, bu_ids=bu_ids, ids=ids,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

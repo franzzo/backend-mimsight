@@ -590,8 +590,9 @@ async def list_user_assignments(
     limit: int = 50,
     offset: int = 0,
     include_removed: bool = False,
+    business_unit_id: UUID | None = None,
 ) -> tuple[list[SubscriptionUserAssignment], int]:
-    """List user assignments for a subscription."""
+    """List user assignments for a subscription, optionally filtered by business unit."""
     # Ensure subscription exists
     await get_subscription(session, subscription_id)
     return await repo.list_user_assignments_by_subscription(
@@ -600,6 +601,7 @@ async def list_user_assignments(
         limit=limit,
         offset=offset,
         include_removed=include_removed,
+        business_unit_id=business_unit_id,
     )
 
 
@@ -731,13 +733,18 @@ async def get_bu_allocation_matrix(
     tenant_id: UUID,
     *,
     commodity_category: str | None = None,
+    vendor_name: str | None = None,
+    product_category: str | None = None,
 ) -> list[BUAllocationMatrixRead]:
     """Get the subscription × business unit allocation matrix.
 
     Shows which BUs are paying for the same subscriptions/products.
     """
     return await repo.get_bu_allocation_matrix(
-        session, tenant_id, commodity_category=commodity_category
+        session, tenant_id,
+        commodity_category=commodity_category,
+        vendor_name=vendor_name,
+        product_category=product_category,
     )
 
 

@@ -188,9 +188,10 @@ async def list_business_units(
     offset: int = 0,
     search: str | None = None,
     bu_ids: list[UUID] | None = None,
+    ids: list[UUID] | None = None,
 ) -> tuple[list[BusinessUnit], int]:
     return await repo.list_business_units(
-        session, limit=limit, offset=offset, search=search, bu_ids=bu_ids
+        session, limit=limit, offset=offset, search=search, bu_ids=bu_ids, ids=ids
     )
 
 
