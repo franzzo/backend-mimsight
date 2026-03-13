@@ -73,6 +73,7 @@ async def list_usage_records(
 
 @usage_router.get("/utilisation", response_model=list[UtilisationSummaryRead])
 async def get_utilisation_summary(
+    contract_id: UUID | None = None,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
@@ -84,12 +85,13 @@ async def get_utilisation_summary(
             current_user, user.assigned_business_units
         )
     return await service.get_utilisation_summary(
-        session, current_user, bu_ids=bu_ids
+        session, current_user, bu_ids=bu_ids, contract_id=contract_id
     )
 
 
 @usage_router.get("/under-utilised", response_model=list[UnderUtilisedRead])
 async def get_under_utilised(
+    contract_id: UUID | None = None,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
@@ -101,12 +103,13 @@ async def get_under_utilised(
             current_user, user.assigned_business_units
         )
     return await service.get_under_utilised(
-        session, current_user, bu_ids=bu_ids
+        session, current_user, bu_ids=bu_ids, contract_id=contract_id
     )
 
 
 @usage_router.get("/dormant", response_model=list[DormantSubscriptionRead])
 async def get_dormant_subscriptions(
+    contract_id: UUID | None = None,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
@@ -118,12 +121,13 @@ async def get_dormant_subscriptions(
             current_user, user.assigned_business_units
         )
     return await service.get_dormant_subscriptions(
-        session, current_user, bu_ids=bu_ids
+        session, current_user, bu_ids=bu_ids, contract_id=contract_id
     )
 
 
 @usage_router.get("/decline-alerts", response_model=list[UsageDeclineAlertRead])
 async def get_usage_decline_alerts(
+    contract_id: UUID | None = None,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
@@ -136,7 +140,7 @@ async def get_usage_decline_alerts(
             current_user, user.assigned_business_units
         )
     return await service.get_usage_decline_alerts(
-        session, current_user, bu_ids=bu_ids
+        session, current_user, bu_ids=bu_ids, contract_id=contract_id
     )
 
 

@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.shared.enums import ScenarioStatus
 
@@ -36,6 +37,7 @@ async def list_scenarios(
     status: str | None = None,
     scenario_type: str | None = None,
     creator_id: UUID | None = None,
+    contract_id: UUID | None = None,
     include_archived: bool = False,
     bu_ids: list[UUID] | None = None,
     current_user_id: UUID | None = None,
@@ -88,6 +90,22 @@ async def list_scenarios(
         )
         base = base.where(filt)
         count_q = count_q.where(filt)
+
+    if contract_id is not None:
+        sub_ids = (
+            select(Subscription.subscription_id)
+            .where(
+                Subscription.contract_id == contract_id,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        contract_filter = OptimisationScenario.scenario_id.in_(
+            select(ScenarioAction.scenario_id)
+            .where(ScenarioAction.subscription_id.in_(sub_ids))
+            .distinct()
+        )
+        base = base.where(contract_filter)
+        count_q = count_q.where(contract_filter)
 
     sort_col = SCENARIO_SORT_COLUMNS.get(sort_by) if sort_by else None
     if sort_col is not None:

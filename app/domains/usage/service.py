@@ -215,6 +215,7 @@ async def get_utilisation_summary(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[UtilisationSummaryRead]:
     """R-USG-01 + R-USG-03: Utilisation summary across all active subscriptions.
 
@@ -222,7 +223,7 @@ async def get_utilisation_summary(
     from the latest usage record, and adjust confidence for staleness.
     """
     rows = await repo.get_all_subscriptions_with_latest_usage(
-        session, bu_ids=bu_ids
+        session, bu_ids=bu_ids, contract_id=contract_id
     )
 
     vendor_name_cache: dict[UUID, str] = {}
@@ -316,6 +317,7 @@ async def get_under_utilised(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[UnderUtilisedRead]:
     """R-USG-02: Under-utilisation detection with waste cost calculation.
 
@@ -326,7 +328,7 @@ async def get_under_utilised(
     threshold_pct = config.under_utilised_threshold_pct
 
     rows = await repo.get_under_utilised_subscriptions(
-        session, threshold_pct, bu_ids=bu_ids
+        session, threshold_pct, bu_ids=bu_ids, contract_id=contract_id
     )
 
     vendor_name_cache: dict[UUID, str] = {}
@@ -380,6 +382,7 @@ async def get_dormant_subscriptions(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[DormantSubscriptionRead]:
     """R-USG-02: Dormant detection.
 
@@ -390,7 +393,7 @@ async def get_dormant_subscriptions(
     dormant_months = config.dormant_threshold_months
 
     dormant_subs = await repo.get_dormant_subscriptions(
-        session, dormant_months, bu_ids=bu_ids
+        session, dormant_months, bu_ids=bu_ids, contract_id=contract_id
     )
 
     vendor_name_cache: dict[UUID, str] = {}
@@ -450,6 +453,7 @@ async def get_usage_decline_alerts(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[UsageDeclineAlertRead]:
     """R-USG-02: Month-over-month usage decline detection.
 
@@ -461,7 +465,7 @@ async def get_usage_decline_alerts(
     base_threshold_pct = config.usage_decline_alert_pct
 
     sub_ids = await repo.get_subscriptions_with_multiple_usage_records(
-        session, bu_ids=bu_ids
+        session, bu_ids=bu_ids, contract_id=contract_id
     )
 
     vendor_name_cache: dict[UUID, str] = {}

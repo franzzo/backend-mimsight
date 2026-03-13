@@ -107,6 +107,7 @@ async def get_all_subscriptions_with_latest_usage(
     session: AsyncSession,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[tuple[Subscription, UsageRecord | None]]:
     """Join active subscriptions with their latest usage record.
 
@@ -145,6 +146,8 @@ async def get_all_subscriptions_with_latest_usage(
 
     if bu_ids is not None:
         stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+    if contract_id is not None:
+        stmt = stmt.where(Subscription.contract_id == contract_id)
 
     result = await session.execute(stmt)
     return list(result.tuples().all())
@@ -155,6 +158,7 @@ async def get_dormant_subscriptions(
     dormant_months: int,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[Subscription]:
     """Return active subscriptions with no usage record in the last N months."""
     # Use calendar-accurate month subtraction instead of approximate 30-day months
@@ -194,6 +198,8 @@ async def get_dormant_subscriptions(
 
     if bu_ids is not None:
         stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+    if contract_id is not None:
+        stmt = stmt.where(Subscription.contract_id == contract_id)
 
     result = await session.execute(stmt)
     return list(result.scalars().all())
@@ -217,6 +223,7 @@ async def get_subscriptions_with_multiple_usage_records(
     session: AsyncSession,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[UUID]:
     """Return subscription IDs that have at least 2 usage records (needed for MoM comparison)."""
     stmt = (
@@ -231,6 +238,8 @@ async def get_subscriptions_with_multiple_usage_records(
     )
     if bu_ids is not None:
         stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+    if contract_id is not None:
+        stmt = stmt.where(Subscription.contract_id == contract_id)
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
@@ -240,6 +249,7 @@ async def get_under_utilised_subscriptions(
     threshold_pct: int,
     *,
     bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
 ) -> list[tuple[Subscription, UsageRecord]]:
     """Return subs where the latest usage record's utilisation_pct < threshold."""
     # Subquery: latest usage per subscription (by period_end, not created_at)
@@ -278,6 +288,8 @@ async def get_under_utilised_subscriptions(
 
     if bu_ids is not None:
         stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+    if contract_id is not None:
+        stmt = stmt.where(Subscription.contract_id == contract_id)
 
     result = await session.execute(stmt)
     return list(result.tuples().all())
