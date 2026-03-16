@@ -141,13 +141,6 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         return len(self.subscriptions) if self.subscriptions else 0
 
     @hybrid_property
-    def total_subscription_cost(self) -> Decimal:
-        """Total annual cost of all subscriptions under this contract."""
-        if not self.subscriptions:
-            return Decimal("0")
-        return sum(sub.annual_cost for sub in self.subscriptions)
-
-    @hybrid_property
     def backup_owner_name(self) -> str | None:
         """Denormalized name of backup owner."""
         return self.backup_owner.full_name if self.backup_owner else None

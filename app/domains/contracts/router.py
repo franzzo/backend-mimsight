@@ -11,6 +11,7 @@ from app.core.permissions import enforce_bu_access, get_user_business_unit_filte
 from app.core.security import CurrentUser, get_current_user
 from app.domains.contracts import repository as contract_repo
 from app.domains.tenants import repository as tenant_repo
+from app.domains.tenants import service as tenant_service
 from app.domains.contracts import service
 from app.domains.vendors import service as vendor_service
 from app.domains.contracts.schemas import (
@@ -22,6 +23,7 @@ from app.domains.contracts.schemas import (
     ContractDetailRead,
     ContractOwnerUpdate,
     ContractRead,
+    ContractSwitchingConditionRef,
     ContractUpdate,
     CostComponentCreate,
     CostComponentRead,
@@ -179,8 +181,11 @@ async def get_contract(
                     status_code=403,
                     detail="Business-unit scoping restricts access to this resource",
                 )
-    # Filter out soft-deleted subscriptions from the response
-    contract.subscriptions = [s for s in contract.subscriptions if s.deleted_at is None]
+    # Compute total_subscription_cost via service (FX-normalised to reporting_currency).
+    tenant = await tenant_service.get_tenant(session, current_user.tenant_id)
+    contract.total_subscription_cost = await service.get_total_subscription_cost(
+        session, contract_id, current_user.tenant_id, tenant.reporting_currency
+    )
 
     # Vendor procurement enrichment (cross-domain service calls)
     intel = await vendor_service.get_vendor_procurement_intel(session, contract.vendor_id)
@@ -234,7 +239,14 @@ async def get_contract(
 
     # Set enrichment attributes for Pydantic serialisation
     contract.switching_difficulty = intel.switching_difficulty if intel else None
-    contract.switching_difficulty_conditions = [c.model_dump() for c in conditions]
+    contract.switching_difficulty_conditions = [
+        ContractSwitchingConditionRef(
+            usage_context=c.usage_context,
+            switching_difficulty=c.switching_difficulty,
+            context_notes=c.context_notes,
+        )
+        for c in conditions
+    ]
     contract.negotiation_leverage_notes = intel.negotiation_leverage_notes if intel else None
     contract.procurement_leverage_notes = intel.procurement_leverage_notes if intel else None
     contract.typical_discount_range_low = intel.typical_discount_range_low if intel else None

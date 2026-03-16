@@ -210,6 +210,8 @@ class PlaybookScenarioType(str, enum.Enum):
     LICENSE_DOWNGRADE = "LICENSE_DOWNGRADE"
     MIXED = "MIXED"
     GENERIC = "GENERIC"   # catch-all for multi-purpose / system templates
+    STANDARD_RENEWAL = "STANDARD_RENEWAL"
+    COMPETITIVE_BID = "COMPETITIVE_BID"
 
 
 class ScenarioActionType(str, enum.Enum):

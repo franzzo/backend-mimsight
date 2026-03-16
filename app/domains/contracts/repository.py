@@ -6,7 +6,9 @@ All SQL lives here.
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from decimal import Decimal
+
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -21,6 +23,7 @@ from app.domains.contracts.models import (
     SubscriptionUserAssignment,
 )
 from app.domains.contracts.schemas import BUAllocationMatrixRead
+from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCommodityCoverage,
@@ -1037,3 +1040,61 @@ async def list_contracts_by_owner(
         )
     )
     return list(result.scalars().all())
+
+
+async def get_total_subscription_cost_normalised(
+    session: AsyncSession,
+    contract_id: UUID,
+    tenant_id: UUID,
+    reporting_currency: str,
+) -> Decimal:
+    """Return total active-subscription cost for a contract, FX-normalised to reporting_currency.
+
+    Uses the same _latest_fx_rate_subquery pattern as reporting/repository.py.
+    Subscriptions whose currency_code has no FX row are assumed to already be in
+    reporting_currency (COALESCE rate → 1.0).
+    Returns Decimal("0") when the contract has no active subscriptions.
+    """
+    latest_date = (
+        select(
+            TenantFxRate.from_currency,
+            func.max(TenantFxRate.effective_date).label("max_date"),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .group_by(TenantFxRate.from_currency)
+        .subquery("latest_fx_date")
+    )
+
+    fx_rates = (
+        select(
+            TenantFxRate.from_currency,
+            TenantFxRate.rate,
+        )
+        .join(
+            latest_date,
+            and_(
+                TenantFxRate.from_currency == latest_date.c.from_currency,
+                TenantFxRate.effective_date == latest_date.c.max_date,
+            ),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .subquery("fx_rates")
+    )
+
+    normalised_cost = Subscription.annual_cost * func.coalesce(fx_rates.c.rate, 1)
+    q = (
+        select(func.coalesce(func.sum(normalised_cost), 0))
+        .outerjoin(fx_rates, Subscription.currency_code == fx_rates.c.from_currency)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    result = await session.execute(q)
+    return result.scalar_one()

@@ -22,6 +22,7 @@ from app.shared.enums import (
     PaymentFrequency,
     RenewalRelevance,
     SubscriptionStatus,
+    SwitchingDifficulty,
 )
 
 
@@ -303,15 +304,21 @@ class SubscriptionDetailRead(SubscriptionRead):
     cost_history: list[CostHistoryRead] = []
 
 
+class ContractSwitchingConditionRef(ApiResponseModel):
+    """Switching difficulty condition embedded in ContractDetailRead."""
+    usage_context: str
+    switching_difficulty: SwitchingDifficulty
+    context_notes: str | None
+
+
 class ContractDetailRead(ContractRead):
     """Contract with embedded subscriptions and vendor procurement intel."""
 
     subscription_count: int
-    total_subscription_cost: Decimal
-    subscriptions: list[SubscriptionRead] = []
+    total_subscription_cost: Decimal | None = None
     # Vendor procurement enrichment (populated via vendor_service)
     switching_difficulty: str | None = None
-    switching_difficulty_conditions: list[dict] = []
+    switching_difficulty_conditions: list[ContractSwitchingConditionRef] = []
     negotiation_leverage_notes: str | None = None
     procurement_leverage_notes: str | None = None
     typical_discount_range_low: Decimal | None = None

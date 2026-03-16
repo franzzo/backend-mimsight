@@ -94,6 +94,7 @@ class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
 class NegotiationEventCreate(BaseModel):
     event_type: NegotiationEventType
     event_date: date
+    currency_code: str = Field(..., min_length=3, max_length=3)
     vendor_contact_id: UUID | None = None
     vendor_initial_ask: Decimal | None = None
     our_target: Decimal | None = None
@@ -109,6 +110,7 @@ class NegotiationEventCreate(BaseModel):
 class NegotiationEventUpdate(BaseModel):
     event_type: NegotiationEventType | None = None
     event_date: date | None = None
+    currency_code: str | None = Field(None, min_length=3, max_length=3)
     vendor_contact_id: UUID | None = None
     vendor_initial_ask: Decimal | None = None
     our_target: Decimal | None = None
@@ -129,6 +131,7 @@ class NegotiationEventRead(ReadBaseModel):
     vendor_name: str | None
     event_type: NegotiationEventType
     event_date: date
+    currency_code: str
     conducted_by: UUID
     conducted_by_name: str | None
     vendor_contact_id: UUID | None
@@ -152,6 +155,7 @@ class NegotiationEventRead(ReadBaseModel):
 class NegotiationOutcomeCreate(BaseModel):
     vendor_id: UUID
     negotiation_year: int = Field(..., ge=2000, le=2100)
+    currency_code: str = Field(..., min_length=3, max_length=3)
     starting_position: Decimal | None = None
     target_position: Decimal | None = None
     final_outcome: Decimal | None = None
@@ -174,6 +178,7 @@ class NegotiationOutcomeRead(ReadBaseModel):
     vendor_id: UUID
     vendor_name: str | None
     negotiation_year: int
+    currency_code: str
     starting_position: Decimal | None
     target_position: Decimal | None
     final_outcome: Decimal | None

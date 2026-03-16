@@ -119,9 +119,9 @@ class NegotiationEvent(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base)
     linked_scenario_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("optimisation_scenarios.scenario_id"), nullable=True,
     )
-    # p17: ERM §1.1 — monetary values must carry explicit currency_code
-    currency_code: Mapped[str | None] = mapped_column(
-        String(3), nullable=True,
+    # p17/p05: ERM §1.1 — monetary values must carry explicit currency_code (NOT NULL)
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False,
     )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -140,14 +140,12 @@ class NegotiationEvent(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base)
     @hybrid_property
     def contract_reference(self) -> str | None:
         """Denormalized contract reference."""
-        return self.contract.contract_reference if self.contract else None
+        return self.contract.contract_reference
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
+    def vendor_name(self) -> str:
         """Denormalized vendor name via contract."""
-        if self.contract and self.contract.vendor:
-            return self.contract.vendor.vendor_name
-        return None
+        return self.contract.vendor_name
 
     @hybrid_property
     def conducted_by_name(self) -> str | None:
@@ -220,9 +218,9 @@ class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Bas
     lessons_learned: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
-    # p17: ERM §1.1 — monetary values must carry explicit currency_code
-    currency_code: Mapped[str | None] = mapped_column(
-        String(3), nullable=True,
+    # p17/p05: ERM §1.1 — monetary values must carry explicit currency_code (NOT NULL)
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False,
     )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -240,14 +238,14 @@ class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Bas
     playbook: Mapped["NegotiationPlaybook | None"] = relationship(lazy="selectin")
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
+    def vendor_name(self) -> str:
         """Denormalized vendor name."""
-        return self.vendor.vendor_name if self.vendor else None
+        return self.vendor.vendor_name
 
     @hybrid_property
     def contract_reference(self) -> str | None:
         """Denormalized contract reference."""
-        return self.contract.contract_reference if self.contract else None
+        return self.contract.contract_reference
 
     @hybrid_property
     def conducted_by_name(self) -> str | None:

@@ -1519,6 +1519,18 @@ async def get_raci_matrix(
     return {"entries": entries, "total": len(entries)}
 
 
+async def get_total_subscription_cost(
+    session: AsyncSession,
+    contract_id: UUID,
+    tenant_id: UUID,
+    reporting_currency: str,
+) -> Decimal:
+    """Return FX-normalised total subscription cost for a contract in reporting_currency."""
+    return await repo.get_total_subscription_cost_normalised(
+        session, contract_id, tenant_id, reporting_currency
+    )
+
+
 async def reassign_owner(
     session: AsyncSession,
     contract_id: UUID,
