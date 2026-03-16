@@ -83,6 +83,7 @@ class ScenarioActionCreate(BaseModel):
     subscription_id: UUID
     current_cost: Decimal = Field(..., ge=Decimal("0"))
     proposed_cost: Decimal = Field(..., ge=Decimal("0"))
+    currency_code: str | None = None
     current_seats: int | None = Field(None, ge=0)
     proposed_seats: int | None = Field(None, ge=0)
     substitute_product_id: UUID | None = None

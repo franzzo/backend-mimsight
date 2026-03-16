@@ -562,6 +562,7 @@ async def create_action(
         current_cost=data.current_cost,
         proposed_cost=data.proposed_cost,
         savings_amount=savings_amount,
+        currency_code=data.currency_code,
         current_seats=data.current_seats,
         proposed_seats=data.proposed_seats,
         substitute_product_id=data.substitute_product_id,
