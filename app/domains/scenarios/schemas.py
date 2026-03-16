@@ -65,6 +65,9 @@ class ScenarioRead(ReadBaseModel):
     current_annual_cost: Decimal
     projected_annual_cost: Decimal
     estimated_annual_savings: Decimal
+    # currency_code is the reporting_currency these monetary totals are denominated in.
+    # Populated by _recompute_scenario_totals; null for scenarios with no actions yet.
+    currency_code: str | None
     savings_confidence: SavingsConfidence
     implementation_risk: ImplementationRisk | None
     implementation_notes: str | None

@@ -4,13 +4,15 @@ All SQL lives here.
 """
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.shared.enums import ScenarioStatus
 
@@ -23,6 +25,112 @@ SCENARIO_SORT_COLUMNS = {
     "created_at": OptimisationScenario.created_at,
     "updated_at": OptimisationScenario.updated_at,
 }
+
+
+# ─── FX Rate Helpers (R-CST-01 — same pattern as reporting/repository.py) ──
+
+
+def _latest_fx_rate_subquery(reporting_currency: str, tenant_id: "UUID | None" = None):
+    """Build a subquery returning the latest FX rate per from_currency -> reporting_currency.
+
+    Returns a subquery with columns: (from_currency, rate).
+    Used to normalise scenario action costs to reporting_currency before summing.
+    Canonical reference: reporting/repository.py::_latest_fx_rate_subquery
+    """
+    latest_date_q = (
+        select(
+            TenantFxRate.from_currency,
+            func.max(TenantFxRate.effective_date).label("max_date"),
+        )
+        .where(TenantFxRate.to_currency == reporting_currency)
+    )
+    if tenant_id is not None:
+        latest_date_q = latest_date_q.where(TenantFxRate.tenant_id == tenant_id)
+    latest_date = latest_date_q.group_by(TenantFxRate.from_currency).subquery("latest_fx_date")
+
+    fx_rates_q = (
+        select(
+            TenantFxRate.from_currency,
+            TenantFxRate.rate,
+        )
+        .join(
+            latest_date,
+            and_(
+                TenantFxRate.from_currency == latest_date.c.from_currency,
+                TenantFxRate.effective_date == latest_date.c.max_date,
+            ),
+        )
+        .where(TenantFxRate.to_currency == reporting_currency)
+    )
+    if tenant_id is not None:
+        fx_rates_q = fx_rates_q.where(TenantFxRate.tenant_id == tenant_id)
+    return fx_rates_q.subquery("fx_rates")
+
+
+async def get_scenario_normalised_totals(
+    session: AsyncSession,
+    scenario_id: UUID,
+    reporting_currency: str,
+    tenant_id: UUID,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> tuple[Decimal, Decimal]:
+    """Return (current_annual_cost, projected_annual_cost) normalised to reporting_currency.
+
+    Follows Rule 2 of Monetary Values invariant: every sum() over monetary fields
+    must normalise to reporting_currency first via FX rate join.
+    COALESCE(rate, 1) handles the identity case where currency == reporting_currency.
+    """
+    fx_rates = _latest_fx_rate_subquery(reporting_currency, tenant_id)
+
+    normalised_current = (
+        ScenarioAction.current_cost * func.coalesce(fx_rates.c.rate, 1)
+    )
+    normalised_proposed = (
+        ScenarioAction.proposed_cost * func.coalesce(fx_rates.c.rate, 1)
+    )
+
+    q = (
+        select(
+            func.coalesce(func.sum(normalised_current), 0).label("current_annual_cost"),
+            func.coalesce(func.sum(normalised_proposed), 0).label("projected_annual_cost"),
+        )
+        .outerjoin(fx_rates, ScenarioAction.currency_code == fx_rates.c.from_currency)
+        .where(
+            ScenarioAction.scenario_id == scenario_id,
+            ScenarioAction.deleted_at.is_(None),
+        )
+    )
+
+    if bu_ids is not None:
+        q = q.where(
+            or_(
+                ScenarioAction.affected_business_unit_id.in_(bu_ids),
+                ScenarioAction.affected_business_unit_id.is_(None),
+            )
+        )
+
+    result = await session.execute(q)
+    row = result.one()
+    return Decimal(str(row.current_annual_cost)), Decimal(str(row.projected_annual_cost))
+
+
+async def get_fx_rate_map(
+    session: AsyncSession,
+    reporting_currency: str,
+    tenant_id: UUID,
+) -> dict[str, Decimal]:
+    """Return a dict mapping from_currency -> rate for in-memory FX normalisation.
+
+    Used when scenario actions are already loaded as ORM objects and a SQL join
+    is impractical (e.g. BU-filtered detail view).
+    COALESCE is not applied here; callers must use .get(currency, Decimal("1")).
+    """
+    fx_rates = _latest_fx_rate_subquery(reporting_currency, tenant_id)
+    result = await session.execute(
+        select(fx_rates.c.from_currency, fx_rates.c.rate)
+    )
+    return {row.from_currency: Decimal(str(row.rate)) for row in result}
 
 
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────

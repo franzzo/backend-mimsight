@@ -81,14 +81,21 @@ async def _recompute_scenario_totals(
     session: AsyncSession,
     scenario: OptimisationScenario,
 ) -> None:
-    """Recompute scenario cost totals from all actions."""
-    actions = await repo.list_actions_for_scenario(session, scenario.scenario_id)
+    """Recompute scenario cost totals from all actions, normalised to reporting_currency.
 
-    current_annual_cost = sum(
-        (a.current_cost for a in actions), Decimal("0")
-    )
-    projected_annual_cost = sum(
-        (a.proposed_cost for a in actions), Decimal("0")
+    Rule 2 (Monetary Values invariant): every sum() over monetary fields must
+    normalise to reporting_currency first via FX join.
+    """
+    from app.domains.tenants.service import get_tenant
+
+    tenant = await get_tenant(session, scenario.tenant_id)
+    reporting_currency = tenant.reporting_currency
+
+    current_annual_cost, projected_annual_cost = await repo.get_scenario_normalised_totals(
+        session,
+        scenario.scenario_id,
+        reporting_currency,
+        scenario.tenant_id,
     )
     estimated_annual_savings = current_annual_cost - projected_annual_cost
 
@@ -96,6 +103,7 @@ async def _recompute_scenario_totals(
         "current_annual_cost": current_annual_cost,
         "projected_annual_cost": projected_annual_cost,
         "estimated_annual_savings": estimated_annual_savings,
+        "currency_code": reporting_currency,
     })
 
 
@@ -203,6 +211,8 @@ async def get_scenario_detail(
     total_action_count = len(all_actions)
 
     if bu_ids is not None:
+        from app.domains.tenants.service import get_tenant
+
         bu_id_set = set(bu_ids)
         visible = [
             a for a in all_actions
@@ -210,11 +220,22 @@ async def get_scenario_detail(
             or a.affected_business_unit_id in bu_id_set
         ]
         scenario.actions = visible
+
+        # Rule 2 (Monetary Values): normalise each action's cost to reporting_currency
+        # before summing — actions may carry different currency_codes.
+        tenant = await get_tenant(session, scenario.tenant_id)
+        reporting_currency = tenant.reporting_currency
+        fx_map = await repo.get_fx_rate_map(session, reporting_currency, scenario.tenant_id)
+
         scenario.current_annual_cost = sum(
-            (a.current_cost for a in visible), Decimal("0")
+            (a.current_cost * fx_map.get(a.currency_code or reporting_currency, Decimal("1"))
+             for a in visible),
+            Decimal("0"),
         )
         scenario.projected_annual_cost = sum(
-            (a.proposed_cost for a in visible), Decimal("0")
+            (a.proposed_cost * fx_map.get(a.currency_code or reporting_currency, Decimal("1"))
+             for a in visible),
+            Decimal("0"),
         )
         scenario.estimated_annual_savings = (
             scenario.current_annual_cost - scenario.projected_annual_cost
@@ -425,6 +446,7 @@ async def clone_scenario(
         current_annual_cost=original.current_annual_cost,
         projected_annual_cost=original.projected_annual_cost,
         estimated_annual_savings=original.estimated_annual_savings,
+        currency_code=original.currency_code,
         savings_confidence=original.savings_confidence,
         implementation_risk=original.implementation_risk,
         implementation_notes=original.implementation_notes,
@@ -444,6 +466,7 @@ async def clone_scenario(
             current_cost=orig_action.current_cost,
             proposed_cost=orig_action.proposed_cost,
             savings_amount=orig_action.savings_amount,
+            currency_code=orig_action.currency_code,
             current_seats=orig_action.current_seats,
             proposed_seats=orig_action.proposed_seats,
             substitute_product_id=orig_action.substitute_product_id,
