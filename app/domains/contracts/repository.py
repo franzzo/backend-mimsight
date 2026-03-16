@@ -157,7 +157,7 @@ async def update_contract(
 async def list_subscriptions(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_id: UUID | None = None,
@@ -205,9 +205,29 @@ async def list_subscriptions(
 
     if search:
         pattern = f"%{search}%"
+        # Correlated EXISTS subqueries avoid join conflicts with the vendor_id filter above.
+        # Subscription displays as "vendor_name — product_name" so both names must be searchable.
+        vendor_name_match = (
+            select(Contract.contract_id)
+            .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
+            .where(
+                Contract.contract_id == Subscription.contract_id,
+                Vendor.vendor_name.ilike(pattern),
+            )
+            .exists()
+        )
+        product_name_match = (
+            select(VendorProduct.product_id)
+            .where(
+                VendorProduct.product_id == Subscription.product_id,
+                VendorProduct.product_name.ilike(pattern),
+            )
+            .exists()
+        )
         filt = or_(
+            vendor_name_match,
+            product_name_match,
             Subscription.notes.ilike(pattern),
-            Subscription.business_justification.ilike(pattern),
         )
         base = base.where(filt)
         count_q = count_q.where(filt)
@@ -219,9 +239,10 @@ async def list_subscriptions(
         order = Subscription.start_date.desc()
 
     total = (await session.execute(count_q)).scalar_one()
-    result = await session.execute(
-        base.order_by(order).limit(limit).offset(offset)
-    )
+    q = base.order_by(order)
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    result = await session.execute(q)
     return list(result.scalars().all()), total
 
 

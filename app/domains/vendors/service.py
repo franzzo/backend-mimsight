@@ -73,7 +73,7 @@ from app.shared.audit import model_to_dict, write_audit_log
 async def list_vendors(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_type: str | None = None,
@@ -204,7 +204,7 @@ async def update_vendor(
 async def list_products(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_id: UUID | None = None,

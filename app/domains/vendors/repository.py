@@ -43,7 +43,7 @@ PRODUCT_SORT_COLUMNS = {
 async def list_vendors(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_type: str | None = None,
@@ -125,9 +125,10 @@ async def list_vendors(
         order = Vendor.vendor_name.asc()
 
     total = (await session.execute(count_q)).scalar_one()
-    result = await session.execute(
-        base.order_by(order).limit(limit).offset(offset)
-    )
+    q = base.order_by(order)
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    result = await session.execute(q)
     return [(row.Vendor, row.product_count) for row in result.all()], total
 
 
@@ -158,7 +159,7 @@ async def update_vendor(session: AsyncSession, vendor: Vendor, data: dict) -> Ve
 async def list_products(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_id: UUID | None = None,
@@ -214,9 +215,13 @@ async def list_products(
 
     if search:
         pattern = f"%{search}%"
+        # Combobox displays "vendor_name — product_name" so both must be searchable.
+        # vendor_id filter uses .where() (no JOIN), so joining Vendor here is safe.
+        base = base.join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+        count_q = count_q.join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
         filt = or_(
             VendorProduct.product_name.ilike(pattern),
-            VendorProduct.product_description.ilike(pattern),
+            Vendor.vendor_name.ilike(pattern),
         )
         base = base.where(filt)
         count_q = count_q.where(filt)
@@ -228,9 +233,10 @@ async def list_products(
         order = VendorProduct.product_name.asc()
 
     total = (await session.execute(count_q)).scalar_one()
-    result = await session.execute(
-        base.order_by(order).limit(limit).offset(offset)
-    )
+    q = base.order_by(order)
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    result = await session.execute(q)
     return list(result.scalars().all()), total
 
 

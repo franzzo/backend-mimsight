@@ -138,7 +138,7 @@ async def update_tenant_configuration(
 async def list_business_units(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     bu_ids: list[UUID] | None = None,
@@ -175,9 +175,10 @@ async def list_business_units(
         order = BusinessUnit.unit_name.asc()
 
     total = (await session.execute(count_q)).scalar_one()
-    result = await session.execute(
-        base.order_by(order).limit(limit).offset(offset)
-    )
+    q = base.order_by(order)
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    result = await session.execute(q)
     return list(result.scalars().all()), total
 
 

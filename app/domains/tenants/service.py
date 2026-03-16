@@ -184,7 +184,7 @@ async def update_configuration(
 async def list_business_units(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     bu_ids: list[UUID] | None = None,

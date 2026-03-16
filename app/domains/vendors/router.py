@@ -59,6 +59,7 @@ async def list_vendors(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: str | None = None,
+    all_matches: bool = False,
     vendor_type: str | None = None,
     primary_segment: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
     switching_difficulty: SwitchingDifficulty | None = Query(None),
@@ -66,9 +67,9 @@ async def list_vendors(
 ):
     """List all active vendors (shared data). Optionally filter by commodity coverage, market segment, or switching difficulty."""
     items, total = await service.list_vendors(
-        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type,
-        primary_segment=primary_segment, switching_difficulty=switching_difficulty,
-        commodity_id=commodity_id,
+        session, limit=None if all_matches else limit, offset=offset, search=search,
+        vendor_type=vendor_type, primary_segment=primary_segment,
+        switching_difficulty=switching_difficulty, commodity_id=commodity_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -221,6 +222,7 @@ async def list_products(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: str | None = None,
+    all_matches: bool = False,
     vendor_id: UUID | None = None,
     product_category: str | None = None,
     product_criticality: str | None = Query(None, description="Taxonomy criticality code e.g. CONTRACT_BENCHMARK"),
@@ -229,7 +231,7 @@ async def list_products(
 ):
     items, total = await service.list_products(
         session,
-        limit=limit,
+        limit=None if all_matches else limit,
         offset=offset,
         search=search,
         vendor_id=vendor_id,

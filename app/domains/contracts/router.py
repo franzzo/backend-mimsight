@@ -295,6 +295,7 @@ async def list_subscriptions(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: str | None = None,
+    all_matches: bool = False,
     vendor_id: UUID | None = None,
     business_unit_id: UUID | None = None,
     status: str | None = None,
@@ -313,7 +314,7 @@ async def list_subscriptions(
 
     items, total = await service.list_subscriptions(
         session,
-        limit=limit,
+        limit=None if all_matches else limit,
         offset=offset,
         search=search,
         vendor_id=vendor_id,

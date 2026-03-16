@@ -240,7 +240,7 @@ async def delete_contract(
 async def list_subscriptions(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_id: UUID | None = None,
