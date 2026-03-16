@@ -167,6 +167,27 @@ Fix when next touching these files:
 
 ---
 
+## Monetary Values — Non-Negotiable Rules
+
+**Invariant:** Every monetary Decimal stored in or returned from a ScenarioAction, OverlapAnalysis, or any aggregation is in the tenant's reporting_currency. No bare-Decimal arithmetic is ever performed across values that could be in different currencies.
+
+**Rule 1 — Storage:** Every DB model column that stores money must have a paired `currency_code: Mapped[str]` (NOT NULL) on the same model. Nullable currency codes are forbidden on monetary columns.
+Examples of correct pairing: `Contract.annual_contract_value` + `currency_code`, `Subscription.annual_cost` + `currency_code`.
+Counterexample to never repeat: `OverlapAnalysis.potential_savings_low` with no paired currency (this was a bug, now fixed).
+
+**Rule 2 — Aggregation:** Every `sum()` or `func.sum()` over a monetary field must either:
+- (a) GROUP BY `currency_code` and return separate rows per currency, OR
+- (b) JOIN to `TenantFxRate` and normalise to `reporting_currency` first.
+
+The canonical reference implementation is `_normalised_cost_expr()` and `_latest_fx_rate_subquery()` in `reporting/repository.py`.
+Never write `sum(item.cost for item in items)` across a collection that may contain items from different subscriptions/contracts.
+
+**Rule 3 — Input boundary:** Any form or API endpoint that accepts a cost amount must also accept a `currency_code`. If the amount originates from a subscription record, it must be converted from `subscription.currency_code` to the tenant's `reporting_currency` before being submitted. Never submit a bare cost Decimal without knowing its denomination.
+
+**Rule 4 — ScenarioAction specifically:** `current_cost`, `proposed_cost`, and `savings_amount` on `ScenarioAction` are always in the tenant's `reporting_currency`. The form pre-fills `current_cost` by converting `subscription.annual_cost` via the FX rate table. `proposed_cost` is entered and stored in `reporting_currency`. `savings_amount = current_cost - proposed_cost` is therefore always a valid single-currency subtraction.
+
+---
+
 ## Best Practices
 
 1. Read existing code first — find similar patterns before implementing.

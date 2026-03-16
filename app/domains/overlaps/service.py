@@ -716,7 +716,7 @@ async def compute_overlap_clusters(
             unique_coverage_by_subscription=unique_coverage,
             full_redundancy_pct=float(full_redundancy_pct),
             partial_redundancy_pct=float(partial_redundancy_pct),
-            total_combined_cost=float(total_combined_cost),
+            total_combined_cost=total_combined_cost,
             minimum_cost_to_maintain_coverage=float(minimum_cost),
             computed_at=datetime.now(timezone.utc),
         )

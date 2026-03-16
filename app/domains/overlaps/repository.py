@@ -291,6 +291,17 @@ async def get_overlap_summary(session: AsyncSession) -> dict:
     ).where(OverlapAnalysis.is_excluded.is_(False))
     avg_score = (await session.execute(avg_q)).scalar_one()
 
+    # Phase 2: read currency_code from existing non-excluded overlaps.
+    # All rows are currently 'USD' (migration default). Phase 4 will normalise
+    # savings to reporting_currency before summing across currencies.
+    currency_q = (
+        select(OverlapAnalysis.currency_code)
+        .where(OverlapAnalysis.is_excluded.is_(False))
+        .limit(1)
+    )
+    currency_row = (await session.execute(currency_q)).first()
+    currency_code = currency_row[0] if currency_row else "USD"
+
     return {
         "total_overlaps": total_count - excluded_count,
         "excluded_count": excluded_count,
@@ -303,6 +314,7 @@ async def get_overlap_summary(session: AsyncSession) -> dict:
         "total_potential_savings_low": savings_row[0],
         "total_potential_savings_high": savings_row[1],
         "average_composite_score": avg_score,
+        "currency_code": currency_code,
     }
 
 

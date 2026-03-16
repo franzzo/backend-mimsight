@@ -187,9 +187,14 @@ async def find_alternative_products(
         coverage_gap_pct = Decimal(100) - coverage_match_pct
 
         if coverage_match_pct >= min_coverage_pct:
-            estimated_cost = await _estimate_product_cost(
+            cost_result = await _estimate_product_cost(
                 session, product.product_id, tenant_id
             )
+            if cost_result is not None:
+                estimated_cost, cost_currency = cost_result
+            else:
+                estimated_cost, cost_currency = None, None
+
             capabilities = await _compare_capabilities(
                 session, subscription.product_id, product.product_id
             )
@@ -211,6 +216,7 @@ async def find_alternative_products(
                     coverage_match_pct=coverage_match_pct,
                     coverage_gap_pct=coverage_gap_pct,
                     estimated_annual_cost=estimated_cost,
+                    currency_code=cost_currency,
                     capabilities_comparison=capabilities,
                     typical_discount_range_low=(
                         procurement_intel.typical_discount_range_low
@@ -631,24 +637,35 @@ async def _estimate_product_cost(
     session: AsyncSession,
     product_id: UUID,
     tenant_id: UUID,
-) -> Decimal | None:
+) -> tuple[Decimal, str] | None:
     """Estimate annual cost for a product.
 
     Uses average cost from existing subscriptions for this product.
-    If no subscriptions exist, returns None.
+    Returns (avg_cost, currency_code) tuple, or None when no subscriptions exist.
+    currency_code is taken from the first matching subscription (same filter).
     """
-    stmt = (
-        select(func.avg(Subscription.annual_cost))
-        .where(
-            Subscription.product_id == product_id,
-            Subscription.subscription_status == SubscriptionStatus.ACTIVE,
-            Subscription.deleted_at.is_(None),
-        )
+    base_filter = (
+        Subscription.product_id == product_id,
+        Subscription.subscription_status == SubscriptionStatus.ACTIVE,
+        Subscription.deleted_at.is_(None),
     )
-    result = await session.execute(stmt)
-    avg_cost = result.scalar_one_or_none()
 
-    return Decimal(str(avg_cost)) if avg_cost else None
+    stmt_avg = select(func.avg(Subscription.annual_cost)).where(*base_filter)
+    result_avg = await session.execute(stmt_avg)
+    avg_cost = result_avg.scalar_one_or_none()
+
+    if not avg_cost:
+        return None
+
+    stmt_currency = (
+        select(Subscription.currency_code)
+        .where(*base_filter)
+        .limit(1)
+    )
+    result_currency = await session.execute(stmt_currency)
+    currency_code = result_currency.scalar_one_or_none() or "USD"
+
+    return Decimal(str(avg_cost)), currency_code
 
 
 async def _compare_capabilities(

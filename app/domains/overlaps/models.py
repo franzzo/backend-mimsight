@@ -76,8 +76,8 @@ class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
     )
     # p17: ERM §1.1 — monetary values must carry explicit currency_code
-    currency_code: Mapped[str | None] = mapped_column(
-        String(3), nullable=True,
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False, server_default="USD",
     )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -216,7 +216,7 @@ class OverlapCluster(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     partial_redundancy_pct: Mapped[float] = mapped_column(
         Numeric(5, 2), nullable=False, default=0,
     )
-    total_combined_cost: Mapped[float] = mapped_column(
+    total_combined_cost: Mapped[Decimal] = mapped_column(
         Numeric(15, 2), nullable=False, default=0,
     )
     minimum_cost_to_maintain_coverage: Mapped[float | None] = mapped_column(
@@ -226,8 +226,8 @@ class OverlapCluster(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
     # p17: ERM §1.1 — monetary values must carry explicit currency_code
-    currency_code: Mapped[str | None] = mapped_column(
-        String(3), nullable=True,
+    currency_code: Mapped[str] = mapped_column(
+        String(3), nullable=False, server_default="USD",
     )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(

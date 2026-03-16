@@ -33,6 +33,7 @@ class OverlapRead(ReadBaseModel):
     composite_overlap_score: Decimal
     overlap_severity: OverlapSeverity
     combined_annual_cost: Decimal
+    currency_code: str
     potential_savings_low: Decimal | None
     potential_savings_high: Decimal | None
     is_excluded: bool
@@ -115,6 +116,7 @@ class OverlapSummaryRead(ApiResponseModel):
     total_potential_savings_low: Decimal
     total_potential_savings_high: Decimal
     average_composite_score: Decimal
+    currency_code: str
 
 
 # ─── Phase 4: Overlap Coverage Detail ──────────────────────────────────────
@@ -158,6 +160,7 @@ class OverlapClusterRead(ReadBaseModel):
     full_redundancy_pct: Decimal
     partial_redundancy_pct: Decimal
     total_combined_cost: Decimal
+    currency_code: str
     minimum_cost_to_maintain_coverage: Decimal | None
     computed_at: datetime
     created_at: datetime
@@ -283,6 +286,7 @@ class AlternativeProduct(BaseModel):
     coverage_match_pct: Decimal
     coverage_gap_pct: Decimal
     estimated_annual_cost: Decimal | None
+    currency_code: str | None = None
     capabilities_comparison: dict = {}
     # Phase 2B: Enrichment fields for recommendation context
     typical_discount_range_low: Decimal | None = None
