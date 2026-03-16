@@ -621,7 +621,7 @@ async def update_action(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
-) -> ScenarioAction:
+) -> None:
     scenario = await get_scenario(session, scenario_id)
     _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
@@ -711,7 +711,6 @@ async def update_action(
         old_values=old,
         new_values=model_to_dict(action),
     )
-    return action
 
 
 async def delete_action(
@@ -992,7 +991,7 @@ async def record_actual_savings(
     action_id: UUID,
     data,  # ActualSavingsUpdate schema
     current_user: CurrentUser,
-) -> "ScenarioAction":
+) -> None:
     """Record post-implementation actual savings for a scenario action."""
     action = await get_action(session, scenario_id, action_id)
     old = model_to_dict(action)
@@ -1007,7 +1006,7 @@ async def record_actual_savings(
     if data.implemented_by is not None:
         updates["implemented_by"] = data.implemented_by
 
-    action = await repo.update_action(session, action, updates)
+    await repo.update_action(session, action, updates)
 
     await write_audit_log(
         session,
@@ -1022,7 +1021,6 @@ async def record_actual_savings(
             "action_status": data.action_status.value,
         },
     )
-    return action
 
 
 async def get_roi_dashboard(
