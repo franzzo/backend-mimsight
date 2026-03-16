@@ -534,6 +534,14 @@ async def create_action(
         if not vendor:
             raise EntityNotFound("Vendor", data.target_vendor_id)
 
+        # Guard: source and target vendor must differ — comparing by vendor_id (UUID),
+        # not vendor_name, so the check is immune to name-drift and duplicate display names.
+        if sub.contract and sub.contract.vendor_id == data.target_vendor_id:
+            raise BusinessRuleViolation(
+                "CONSOLIDATE-VENDOR-SELF-REFERENCE",
+                "target_vendor_id must differ from the subscription's own vendor.",
+            )
+
     if data.target_subscription_id is not None:
         target_sub = await contract_repo.get_subscription_by_id(
             session, data.target_subscription_id
@@ -666,6 +674,16 @@ async def update_action(
         vendor = await vendor_repo.get_vendor_by_id(session, updates["target_vendor_id"])
         if not vendor:
             raise EntityNotFound("Vendor", updates["target_vendor_id"])
+
+        # Guard: source and target vendor must differ (same UUID comparison as the create path).
+        from app.domains.contracts import repository as contract_repo
+
+        source_sub = await contract_repo.get_subscription_by_id(session, action.subscription_id)
+        if source_sub and source_sub.contract and source_sub.contract.vendor_id == updates["target_vendor_id"]:
+            raise BusinessRuleViolation(
+                "CONSOLIDATE-VENDOR-SELF-REFERENCE",
+                "target_vendor_id must differ from the subscription's own vendor.",
+            )
 
     if "target_subscription_id" in updates and updates["target_subscription_id"] is not None:
         from app.domains.contracts import repository as contract_repo
