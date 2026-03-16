@@ -45,6 +45,45 @@ Steps: repo method → `ApiResponseModel` subclass → `response_model=list[XxxR
 
 ---
 
+## Async SQLAlchemy — Post-Commit Re-fetch Rule
+
+**`session.commit()` expires every ORM object in the session (`expire_on_commit=True` default).**
+After a commit, accessing any relationship attribute triggers SQLAlchemy's lazy loader.
+In an async session this loader calls `await_only()`, which requires an active async greenlet.
+FastAPI's Pydantic response serialization is **synchronous** — it accesses attributes outside any
+greenlet, causing `MissingGreenlet` on any relationship-traversing hybrid property.
+
+**Rule:** Every router endpoint that commits and then returns an ORM object **must re-fetch**
+that object after the commit, within the async coroutine, before returning it to FastAPI.
+
+```python
+# WRONG — commit expires action; Pydantic serialization hits MissingGreenlet on
+# hybrid properties that traverse action.subscription.product / .contract.vendor
+action = await service.create_action(session, ...)
+await session.commit()
+return action
+
+# RIGHT — capture PK first, commit, then re-query inside the async greenlet so
+# lazy="selectin" relationships are loaded before Pydantic serializes synchronously
+created_id = action.action_id
+await session.commit()
+return await service.get_action(session, scenario_id, created_id)
+
+# RIGHT (update/delete — PK already a parameter) — same pattern, PK from path param
+await service.update_action(session, ...)
+await session.commit()
+return await service.get_action(session, scenario_id, action_id)
+```
+
+**Acceptance grep** — scan for this anti-pattern before every PR:
+```bash
+grep -n "await session.commit" app/domains/*/router.py
+```
+Every line found must be followed by a re-fetch (`await service.get_*`) before `return`,
+not a bare `return <previously_obtained_orm_object>`.
+
+---
+
 ## Raw SQL (`text()`) Rules
 
 **NEVER write `:param_name::type` in `text()` queries.** SQLAlchemy's parameter regex refuses
@@ -220,4 +259,4 @@ pytest                                           # run tests
 ```
 
 ---
-**Last Updated:** 2026-03-10 · **Architecture:** Hybrid Properties + DB Taxonomy (Production)
+**Last Updated:** 2026-03-17 · **Architecture:** Hybrid Properties + DB Taxonomy (Production)

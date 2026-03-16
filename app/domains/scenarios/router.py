@@ -272,8 +272,13 @@ async def create_action(
     action = await service.create_action(
         session, scenario_id, body, current_user, bu_ids=bu_ids
     )
+    created_id = action.action_id  # capture PK before commit expires the object
     await session.commit()
-    return action
+    # Re-fetch within async context: session.commit() expires all ORM objects;
+    # accessing lazy="selectin" relationships after expiry during synchronous
+    # Pydantic serialization raises MissingGreenlet. Re-querying reloads all
+    # relationships inside the async greenlet before FastAPI serializes.
+    return await service.get_action(session, scenario_id, created_id)
 
 
 @scenario_router.get(
@@ -303,11 +308,11 @@ async def update_action(
 ):
     """Update a scenario action. Auto-recomputes scenario totals."""
     bu_ids = await _resolve_bu_ids(session, current_user)
-    action = await service.update_action(
+    await service.update_action(
         session, scenario_id, action_id, body, current_user, bu_ids=bu_ids
     )
     await session.commit()
-    return action
+    return await service.get_action(session, scenario_id, action_id)
 
 
 @scenario_router.delete(
@@ -343,11 +348,11 @@ async def record_actual_savings(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Phase 9A: Record post-implementation actual savings for a scenario action."""
-    action = await service.record_actual_savings(
+    await service.record_actual_savings(
         session, scenario_id, action_id, body, current_user
     )
     await session.commit()
-    return action
+    return await service.get_action(session, scenario_id, action_id)
 
 
 @scenario_router.get(
