@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
+from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
 from app.domains.vendors.models import VendorProduct, ProductCapability  # cross-domain JOIN dependency
 from app.shared.enums import OverlapDimension, SubscriptionStatus
 
@@ -245,11 +246,16 @@ async def get_non_excluded_overlaps_with_savings(
 # ─── Summary / Aggregates ─────────────────────────────────────────────────
 
 
-async def get_overlap_summary(session: AsyncSession) -> dict:
+async def get_overlap_summary(
+    session: AsyncSession,
+    *,
+    reporting_currency: str,
+    tenant_id: "UUID | None" = None,
+) -> dict:
     """Aggregate overlap statistics for the tenant dashboard.
 
-    Returns counts by severity, total potential savings range,
-    and the number of excluded pairs.
+    Returns counts by severity, total potential savings range normalised to
+    reporting_currency (R-CST-01), and the number of excluded pairs.
     """
     # Severity counts (non-excluded only)
     severity_q = (
@@ -263,13 +269,25 @@ async def get_overlap_summary(session: AsyncSession) -> dict:
     severity_result = await session.execute(severity_q)
     severity_counts = {row[0]: row[1] for row in severity_result.all()}
 
-    # Total potential savings (non-excluded only, where savings exist)
-    savings_q = select(
-        func.coalesce(func.sum(OverlapAnalysis.potential_savings_low), 0),
-        func.coalesce(func.sum(OverlapAnalysis.potential_savings_high), 0),
-    ).where(
-        OverlapAnalysis.is_excluded.is_(False),
-        OverlapAnalysis.potential_savings_low.isnot(None),
+    # Total potential savings — FX-normalised to reporting_currency (R-CST-01).
+    # Join the latest FX rate per currency so that savings in any currency are
+    # converted before aggregation. COALESCE(rate, 1) handles the same-currency
+    # identity case (no FX row required).
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    savings_q = (
+        select(
+            func.coalesce(
+                func.sum(_normalised_cost_expr(fx, OverlapAnalysis.potential_savings_low)), 0
+            ),
+            func.coalesce(
+                func.sum(_normalised_cost_expr(fx, OverlapAnalysis.potential_savings_high)), 0
+            ),
+        )
+        .outerjoin(fx, OverlapAnalysis.currency_code == fx.c.from_currency)
+        .where(
+            OverlapAnalysis.is_excluded.is_(False),
+            OverlapAnalysis.potential_savings_low.isnot(None),
+        )
     )
     savings_result = await session.execute(savings_q)
     savings_row = savings_result.one()
@@ -291,17 +309,6 @@ async def get_overlap_summary(session: AsyncSession) -> dict:
     ).where(OverlapAnalysis.is_excluded.is_(False))
     avg_score = (await session.execute(avg_q)).scalar_one()
 
-    # Phase 2: read currency_code from existing non-excluded overlaps.
-    # All rows are currently 'USD' (migration default). Phase 4 will normalise
-    # savings to reporting_currency before summing across currencies.
-    currency_q = (
-        select(OverlapAnalysis.currency_code)
-        .where(OverlapAnalysis.is_excluded.is_(False))
-        .limit(1)
-    )
-    currency_row = (await session.execute(currency_q)).first()
-    currency_code = currency_row[0] if currency_row else "USD"
-
     return {
         "total_overlaps": total_count - excluded_count,
         "excluded_count": excluded_count,
@@ -314,7 +321,7 @@ async def get_overlap_summary(session: AsyncSession) -> dict:
         "total_potential_savings_low": savings_row[0],
         "total_potential_savings_high": savings_row[1],
         "average_composite_score": avg_score,
-        "currency_code": currency_code,
+        "reporting_currency": reporting_currency,
     }
 
 

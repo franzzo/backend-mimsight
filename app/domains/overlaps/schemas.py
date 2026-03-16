@@ -108,7 +108,10 @@ class OverlapComputeResult(BaseModel):
 
 
 class OverlapSummaryRead(ApiResponseModel):
-    """Aggregate overlap statistics for the tenant dashboard."""
+    """Aggregate overlap statistics for the tenant dashboard.
+
+    Savings are FX-normalised to the tenant's reporting_currency (R-CST-01).
+    """
 
     total_overlaps: int
     excluded_count: int
@@ -116,7 +119,7 @@ class OverlapSummaryRead(ApiResponseModel):
     total_potential_savings_low: Decimal
     total_potential_savings_high: Decimal
     average_composite_score: Decimal
-    currency_code: str
+    reporting_currency: str
 
 
 # ─── Phase 4: Overlap Coverage Detail ──────────────────────────────────────

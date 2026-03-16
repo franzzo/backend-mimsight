@@ -86,7 +86,7 @@ async def get_overlap_summary(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Get aggregate overlap statistics for the tenant dashboard."""
-    return await service.get_summary(session)
+    return await service.get_summary(session, current_user)
 
 
 # ─── Phase 4b: Clusters (must come before /{overlap_id}) ──────────────────

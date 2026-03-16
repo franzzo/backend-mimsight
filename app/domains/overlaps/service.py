@@ -462,8 +462,8 @@ async def get_overlap_detail(
     overlap_dict.update({
         "product_a_name": product_a.product_name if product_a else None,
         "product_b_name": product_b.product_name if product_b else None,
-        "vendor_a_name": product_a.vendor.vendor_name if product_a and product_a.vendor else None,
-        "vendor_b_name": product_b.vendor.vendor_name if product_b and product_b.vendor else None,
+        "vendor_a_name": product_a.vendor_name if product_a else None,
+        "vendor_b_name": product_b.vendor_name if product_b else None,
         "shared_commodities": shared_commodities,
         "shared_geographies": shared_geographies,
         "shared_data_types": shared_data_types,
@@ -529,8 +529,18 @@ async def exclude_overlap(
 # ─── Summary ──────────────────────────────────────────────────────────────
 
 
-async def get_summary(session: AsyncSession) -> dict:
-    return await repo.get_overlap_summary(session)
+async def get_summary(session: AsyncSession, current_user: CurrentUser) -> "OverlapSummaryRead":
+    """Return aggregate overlap statistics normalised to the tenant's reporting currency."""
+    from app.domains.overlaps.schemas import OverlapSummaryRead
+    from app.domains.tenants.service import get_tenant
+
+    tenant = await get_tenant(session, current_user.tenant_id)
+    result = await repo.get_overlap_summary(
+        session,
+        reporting_currency=tenant.reporting_currency,
+        tenant_id=current_user.tenant_id,
+    )
+    return OverlapSummaryRead(**result)
 
 
 # ─── Phase 4b: Overlap Trending and Diff Analysis ─────────────────────────

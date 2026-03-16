@@ -165,53 +165,34 @@ async def get_spend_by_vendor(
     session: AsyncSession,
     *,
     bu_ids: list[UUID] | None = None,
-    reporting_currency: str | None = None,
+    reporting_currency: str,
     tenant_id: UUID | None = None,
 ) -> list[tuple]:
     """Return (vendor_id, vendor_name, total_annual_cost, subscription_count)
     ordered by total desc. Returns all vendors; caller truncates to top 10 + other.
 
-    BUG-2 fix: when reporting_currency is provided, costs are FX-normalised.
+    Costs are always FX-normalised to reporting_currency (R-CST-01).
     """
-    if reporting_currency:
-        fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
-        cost_expr = func.coalesce(func.sum(_normalised_cost_expr(fx)), 0)
-        q = (
-            select(
-                Contract.vendor_id,
-                Vendor.vendor_name,
-                cost_expr.label("total_cost"),
-                func.count(Subscription.subscription_id).label("sub_count"),
-            )
-            .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
-            .join(Contract, Subscription.contract_id == Contract.contract_id)
-            .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
-            .where(
-                Subscription.deleted_at.is_(None),
-                Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
-                Contract.deleted_at.is_(None),
-            )
-            .group_by(Contract.vendor_id, Vendor.vendor_name)
-            .order_by(cost_expr.desc())
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    cost_expr = func.coalesce(func.sum(_normalised_cost_expr(fx)), 0)
+    q = (
+        select(
+            Contract.vendor_id,
+            Vendor.vendor_name,
+            cost_expr.label("total_cost"),
+            func.count(Subscription.subscription_id).label("sub_count"),
         )
-    else:
-        q = (
-            select(
-                Contract.vendor_id,
-                Vendor.vendor_name,
-                func.coalesce(func.sum(Subscription.annual_cost), 0).label("total_cost"),
-                func.count(Subscription.subscription_id).label("sub_count"),
-            )
-            .join(Contract, Subscription.contract_id == Contract.contract_id)
-            .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
-            .where(
-                Subscription.deleted_at.is_(None),
-                Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
-                Contract.deleted_at.is_(None),
-            )
-            .group_by(Contract.vendor_id, Vendor.vendor_name)
-            .order_by(func.sum(Subscription.annual_cost).desc())
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .join(Contract, Subscription.contract_id == Contract.contract_id)
+        .join(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            Contract.deleted_at.is_(None),
         )
+        .group_by(Contract.vendor_id, Vendor.vendor_name)
+        .order_by(cost_expr.desc())
+    )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
     result = await session.execute(q)
@@ -222,46 +203,30 @@ async def get_spend_by_business_unit(
     session: AsyncSession,
     *,
     bu_ids: list[UUID] | None = None,
-    reporting_currency: str | None = None,
+    reporting_currency: str,
     tenant_id: UUID | None = None,
 ) -> list[tuple]:
     """Return (business_unit_id, unit_name, total_annual_cost).
 
-    BUG-2 fix: when reporting_currency is provided, costs are FX-normalised.
+    Costs are always FX-normalised to reporting_currency (R-CST-01).
     """
-    if reporting_currency:
-        fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
-        cost_expr = func.coalesce(func.sum(_normalised_cost_expr(fx)), 0)
-        q = (
-            select(
-                Subscription.business_unit_id,
-                BusinessUnit.unit_name,
-                cost_expr.label("total_cost"),
-            )
-            .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
-            .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
-            .where(
-                Subscription.deleted_at.is_(None),
-                Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
-            )
-            .group_by(Subscription.business_unit_id, BusinessUnit.unit_name)
-            .order_by(cost_expr.desc())
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    cost_expr = func.coalesce(func.sum(_normalised_cost_expr(fx)), 0)
+    q = (
+        select(
+            Subscription.business_unit_id,
+            BusinessUnit.unit_name,
+            cost_expr.label("total_cost"),
         )
-    else:
-        q = (
-            select(
-                Subscription.business_unit_id,
-                BusinessUnit.unit_name,
-                func.coalesce(func.sum(Subscription.annual_cost), 0).label("total_cost"),
-            )
-            .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
-            .where(
-                Subscription.deleted_at.is_(None),
-                Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
-            )
-            .group_by(Subscription.business_unit_id, BusinessUnit.unit_name)
-            .order_by(func.sum(Subscription.annual_cost).desc())
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
         )
+        .group_by(Subscription.business_unit_id, BusinessUnit.unit_name)
+        .order_by(cost_expr.desc())
+    )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
     result = await session.execute(q)
@@ -272,7 +237,7 @@ async def get_spend_by_commodity_category(
     session: AsyncSession,
     *,
     bu_ids: list[UUID] | None = None,
-    reporting_currency: str | None = None,
+    reporting_currency: str,
     tenant_id: UUID | None = None,
 ) -> list[tuple]:
     """Return (category_name, total_annual_cost, subscription_count).
@@ -285,58 +250,36 @@ async def get_spend_by_commodity_category(
     We first deduplicate to one row per (subscription, category) using a
     subquery, then aggregate.
 
-    BUG-2 fix: when reporting_currency is provided, costs are FX-normalised.
+    Costs are always FX-normalised to reporting_currency (R-CST-01).
     """
     from app.shared.reference_data import Commodity, CommodityCategory
 
-    # Subquery: distinct (subscription_id, category_name, annual_cost) pairs
-    # For FX normalisation, we include the normalised cost
-    if reporting_currency:
-        fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
-        sub_cat = (
-            select(
-                Subscription.subscription_id,
-                CommodityCategory.category_name,
-                _normalised_cost_expr(fx).label("annual_cost"),
-            )
-            .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-            .join(
-                ProductCommodityCoverage,
-                VendorProduct.product_id == ProductCommodityCoverage.product_id,
-            )
-            .join(Commodity, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
-            .join(
-                CommodityCategory,
-                Commodity.category_id == CommodityCategory.category_id,
-            )
-            .where(
-                Subscription.deleted_at.is_(None),
-                Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
-            )
+    # Subquery: distinct (subscription_id, category_name, normalised_cost) pairs.
+    # _normalised_cost_expr uses COALESCE(rate, 1) so same-currency rows are
+    # passed through unchanged without requiring a TenantFxRate row.
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    sub_cat = (
+        select(
+            Subscription.subscription_id,
+            CommodityCategory.category_name,
+            _normalised_cost_expr(fx).label("annual_cost"),
         )
-    else:
-        sub_cat = (
-            select(
-                Subscription.subscription_id,
-                CommodityCategory.category_name,
-                Subscription.annual_cost,
-            )
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-            .join(
-                ProductCommodityCoverage,
-                VendorProduct.product_id == ProductCommodityCoverage.product_id,
-            )
-            .join(Commodity, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
-            .join(
-                CommodityCategory,
-                Commodity.category_id == CommodityCategory.category_id,
-            )
-            .where(
-                Subscription.deleted_at.is_(None),
-                Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
-            )
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .join(
+            ProductCommodityCoverage,
+            VendorProduct.product_id == ProductCommodityCoverage.product_id,
         )
+        .join(Commodity, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
+        .join(
+            CommodityCategory,
+            Commodity.category_id == CommodityCategory.category_id,
+        )
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+    )
     if bu_ids is not None:
         sub_cat = sub_cat.where(Subscription.business_unit_id.in_(bu_ids))
     sub_cat = sub_cat.distinct().subquery()
