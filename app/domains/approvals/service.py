@@ -338,6 +338,20 @@ async def get_pending_approvals(
     return relevant
 
 
+async def check_chain_exists(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    entity_type: ApprovalEntityType,
+) -> dict:
+    """Return whether an active approval chain is configured for the given entity type."""
+    chain = await repo.find_matching_chain(session, current_user.tenant_id, entity_type)
+    return {
+        "entity_type": entity_type.value,
+        "has_active_chain": chain is not None,
+        "chain_name": chain.chain_name if chain else None,
+    }
+
+
 async def get_approval_status(
     session: AsyncSession,
     current_user: CurrentUser,

@@ -132,3 +132,13 @@ class PendingApprovalRead(ReadBaseModel):
     submitted_at: datetime
     requester_name: str | None
     notes: str | None
+
+
+# ─── Chain Existence Check ───────────────────────────────────────────────────
+
+
+class ApprovalChainExistsRead(ReadBaseModel):
+    """Whether an active approval chain is configured for a given entity type."""
+    entity_type: str
+    has_active_chain: bool
+    chain_name: str | None = None

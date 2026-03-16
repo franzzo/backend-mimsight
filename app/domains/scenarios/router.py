@@ -26,6 +26,8 @@ from app.domains.scenarios.schemas import (
     ScenarioSuggestion,
     ScenarioTCORead,
     ScenarioUpdate,
+    SubmitForReviewRead,
+    SubmitForReviewRequest,
 )
 from app.shared.schemas import MessageResponse, PaginatedResponse
 
@@ -209,6 +211,30 @@ async def get_scenario_tco(
     return await tco_service.compute_scenario_tco(
         session, scenario_id, current_user.tenant_id
     )
+
+
+@scenario_router.post(
+    "/{scenario_id}/submit-for-review",
+    response_model=SubmitForReviewRead,
+    status_code=201,
+)
+async def submit_for_review(
+    scenario_id: UUID,
+    body: SubmitForReviewRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Atomically advance scenario to UNDER_REVIEW and create an approval request.
+
+    Both writes commit in a single transaction — if no approval chain is configured
+    the entire operation is rolled back and the scenario status is unchanged.
+    """
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    result = await service.submit_for_review(
+        session, scenario_id, current_user, notes=body.notes, bu_ids=bu_ids
+    )
+    await session.commit()
+    return SubmitForReviewRead(**result)
 
 
 @scenario_router.patch("/{scenario_id}/status", response_model=ScenarioRead)

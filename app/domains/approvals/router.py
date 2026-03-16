@@ -11,6 +11,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.domains.approvals import service
 from app.domains.approvals.schemas import (
     ApprovalChainCreate,
+    ApprovalChainExistsRead,
     ApprovalChainRead,
     ApprovalChainUpdate,
     ApprovalRequestRead,
@@ -107,6 +108,17 @@ async def create_chain(
     chain = await service.create_chain(session, body, current_user)
     await session.commit()
     return chain
+
+
+@approval_chain_router.get("/exists", response_model=ApprovalChainExistsRead)
+async def check_chain_exists(
+    entity_type: ApprovalEntityType,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Check whether an active approval chain is configured for the given entity type."""
+    result = await service.check_chain_exists(session, current_user, entity_type)
+    return ApprovalChainExistsRead(**result)
 
 
 @approval_chain_router.get("/{chain_id}", response_model=ApprovalChainRead)

@@ -18,6 +18,8 @@ from fastapi import HTTPException
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.permissions import check_scenario_permission
 from app.core.security import CurrentUser
+from app.domains.approvals import service as approval_service
+from app.domains.approvals.schemas import SubmitForApprovalRequest
 from app.domains.scenarios import repository as repo
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.scenarios.schemas import (
@@ -29,7 +31,7 @@ from app.domains.scenarios.schemas import (
 )
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import ActionStatus, ScenarioActionType, ScenarioStatus
+from app.shared.enums import ActionStatus, ApprovalEntityType, ScenarioActionType, ScenarioStatus
 
 
 # ─── Status Workflow ───────────────────────────────────────────────────────
@@ -366,6 +368,39 @@ async def transition_status(
         new_values=model_to_dict(scenario),
     )
     return scenario
+
+
+async def submit_for_review(
+    session: AsyncSession,
+    scenario_id: UUID,
+    current_user: CurrentUser,
+    *,
+    notes: str | None = None,
+    bu_ids: list[UUID] | None = None,
+) -> dict:
+    """Atomically advance scenario to UNDER_REVIEW and create an approval request.
+
+    Both writes share the same session; the caller commits once. If the approval
+    chain lookup fails (APPROVAL-NO-CHAIN), the entire transaction rolls back and
+    the scenario status is never changed.
+    """
+    scenario = await transition_status(
+        session, scenario_id, ScenarioStatus.UNDER_REVIEW, current_user, bu_ids=bu_ids
+    )
+    request = await approval_service.submit_for_approval(
+        session,
+        SubmitForApprovalRequest(
+            entity_type=ApprovalEntityType.SCENARIO,
+            entity_id=scenario_id,
+            notes=notes,
+        ),
+        current_user,
+    )
+    return {
+        "scenario_id": scenario.scenario_id,
+        "scenario_status": scenario.scenario_status,
+        "approval_request_id": request.request_id,
+    }
 
 
 async def clone_scenario(

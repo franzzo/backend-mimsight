@@ -42,6 +42,17 @@ class ScenarioStatusUpdate(BaseModel):
     new_status: ScenarioStatus
 
 
+class SubmitForReviewRequest(BaseModel):
+    notes: str | None = None
+
+
+class SubmitForReviewRead(BaseModel):
+    """Response from the atomic submit-for-review endpoint."""
+    scenario_id: UUID
+    scenario_status: ScenarioStatus
+    approval_request_id: UUID
+
+
 class ScenarioRead(ReadBaseModel):
     scenario_id: UUID
     tenant_id: UUID
