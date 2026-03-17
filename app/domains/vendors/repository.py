@@ -142,7 +142,8 @@ async def get_vendor_by_id(session: AsyncSession, vendor_id: UUID) -> Vendor | N
 async def create_vendor(session: AsyncSession, vendor: Vendor) -> Vendor:
     session.add(vendor)
     await session.flush()
-    return vendor
+    result = await session.execute(select(Vendor).where(Vendor.vendor_id == vendor.vendor_id))
+    return result.scalar_one()
 
 
 async def update_vendor(session: AsyncSession, vendor: Vendor, data: dict) -> Vendor:
@@ -257,7 +258,8 @@ async def create_product(
 ) -> VendorProduct:
     session.add(product)
     await session.flush()
-    return product
+    result = await session.execute(select(VendorProduct).where(VendorProduct.product_id == product.product_id))
+    return result.scalar_one()
 
 
 async def update_product(
@@ -320,7 +322,8 @@ async def add_commodity_coverage(
 ) -> ProductCommodityCoverage:
     session.add(coverage)
     await session.flush()
-    return coverage
+    result = await session.execute(select(ProductCommodityCoverage).where(ProductCommodityCoverage.id == coverage.id))
+    return result.scalar_one()
 
 
 async def delete_commodity_coverage(
@@ -346,7 +349,8 @@ async def add_geography_coverage(
 ) -> ProductGeographyCoverage:
     session.add(coverage)
     await session.flush()
-    return coverage
+    result = await session.execute(select(ProductGeographyCoverage).where(ProductGeographyCoverage.id == coverage.id))
+    return result.scalar_one()
 
 
 async def delete_geography_coverage(
@@ -372,7 +376,8 @@ async def add_datatype_coverage(
 ) -> ProductDatatypeCoverage:
     session.add(coverage)
     await session.flush()
-    return coverage
+    result = await session.execute(select(ProductDatatypeCoverage).where(ProductDatatypeCoverage.id == coverage.id))
+    return result.scalar_one()
 
 
 async def delete_datatype_coverage(
@@ -403,7 +408,8 @@ async def create_product_capability(
     """Create a new product capability."""
     session.add(capability)
     await session.flush()
-    return capability
+    result = await session.execute(select(ProductCapability).where(ProductCapability.capability_id == capability.capability_id))
+    return result.scalar_one()
 
 
 async def get_product_capability_by_id(
@@ -506,7 +512,8 @@ async def create_vendor_note(
 ) -> TenantVendorNote:
     session.add(note)
     await session.flush()
-    return note
+    result = await session.execute(select(TenantVendorNote).where(TenantVendorNote.note_id == note.note_id))
+    return result.scalar_one()
 
 
 # ─── Vendor Detail Enrichment ──────────────────────────────────────────────
@@ -630,8 +637,8 @@ async def create_vendor_contact(
 ) -> VendorContact:
     session.add(contact)
     await session.flush()
-    await session.refresh(contact)
-    return contact
+    result = await session.execute(select(VendorContact).where(VendorContact.contact_id == contact.contact_id))
+    return result.scalar_one()
 
 
 async def update_vendor_contact(
@@ -715,8 +722,8 @@ async def create_relationship_score(
 ) -> VendorRelationshipScore:
     session.add(score)
     await session.flush()
-    await session.refresh(score)
-    return score
+    result = await session.execute(select(VendorRelationshipScore).where(VendorRelationshipScore.score_id == score.score_id))
+    return result.scalar_one()
 
 
 async def get_all_vendor_ids_with_scores(
@@ -844,7 +851,8 @@ async def create_switching_condition(
 ) -> VendorSwitchingDifficultyCondition:
     session.add(condition)
     await session.flush()
-    return condition
+    result = await session.execute(select(VendorSwitchingDifficultyCondition).where(VendorSwitchingDifficultyCondition.id == condition.id))
+    return result.scalar_one()
 
 
 async def update_switching_condition(

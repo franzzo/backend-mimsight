@@ -44,8 +44,8 @@ async def create_budget_allocation(
     allocation = BudgetAllocation(**body.model_dump())
     session.add(allocation)
     await session.flush()
-    await session.refresh(allocation)
-    return allocation
+    result = await session.execute(select(BudgetAllocation).where(BudgetAllocation.budget_id == allocation.budget_id))
+    return result.scalar_one()
 
 
 async def update_budget_allocation(

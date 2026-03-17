@@ -87,7 +87,8 @@ async def list_tenants(
 async def create_tenant(session: AsyncSession, tenant: Tenant) -> Tenant:
     session.add(tenant)
     await session.flush()
-    return tenant
+    result = await session.execute(select(Tenant).where(Tenant.tenant_id == tenant.tenant_id))
+    return result.scalar_one()
 
 
 async def update_tenant(
@@ -119,7 +120,8 @@ async def create_tenant_configuration(
 ) -> TenantConfiguration:
     session.add(config)
     await session.flush()
-    return config
+    result = await session.execute(select(TenantConfiguration).where(TenantConfiguration.config_id == config.config_id))
+    return result.scalar_one()
 
 
 async def update_tenant_configuration(
@@ -199,7 +201,8 @@ async def create_business_unit(
 ) -> BusinessUnit:
     session.add(bu)
     await session.flush()
-    return bu
+    result = await session.execute(select(BusinessUnit).where(BusinessUnit.business_unit_id == bu.business_unit_id))
+    return result.scalar_one()
 
 
 async def update_business_unit(
@@ -380,7 +383,8 @@ async def count_active_users_for_tenant(
 async def create_user(session: AsyncSession, user: UserAccount) -> UserAccount:
     session.add(user)
     await session.flush()
-    return user
+    result = await session.execute(select(UserAccount).where(UserAccount.user_id == user.user_id))
+    return result.scalar_one()
 
 
 async def update_user(

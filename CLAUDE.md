@@ -45,42 +45,49 @@ Steps: repo method → `ApiResponseModel` subclass → `response_model=list[XxxR
 
 ---
 
-## Async SQLAlchemy — Post-Commit Re-fetch Rule
+## Async SQLAlchemy — Repo-Layer Re-select Rule
 
-**`session.commit()` expires every ORM object in the session (`expire_on_commit=True` default).**
-After a commit, accessing any relationship attribute triggers SQLAlchemy's lazy loader.
-In an async session this loader calls `await_only()`, which requires an active async greenlet.
-FastAPI's Pydantic response serialization is **synchronous** — it accesses attributes outside any
-greenlet, causing `MissingGreenlet` on any relationship-traversing hybrid property.
+**`expire_on_commit=False` is set** on the session factory — objects are not expired after commit.
+However, objects *constructed in Python* and inserted via `session.add()` + `flush()` have
+**never been loaded via a SELECT**, so `lazy="selectin"` relationships are uninitialised.
+When FastAPI's Pydantic serialization (synchronous) accesses a relationship-traversing hybrid
+property on such an object, SQLAlchemy tries to async-load it outside a greenlet → `MissingGreenlet`.
 
-**Rule:** Every router endpoint that commits and then returns an ORM object **must re-fetch**
-that object after the commit, within the async coroutine, before returning it to FastAPI.
+**Rule:** Every `repo.create_*` function must re-select the inserted row after `flush()`.
+`lazy="selectin"` fires during the SELECT, loading all relationships within the async greenlet.
+With `expire_on_commit=False`, this loaded state survives the router's `await session.commit()`.
+Routers need no special handling — `return obj` after commit is always safe.
 
 ```python
-# WRONG — commit expires action; Pydantic serialization hits MissingGreenlet on
-# hybrid properties that traverse action.subscription.product / .contract.vendor
-action = await service.create_action(session, ...)
-await session.commit()
-return action
+# WRONG — object was never loaded via SELECT; relationships are uninitialised
+async def create_vendor_note(session, note) -> TenantVendorNote:
+    session.add(note)
+    await session.flush()
+    return note  # creator relationship not loaded → MissingGreenlet on serialization
 
-# RIGHT — capture PK first, commit, then re-query inside the async greenlet so
-# lazy="selectin" relationships are loaded before Pydantic serializes synchronously
-created_id = action.action_id
-await session.commit()
-return await service.get_action(session, scenario_id, created_id)
-
-# RIGHT (update/delete — PK already a parameter) — same pattern, PK from path param
-await service.update_action(session, ...)
-await session.commit()
-return await service.get_action(session, scenario_id, action_id)
+# RIGHT — re-select triggers lazy="selectin"; expire_on_commit=False preserves state
+async def create_vendor_note(session, note) -> TenantVendorNote:
+    session.add(note)
+    await session.flush()
+    result = await session.execute(select(TenantVendorNote).where(TenantVendorNote.note_id == note.note_id))
+    return result.scalar_one()
 ```
 
-**Acceptance grep** — scan for this anti-pattern before every PR:
+**Router code needs no change** — the loaded state survives commit:
+```python
+# This is always correct after the repo-layer fix is in place
+note = await service.create_vendor_note(session, vendor_id, body, current_user)
+await session.commit()
+return note  # relationships already loaded; expire_on_commit=False preserves them
+```
+
+**Exempt:** `ingestion/` loaders — bulk pipeline creates, never serialized as API responses.
+
+**Acceptance grep** — scan for the anti-pattern before every PR:
 ```bash
-grep -n "await session.commit" app/domains/*/router.py
+grep -A2 "await session.flush()" app/domains/*/repository.py | grep "return " | grep -v "scalar_one\|scalar_one_or_none\|len("
 ```
-Every line found must be followed by a re-fetch (`await service.get_*`) before `return`,
-not a bare `return <previously_obtained_orm_object>`.
+Any hit means a `create_*` function is returning a never-loaded object.
 
 ---
 

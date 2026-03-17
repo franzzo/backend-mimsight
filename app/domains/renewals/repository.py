@@ -104,7 +104,8 @@ async def create_milestone(
 ) -> RenewalMilestone:
     session.add(milestone)
     await session.flush()
-    return milestone
+    result = await session.execute(select(RenewalMilestone).where(RenewalMilestone.milestone_id == milestone.milestone_id))
+    return result.scalar_one()
 
 
 async def update_milestone(

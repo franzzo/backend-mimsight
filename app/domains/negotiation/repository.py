@@ -90,8 +90,8 @@ async def create_playbook(
 ) -> NegotiationPlaybook:
     session.add(playbook)
     await session.flush()
-    await session.refresh(playbook)
-    return playbook
+    result = await session.execute(select(NegotiationPlaybook).where(NegotiationPlaybook.playbook_id == playbook.playbook_id))
+    return result.scalar_one()
 
 
 async def update_playbook(
@@ -158,8 +158,8 @@ async def create_event(
 ) -> NegotiationEvent:
     session.add(event)
     await session.flush()
-    await session.refresh(event)
-    return event
+    result = await session.execute(select(NegotiationEvent).where(NegotiationEvent.event_id == event.event_id))
+    return result.scalar_one()
 
 
 async def update_event(
@@ -264,8 +264,8 @@ async def create_outcome(
 ) -> NegotiationOutcome:
     session.add(outcome)
     await session.flush()
-    await session.refresh(outcome)
-    return outcome
+    result = await session.execute(select(NegotiationOutcome).where(NegotiationOutcome.outcome_id == outcome.outcome_id))
+    return result.scalar_one()
 
 
 

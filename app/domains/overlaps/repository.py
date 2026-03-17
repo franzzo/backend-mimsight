@@ -125,7 +125,8 @@ async def create_overlap(
 ) -> OverlapAnalysis:
     session.add(overlap)
     await session.flush()
-    return overlap
+    result = await session.execute(select(OverlapAnalysis).where(OverlapAnalysis.overlap_id == overlap.overlap_id))
+    return result.scalar_one()
 
 
 async def bulk_create_overlaps(
@@ -437,8 +438,8 @@ async def save_overlap_cluster(
     """Save a computed overlap cluster."""
     session.add(cluster)
     await session.flush()
-    await session.refresh(cluster)
-    return cluster
+    result = await session.execute(select(OverlapCluster).where(OverlapCluster.cluster_id == cluster.cluster_id))
+    return result.scalar_one()
 
 
 async def get_overlap_clusters(

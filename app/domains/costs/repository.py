@@ -85,7 +85,8 @@ async def create_fx_rate(
 ) -> TenantFxRate:
     session.add(rate)
     await session.flush()
-    return rate
+    result = await session.execute(select(TenantFxRate).where(TenantFxRate.rate_id == rate.rate_id))
+    return result.scalar_one()
 
 
 # ─── Subscription queries for cost analysis ────────────────────────────────

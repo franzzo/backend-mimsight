@@ -178,7 +178,8 @@ async def create_notification(
 ) -> Notification:
     session.add(notification)
     await session.flush()
-    return notification
+    result = await session.execute(select(Notification).where(Notification.notification_id == notification.notification_id))
+    return result.scalar_one()
 
 
 async def update_notification(

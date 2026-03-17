@@ -244,7 +244,8 @@ async def create_scenario(
 ) -> OptimisationScenario:
     session.add(scenario)
     await session.flush()
-    return scenario
+    result = await session.execute(select(OptimisationScenario).where(OptimisationScenario.scenario_id == scenario.scenario_id))
+    return result.scalar_one()
 
 
 async def update_scenario(
@@ -305,7 +306,8 @@ async def create_action(
 ) -> ScenarioAction:
     session.add(action)
     await session.flush()
-    return action
+    result = await session.execute(select(ScenarioAction).where(ScenarioAction.action_id == action.action_id))
+    return result.scalar_one()
 
 
 async def update_action(

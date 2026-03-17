@@ -85,7 +85,8 @@ async def create_chain(
 ) -> ApprovalChain:
     session.add(chain)
     await session.flush()
-    return chain
+    result = await session.execute(select(ApprovalChain).where(ApprovalChain.chain_id == chain.chain_id))
+    return result.scalar_one()
 
 
 async def update_chain(
@@ -205,7 +206,8 @@ async def create_request(
 ) -> ApprovalRequest:
     session.add(request)
     await session.flush()
-    return request
+    result = await session.execute(select(ApprovalRequest).where(ApprovalRequest.request_id == request.request_id))
+    return result.scalar_one()
 
 
 async def update_request(
@@ -226,7 +228,8 @@ async def create_decision(
 ) -> ApprovalDecision:
     session.add(decision)
     await session.flush()
-    return decision
+    result = await session.execute(select(ApprovalDecision).where(ApprovalDecision.decision_id == decision.decision_id))
+    return result.scalar_one()
 
 
 async def list_decisions_for_request(

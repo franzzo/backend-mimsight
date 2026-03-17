@@ -51,7 +51,8 @@ async def create_campaign(
 ) -> AttestationCampaign:
     session.add(campaign)
     await session.flush()
-    return campaign
+    result = await session.execute(select(AttestationCampaign).where(AttestationCampaign.campaign_id == campaign.campaign_id))
+    return result.scalar_one()
 
 
 async def update_campaign(
@@ -150,7 +151,8 @@ async def create_response(
 ) -> AttestationResponse:
     session.add(response)
     await session.flush()
-    return response
+    result = await session.execute(select(AttestationResponse).where(AttestationResponse.response_id == response.response_id))
+    return result.scalar_one()
 
 
 # ─── SubscriptionUserAssignment (cross-domain) ──────────────────────────────
@@ -209,7 +211,8 @@ async def create_campaign_recipient(
 ) -> AttestationCampaignRecipient:
     session.add(recipient)
     await session.flush()
-    return recipient
+    result = await session.execute(select(AttestationCampaignRecipient).where(AttestationCampaignRecipient.recipient_id == recipient.recipient_id))
+    return result.scalar_one()
 
 
 async def list_campaign_recipients(

@@ -83,7 +83,8 @@ async def create_segment(
 ) -> TaxonomySegment:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomySegment).where(TaxonomySegment.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_segment(
@@ -137,7 +138,8 @@ async def create_subsegment(
 ) -> TaxonomySubsegment:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomySubsegment).where(TaxonomySubsegment.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_subsegment(
@@ -191,7 +193,8 @@ async def create_vendor_type(
 ) -> TaxonomyVendorType:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyVendorType).where(TaxonomyVendorType.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_vendor_type(
@@ -245,7 +248,8 @@ async def create_product_category(
 ) -> TaxonomyProductCategory:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyProductCategory).where(TaxonomyProductCategory.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_product_category(
@@ -299,7 +303,8 @@ async def create_delivery_method(
 ) -> TaxonomyDeliveryMethod:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyDeliveryMethod).where(TaxonomyDeliveryMethod.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_delivery_method(
@@ -353,7 +358,8 @@ async def create_pricing_model(
 ) -> TaxonomyPricingModel:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyPricingModel).where(TaxonomyPricingModel.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_pricing_model(
@@ -407,7 +413,8 @@ async def create_criticality(
 ) -> TaxonomyCriticality:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyCriticality).where(TaxonomyCriticality.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_criticality(
@@ -461,7 +468,8 @@ async def create_embeddedness(
 ) -> TaxonomyEmbeddedness:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyEmbeddedness).where(TaxonomyEmbeddedness.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_embeddedness(
@@ -515,7 +523,8 @@ async def create_usage_context(
 ) -> TaxonomyUsageContext:
     session.add(obj)
     await session.flush()
-    return obj
+    result = await session.execute(select(TaxonomyUsageContext).where(TaxonomyUsageContext.id == obj.id))
+    return result.scalar_one()
 
 
 async def update_usage_context(

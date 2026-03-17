@@ -33,7 +33,8 @@ async def create_usage_record(
 ) -> UsageRecord:
     session.add(record)
     await session.flush()
-    return record
+    result = await session.execute(select(UsageRecord).where(UsageRecord.usage_record_id == record.usage_record_id))
+    return result.scalar_one()
 
 
 async def list_usage_records_for_subscription(
@@ -304,8 +305,8 @@ async def create_usage_metric(
     """Create a new usage metric."""
     session.add(metric)
     await session.flush()
-    await session.refresh(metric)
-    return metric
+    result = await session.execute(select(UsageMetric).where(UsageMetric.metric_id == metric.metric_id))
+    return result.scalar_one()
 
 
 async def get_usage_metric(

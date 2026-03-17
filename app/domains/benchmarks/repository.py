@@ -42,7 +42,8 @@ async def create_profile(
 ) -> TenantBenchmarkProfile:
     session.add(profile)
     await session.flush()
-    return profile
+    result = await session.execute(select(TenantBenchmarkProfile).where(TenantBenchmarkProfile.profile_id == profile.profile_id))
+    return result.scalar_one()
 
 
 async def update_profile(
@@ -106,7 +107,8 @@ async def create_contribution(
 ) -> BenchmarkContribution:
     session.add(contribution)
     await session.flush()
-    return contribution
+    result = await session.execute(select(BenchmarkContribution).where(BenchmarkContribution.contribution_id == contribution.contribution_id))
+    return result.scalar_one()
 
 
 async def upsert_contribution(
@@ -144,7 +146,8 @@ async def upsert_contribution(
     )
     session.add(contribution)
     await session.flush()
-    return contribution
+    result = await session.execute(select(BenchmarkContribution).where(BenchmarkContribution.contribution_id == contribution.contribution_id))
+    return result.scalar_one()
 
 
 async def deactivate_contribution_by_product(
@@ -221,7 +224,8 @@ async def save_aggregate(
 ) -> BenchmarkAggregate:
     session.add(aggregate)
     await session.flush()
-    return aggregate
+    result = await session.execute(select(BenchmarkAggregate).where(BenchmarkAggregate.aggregate_id == aggregate.aggregate_id))
+    return result.scalar_one()
 
 
 async def get_aggregates_by_vendor(

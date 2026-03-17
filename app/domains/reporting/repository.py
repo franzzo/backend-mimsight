@@ -1416,7 +1416,8 @@ async def create_report_export(
 ) -> ReportExport:
     session.add(export)
     await session.flush()
-    return export
+    result = await session.execute(select(ReportExport).where(ReportExport.export_id == export.export_id))
+    return result.scalar_one()
 
 
 async def get_report_export_by_id(

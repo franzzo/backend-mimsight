@@ -141,7 +141,8 @@ async def get_contract_by_id(
 async def create_contract(session: AsyncSession, contract: Contract) -> Contract:
     session.add(contract)
     await session.flush()
-    return contract
+    result = await session.execute(select(Contract).where(Contract.contract_id == contract.contract_id))
+    return result.scalar_one()
 
 
 async def update_contract(
@@ -266,7 +267,8 @@ async def create_subscription(
 ) -> Subscription:
     session.add(subscription)
     await session.flush()
-    return subscription
+    result = await session.execute(select(Subscription).where(Subscription.subscription_id == subscription.subscription_id))
+    return result.scalar_one()
 
 
 async def update_subscription(
@@ -346,7 +348,8 @@ async def create_cost_history(
 ) -> SubscriptionCostHistory:
     session.add(entry)
     await session.flush()
-    return entry
+    result = await session.execute(select(SubscriptionCostHistory).where(SubscriptionCostHistory.cost_history_id == entry.cost_history_id))
+    return result.scalar_one()
 
 
 # ─── SubscriptionUserAssignment ─────────────────────────────────────────────
@@ -410,8 +413,8 @@ async def create_user_assignment(
     """Create a new user assignment."""
     session.add(assignment)
     await session.flush()
-    await session.refresh(assignment)
-    return assignment
+    result = await session.execute(select(SubscriptionUserAssignment).where(SubscriptionUserAssignment.assignment_id == assignment.assignment_id))
+    return result.scalar_one()
 
 
 async def update_user_assignment(
@@ -645,8 +648,8 @@ async def create_escalation_term(
 ) -> ContractEscalationTerm:
     session.add(term)
     await session.flush()
-    await session.refresh(term)
-    return term
+    result = await session.execute(select(ContractEscalationTerm).where(ContractEscalationTerm.escalation_term_id == term.escalation_term_id))
+    return result.scalar_one()
 
 
 async def update_escalation_term(
@@ -721,8 +724,8 @@ async def create_clause(
 ) -> ContractClause:
     session.add(clause)
     await session.flush()
-    await session.refresh(clause)
-    return clause
+    result = await session.execute(select(ContractClause).where(ContractClause.clause_id == clause.clause_id))
+    return result.scalar_one()
 
 
 async def update_clause(
@@ -865,8 +868,8 @@ async def create_cost_component(
 ) -> SubscriptionCostComponent:
     session.add(component)
     await session.flush()
-    await session.refresh(component)
-    return component
+    result = await session.execute(select(SubscriptionCostComponent).where(SubscriptionCostComponent.component_id == component.component_id))
+    return result.scalar_one()
 
 
 async def update_cost_component(
@@ -948,7 +951,8 @@ async def create_subscription_dependency(
     """Create a new subscription dependency."""
     session.add(dependency)
     await session.flush()
-    return dependency
+    result = await session.execute(select(SubscriptionDependency).where(SubscriptionDependency.dependency_id == dependency.dependency_id))
+    return result.scalar_one()
 
 
 async def get_subscription_dependency_by_id(
