@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.scenarios.schemas import (
     ScenarioTCORead,
+    TCOHeuristicRates,
     TCOTransitionRisk,
     TCOVendorIntel,
     TCOYearBreakdown,
@@ -90,9 +91,23 @@ async def compute_scenario_tco(
     - Relationship score display (Gap 3)
     """
     from app.domains.vendors import service as vendor_service
+    from app.domains.tenants.service import get_configuration as get_tenant_config
 
-    # Step 1: Get scenario with actions
+    # Step 1: Get scenario with actions and tenant config
     scenario = await _get_scenario_with_actions(session, scenario_id, tenant_id)
+    config = await get_tenant_config(session, tenant_id)
+    retraining_pct = config.tco_retraining_pct
+    expansion_premium_pct = config.tco_expansion_premium_pct
+    reporting_currency = config.tenant.reporting_currency
+
+    # Verify all actions are in reporting currency (Rule 4 contract)
+    currencies = {a.currency_code for a in scenario.actions if a.currency_code is not None}
+    if currencies and currencies != {reporting_currency}:
+        raise ValueError(
+            f"TCO aggregation currency mismatch: expected {reporting_currency}, "
+            f"found {currencies}. ScenarioAction monetary fields must be in "
+            f"reporting_currency per Rule 4."
+        )
 
     # Step 2: Compute yearly costs and savings
     year1_savings = Decimal(0)
@@ -159,13 +174,15 @@ async def compute_scenario_tco(
             ScenarioActionType.CANCEL_SUBSCRIPTION,
             ScenarioActionType.SUBSTITUTE_PRODUCT,
         ]:
-            # Get subscription annual cost
+            # Use action.current_cost (reporting currency, Rule 4) as the savings base.
+            # subscription.annual_cost is in local currency and must NOT be mixed with
+            # action.proposed_cost which is in reporting currency (Bug 11 fix).
             subscription = await _get_subscription(
                 session, action.subscription_id, tenant_id
             )
-            annual_savings = subscription.annual_cost
+            annual_savings = action.current_cost
 
-            # For substitutions, reduce savings by the proposed cost
+            # For substitutions, reduce savings by the proposed cost (both reporting currency)
             if action.action_type == ScenarioActionType.SUBSTITUTE_PRODUCT:
                 annual_savings -= action.proposed_cost
 
@@ -181,15 +198,17 @@ async def compute_scenario_tco(
                 (dep.switchover_time_days or 0 for dep in dependencies), default=0
             )
 
-            # Estimate parallel running (subscription cost during transition)
+            # Estimate parallel running cost during transition.
+            # Use action.current_cost (reporting currency) — not subscription.annual_cost
+            # which is in local currency (Bug 11 fix, same reasoning as annual_savings above).
             parallel_running_months = min(switchover_time_days // 30, 6)
             parallel_cost = (
-                (subscription.annual_cost / Decimal(12))
+                (action.current_cost / Decimal(12))
                 * Decimal(parallel_running_months)
             )
 
-            # Estimate retraining (10% of switchover cost as heuristic)
-            retraining_cost = switchover_cost * Decimal("0.1")
+            # Estimate retraining cost (tenant-configured %, default 10%)
+            retraining_cost = switchover_cost * retraining_pct
 
             # Phase 2A Gap 1a: Switching difficulty cost for SUBSTITUTE_PRODUCT
             switching_cost = Decimal("0")
@@ -249,7 +268,7 @@ async def compute_scenario_tco(
                     target_sub = await _get_subscription(
                         session, action.target_subscription_id, tenant_id
                     )
-                    expansion_premium = target_sub.annual_cost * Decimal("0.15")
+                    expansion_premium = target_sub.annual_cost * expansion_premium_pct
 
                     # Phase 2A Gap 1d: Anchor expansion premium to discount range
                     if procurement_intel is not None and procurement_intel.typical_discount_range_high is not None:
@@ -259,7 +278,7 @@ async def compute_scenario_tco(
                         expansion_premium = (expansion_premium * discount_factor).quantize(
                             Decimal("0.01")
                         )
-                        discount_adj = target_sub.annual_cost * Decimal("0.15") - expansion_premium
+                        discount_adj = target_sub.annual_cost * expansion_premium_pct - expansion_premium
                         year1_discount_adj += discount_adj
 
                     total_switchover += expansion_premium
@@ -277,8 +296,9 @@ async def compute_scenario_tco(
                     base_cost = action.proposed_cost
                     # Year 2: one year of uplift on target vendor cost
                     y2_uplift = (base_cost * uplift_mid).quantize(Decimal("0.01"))
-                    # Year 3: compounded uplift
-                    y3_uplift = (base_cost * (Decimal("1") + uplift_mid) * uplift_mid).quantize(Decimal("0.01"))
+                    # Year 3: total uplift above baseline = base * ((1+r)^2 - 1)
+                    # base*(1+r)*r only gives the marginal Y2→Y3 increase; adding base*r gives the correct cumulative amount
+                    y3_uplift = (base_cost * ((Decimal("1") + uplift_mid) ** 2 - Decimal("1"))).quantize(Decimal("0.01"))
                     year2_uplift_cost += y2_uplift
                     year3_uplift_cost += y3_uplift
 
@@ -353,10 +373,12 @@ async def compute_scenario_tco(
         ),
     ]
 
-    # Calculate break-even month (including new switching cost component)
+    # Calculate break-even month (including switching cost + vendor uplift in years 2-3)
     total_upfront = total_switchover + total_parallel_running + total_retraining + total_switching_cost
     breakeven_month = _calculate_breakeven_month(
-        year1_savings, total_switchover + total_switching_cost, total_parallel_running, total_retraining
+        year1_savings, total_switchover + total_switching_cost, total_parallel_running, total_retraining,
+        year2_uplift=year2_uplift_cost,
+        year3_uplift=year3_uplift_cost,
     )
 
     # Calculate 3-year totals
@@ -372,6 +394,11 @@ async def compute_scenario_tco(
         total_switching_cost_component=total_switching_cost,
         transition_risks=transition_risks,
         target_vendor_intel=target_vendor_intel,
+        heuristic_rates=TCOHeuristicRates(
+            retraining_pct=retraining_pct,
+            expansion_premium_pct=expansion_premium_pct,
+            switching_difficulty_multipliers=_SWITCHING_DIFFICULTY_MULTIPLIERS,
+        ),
     )
 
 
@@ -436,24 +463,42 @@ def _calculate_breakeven_month(
     switchover_cost: Decimal,
     parallel_cost: Decimal,
     retraining_cost: Decimal,
+    *,
+    year2_uplift: Decimal = Decimal(0),
+    year3_uplift: Decimal = Decimal(0),
 ) -> int | None:
     """Calculate which month cumulative savings turn positive.
+
+    Bug 21 fix: uses math.ceil instead of banker's rounding.
+    Bug 22 fix: accounts for vendor uplift reducing net savings in years 2-3.
 
     Returns:
         Month number (1-36) when breakeven occurs, or None if never breaks even
         within 3 years or if there are no savings.
     """
-    monthly_savings = annual_savings / Decimal(12)
+    import math
+
+    monthly_savings_yr1 = annual_savings / Decimal(12)
+    # Years 2-3: net savings reduced by vendor uplift (spread monthly)
+    monthly_savings_yr2 = (annual_savings - year2_uplift) / Decimal(12)
+    monthly_savings_yr3 = (annual_savings - year3_uplift) / Decimal(12)
+
     total_upfront_costs = switchover_cost + parallel_cost + retraining_cost
 
-    if monthly_savings <= 0:
+    if monthly_savings_yr1 <= 0:
         return None  # Never breaks even
 
-    months_to_breakeven = int(
-        (total_upfront_costs / monthly_savings).to_integral_value()
-    )
+    # Simulate month-by-month to find first month where cumulative > 0
+    cumulative = -total_upfront_costs
+    for month in range(1, 37):
+        if month <= 12:
+            cumulative += monthly_savings_yr1
+        elif month <= 24:
+            cumulative += monthly_savings_yr2
+        else:
+            cumulative += monthly_savings_yr3
 
-    if months_to_breakeven > 36:  # Beyond 3 years
-        return None
+        if cumulative >= 0:
+            return month
 
-    return months_to_breakeven
+    return None  # Not reached within 3 years

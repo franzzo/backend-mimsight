@@ -1047,6 +1047,7 @@ async def get_roi_dashboard(
 ) -> dict:
     """Estimated vs. actual savings across all implemented scenario actions for a tenant."""
     from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
+    from app.domains.tenants.service import get_configuration as get_tenant_config
     from sqlalchemy import select
     from collections import defaultdict
 
@@ -1056,6 +1057,17 @@ async def get_roi_dashboard(
         .where(OptimisationScenario.tenant_id == current_user.tenant_id)
     )
     rows = result.all()
+
+    # Verify all actions are in reporting currency (Rule 4 contract)
+    tenant_config = await get_tenant_config(session, current_user.tenant_id)
+    reporting_currency = tenant_config.tenant.reporting_currency
+    currencies = {action.currency_code for action, _ in rows if action.currency_code is not None}
+    if currencies and currencies != {reporting_currency}:
+        raise ValueError(
+            f"ROI aggregation currency mismatch: expected {reporting_currency}, "
+            f"found {currencies}. ScenarioAction monetary fields must be in "
+            f"reporting_currency per Rule 4."
+        )
 
     total_estimated = Decimal("0")
     total_actual = Decimal("0")
@@ -1121,7 +1133,7 @@ async def get_roi_dashboard(
                             "scenario_id": scenario.scenario_id,
                             "scenario_name": scenario.scenario_name,
                             "action_type": action_type,
-                            "product_name": None,
+                            "product_name": action.product_name,
                             "estimated_savings": estimated,
                             "actual_savings": actual,
                             "variance": variance,

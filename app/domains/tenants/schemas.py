@@ -108,6 +108,8 @@ class TenantConfigurationUpdate(BaseModel):
             raise ValueError("Must be one of: IN_APP, EMAIL, BOTH")
         return v
 
+    tco_retraining_pct: Decimal | None = Field(None, ge=Decimal("0.05"), le=Decimal("0.50"))
+    tco_expansion_premium_pct: Decimal | None = Field(None, ge=Decimal("0.05"), le=Decimal("0.50"))
     fx_rate_source: FxRateSource | None = None
     cost_visibility_executive: CostVisibilityLevel | None = None
     data_ingestion_default_mode: IngestionMode | None = None
@@ -154,6 +156,8 @@ class TenantConfigurationRead(ReadBaseModel):
     overlap_high_cost_threshold: Decimal
     escalation_days: int
     survey_notification_channel: str
+    tco_retraining_pct: Decimal
+    tco_expansion_premium_pct: Decimal
     fx_rate_source: FxRateSource
     cost_visibility_executive: CostVisibilityLevel
     data_ingestion_default_mode: IngestionMode

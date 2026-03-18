@@ -289,6 +289,16 @@ class TenantConfiguration(TimestampMixin, Base):
         String(10), default="IN_APP", server_default="IN_APP",
     )
 
+    # TCO heuristic rates (tenant-configurable, industry-validated defaults)
+    # Retraining cost = switchover_cost * tco_retraining_pct (Prosci range: 10–40%)
+    # Expansion premium = target_sub.annual_cost * tco_expansion_premium_pct (Forrester range: 15–20%)
+    tco_retraining_pct: Mapped[Decimal] = mapped_column(
+        Numeric(4, 3), nullable=False, default=Decimal("0.100"), server_default="0.100",
+    )
+    tco_expansion_premium_pct: Mapped[Decimal] = mapped_column(
+        Numeric(4, 3), nullable=False, default=Decimal("0.150"), server_default="0.150",
+    )
+
     # Cost & FX (R-CST-01)
     fx_rate_source: Mapped[FxRateSource] = mapped_column(
         nullable=False, default=FxRateSource.SYSTEM,
