@@ -109,6 +109,10 @@ async def compute_scenario_tco(
             f"reporting_currency per Rule 4."
         )
 
+    # FX map for converting target subscription costs to reporting currency
+    from app.domains.contracts.repository import get_fx_rate_map
+    fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+
     # Step 2: Compute yearly costs and savings
     year1_savings = Decimal(0)
     year2_savings = Decimal(0)
@@ -268,7 +272,11 @@ async def compute_scenario_tco(
                     target_sub = await _get_subscription(
                         session, action.target_subscription_id, tenant_id
                     )
-                    expansion_premium = target_sub.annual_cost * expansion_premium_pct
+                    # FX-convert target subscription cost to reporting currency —
+                    # target_sub.annual_cost is in the subscription's local currency.
+                    target_fx = fx_map.get(target_sub.currency_code, Decimal("1"))
+                    target_cost_normalised = target_sub.annual_cost * target_fx
+                    expansion_premium = target_cost_normalised * expansion_premium_pct
 
                     # Phase 2A Gap 1d: Anchor expansion premium to discount range
                     if procurement_intel is not None and procurement_intel.typical_discount_range_high is not None:
@@ -278,7 +286,7 @@ async def compute_scenario_tco(
                         expansion_premium = (expansion_premium * discount_factor).quantize(
                             Decimal("0.01")
                         )
-                        discount_adj = target_sub.annual_cost * expansion_premium_pct - expansion_premium
+                        discount_adj = target_cost_normalised * expansion_premium_pct - expansion_premium
                         year1_discount_adj += discount_adj
 
                     total_switchover += expansion_premium

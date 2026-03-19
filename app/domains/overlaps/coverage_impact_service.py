@@ -654,7 +654,7 @@ async def _estimate_product_cost(
     result_avg = await session.execute(stmt_avg)
     avg_cost = result_avg.scalar_one_or_none()
 
-    if not avg_cost:
+    if avg_cost is None:
         return None
 
     stmt_currency = (

@@ -472,9 +472,8 @@ async def get_optimisation_opportunity(
     reporting_currency = tenant.reporting_currency
 
     # R-CST-03: Read volume_discount_impact_factor from TenantConfiguration
-    volume_discount_factor = getattr(
-        config, "volume_discount_impact_factor", None
-    ) or _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR
+    _vdf = getattr(config, "volume_discount_impact_factor", None)
+    volume_discount_factor = _vdf if _vdf is not None else _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR
 
     # ── Seat reduction savings (R-CST-03) — normalised ─────────────────────
     seat_subs = await repo.get_subscriptions_with_seat_data(session)
@@ -482,12 +481,14 @@ async def get_optimisation_opportunity(
 
     for sub in seat_subs:
         actual = sub.actual_users or 0
-        if sub.licensed_seats > actual and sub.per_seat_cost:
+        if sub.licensed_seats > actual and sub.per_seat_cost is not None:
             # Normalise per_seat_cost to reporting currency
             normalised_per_seat, _rate, _src = await normalise_cost(
                 session, sub.per_seat_cost, sub.currency_code, reporting_currency, config
             )
-            effective_per_seat = normalised_per_seat if normalised_per_seat is not None else sub.per_seat_cost
+            if normalised_per_seat is None:
+                continue  # skip — cannot mix unconverted currency into reporting total
+            effective_per_seat = normalised_per_seat
             simple_savings = Decimal(sub.licensed_seats - actual) * effective_per_seat
             adjusted_savings = (simple_savings * volume_discount_factor).quantize(
                 Decimal("0.01")
@@ -537,10 +538,9 @@ async def get_optimisation_opportunity(
                 session, ov.potential_savings_low, savings_currency,
                 reporting_currency, config,
             )
-            consolidation_savings += (
-                normalised_savings if normalised_savings is not None
-                else ov.potential_savings_low
-            )
+            if normalised_savings is None:
+                continue  # skip — cannot mix unconverted currency into reporting total
+            consolidation_savings += normalised_savings
 
     # ── Dormant subscription costs — normalised ────────────────────────────
     dormant_subs = await get_dormant_subscriptions(
@@ -792,32 +792,47 @@ async def forecast_subscription_cost(
 
 
 def _find_applicable_term(terms: list, contract_year: int):
-    """Find the escalation term that applies to a specific contract year."""
-    for term in reversed(terms):
-        from_year = term.applies_from_year or 1
-        until_year = term.applies_until_year
-        if contract_year >= from_year and (until_year is None or contract_year <= until_year):
-            return term
-    return None
+    """Find the escalation term that applies to a specific contract year.
+
+    Mirrors frontend findBestTerm: prefer bounded terms (applies_until_year set)
+    over open-ended, then pick the highest applies_from_year (narrowest match).
+    """
+    matches = [
+        t for t in terms
+        if (t.applies_from_year or 1) <= contract_year
+        and (t.applies_until_year is None or t.applies_until_year >= contract_year)
+    ]
+    if not matches:
+        return None
+    bounded = [t for t in matches if t.applies_until_year is not None]
+    pool = bounded if bounded else matches
+    return max(pool, key=lambda t: t.applies_from_year or 1)
 
 
 def _compute_escalation_rate(term, cpi_pct: Decimal) -> Decimal | None:
-    """Compute the effective escalation rate percentage for a term."""
+    """Compute the effective escalation rate percentage for a term.
+
+    Returns None when the rate is indeterminate (NONE type, unknown custom rate,
+    unrecognised type) — the caller must skip the year entirely so that cap/floor
+    are not applied against a meaningless 0% rate.
+    """
     esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
 
     if esc_type == "FIXED_PERCENTAGE":
-        rate = term.fixed_rate_pct or Decimal("0")
+        if term.fixed_rate_pct is None:
+            return None
+        rate = term.fixed_rate_pct
     elif esc_type == "CPI_PLUS":
         spread = term.cpi_spread_pct or Decimal("0")
         rate = cpi_pct + spread
     elif esc_type == "CPI_ONLY":
         rate = cpi_pct
     elif esc_type == "NONE":
-        return Decimal("0")
-    elif esc_type == "NEGOTIATED":
-        rate = term.fixed_rate_pct or Decimal("0")
-    elif esc_type == "CUSTOM":
-        rate = term.fixed_rate_pct or Decimal("0")
+        return None
+    elif esc_type in ("NEGOTIATED", "CUSTOM"):
+        if term.fixed_rate_pct is None:
+            return None
+        rate = term.fixed_rate_pct
     else:
         return None
 
@@ -885,6 +900,11 @@ async def forecast_tenant_spend(
     tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
     cpi_pct = config.cpi_estimate_pct
+    reporting_currency = tenant.reporting_currency
+
+    # FX map for normalising contract costs to reporting currency
+    from app.domains.contracts.repository import get_fx_rate_map
+    fx_map = await get_fx_rate_map(session, reporting_currency, current_user.tenant_id)
 
     contracts, _ = await contract_repo.list_contracts(session, limit=500, offset=0)
     active_contracts = [
@@ -901,15 +921,18 @@ async def forecast_tenant_spend(
             session, contract.contract_id, fiscal_year, cpi_pct
         )
         contract_forecasts.append(forecast)
-        current_total += forecast["current_total_cost"]
-        projected_total += forecast["projected_total_cost"]
+        # FX-convert each contract's costs to reporting currency before summing
+        contract_currency = forecast.get("currency_code", reporting_currency)
+        fx_rate = fx_map.get(contract_currency, Decimal("1"))
+        current_total += forecast["current_total_cost"] * fx_rate
+        projected_total += forecast["projected_total_cost"] * fx_rate
 
     return {
         "tenant_id": current_user.tenant_id,
         "fiscal_year": fiscal_year,
         "current_total_spend": current_total,
         "projected_total_spend": projected_total,
-        "reporting_currency": tenant.reporting_currency,
+        "reporting_currency": reporting_currency,
         "contract_forecasts": contract_forecasts,
     }
 

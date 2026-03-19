@@ -524,11 +524,16 @@ async def compute_risk_scores(
         return [], 0
 
     # Read weights from TenantConfiguration (R-REN-03: MUST NOT be hardcoded)
-    w_value = float(getattr(config, "risk_weight_value", None) or Decimal("0.25"))
-    w_urgency = float(getattr(config, "risk_weight_urgency", None) or Decimal("0.25"))
-    w_notice = float(getattr(config, "risk_weight_notice", None) or Decimal("0.20"))
-    w_dependency = float(getattr(config, "risk_weight_dependency", None) or Decimal("0.15"))
-    w_alternative = float(getattr(config, "risk_weight_alternative", None) or Decimal("0.15"))
+    _wv = getattr(config, "risk_weight_value", None)
+    _wu = getattr(config, "risk_weight_urgency", None)
+    _wn = getattr(config, "risk_weight_notice", None)
+    _wd = getattr(config, "risk_weight_dependency", None)
+    _wa = getattr(config, "risk_weight_alternative", None)
+    w_value = float(_wv) if _wv is not None else 0.25
+    w_urgency = float(_wu) if _wu is not None else 0.25
+    w_notice = float(_wn) if _wn is not None else 0.20
+    w_dependency = float(_wd) if _wd is not None else 0.15
+    w_alternative = float(_wa) if _wa is not None else 0.15
 
     max_value = await repo.get_max_contract_value(session)
     today = date.today()

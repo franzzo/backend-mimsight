@@ -269,30 +269,43 @@ async def get_chargeback_view(
 
 
 def _find_budget_escalation_term(terms, contract_year: int):
-    """Find the escalation term applicable to a specific contract year."""
-    for term in reversed(terms):
-        from_year = term.applies_from_year or 1
-        until_year = term.applies_until_year
-        if contract_year >= from_year and (until_year is None or contract_year <= until_year):
-            return term
-    return None
+    """Find the escalation term applicable to a specific contract year.
+
+    Mirrors frontend findBestTerm: prefer bounded terms (applies_until_year set)
+    over open-ended, then pick the highest applies_from_year (narrowest match).
+    """
+    matches = [
+        t for t in terms
+        if (t.applies_from_year or 1) <= contract_year
+        and (t.applies_until_year is None or t.applies_until_year >= contract_year)
+    ]
+    if not matches:
+        return None
+    bounded = [t for t in matches if t.applies_until_year is not None]
+    pool = bounded if bounded else matches
+    return max(pool, key=lambda t: t.applies_from_year or 1)
 
 
 def _budget_escalation_rate(term, cpi: float) -> float | None:
-    """Compute effective escalation rate % for a term."""
+    """Compute effective escalation rate % for a term.
+
+    Returns None when the rate is indeterminate (NONE type, unknown custom rate,
+    unrecognised type) — the caller must skip the year entirely so that cap/floor
+    are not applied against a meaningless 0% rate.
+    """
     esc_type = term.escalation_type
     if hasattr(esc_type, "value"):
         esc_type = esc_type.value
     if esc_type == "FIXED_PERCENTAGE":
-        return float(term.fixed_rate_pct or 0)
+        return float(term.fixed_rate_pct) if term.fixed_rate_pct is not None else None
     if esc_type == "CPI_PLUS":
         return cpi + float(term.cpi_spread_pct or 0)
     if esc_type == "CPI_ONLY":
         return cpi
     if esc_type == "NONE":
-        return 0.0
+        return None
     if esc_type in ("NEGOTIATED", "CUSTOM"):
-        return float(term.fixed_rate_pct or 0)
+        return float(term.fixed_rate_pct) if term.fixed_rate_pct is not None else None
     return None
 
 
@@ -377,10 +390,10 @@ async def generate_forecasts(
                 if rate is not None:
                     found_contractual = True
                     step = projected * (1 + rate / 100)
-                    if term.cap_pct:
+                    if term.cap_pct is not None:
                         max_step = projected * (1 + float(term.cap_pct) / 100)
                         step = min(step, max_step)
-                    if term.floor_pct:
+                    if term.floor_pct is not None:
                         min_step = projected * (1 + float(term.floor_pct) / 100)
                         step = max(step, min_step)
                     projected = step
@@ -476,20 +489,26 @@ def _compute_uplift_warning(
     uplift_low: Decimal | None,
     uplift_high: Decimal | None,
 ) -> str | None:
-    """Compare projected increase against vendor uplift band."""
-    if uplift_low is None or uplift_high is None:
+    """Compare projected increase against vendor uplift band.
+
+    Checks each bound independently — a known upper bound should still
+    trigger a warning even when the lower bound is unavailable.
+    """
+    if uplift_low is None and uplift_high is None:
         return None
-    low = float(uplift_low)
-    high = float(uplift_high)
-    if increase_pct > high:
+    low = float(uplift_low) if uplift_low is not None else None
+    high = float(uplift_high) if uplift_high is not None else None
+    low_label = f"{low}%" if low is not None else "?"
+    high_label = f"{high}%" if high is not None else "?"
+    if high is not None and increase_pct > high:
         return (
             f"Projected increase ({increase_pct}%) exceeds vendor's "
-            f"typical uplift band ({low}%–{high}%)"
+            f"typical uplift band ({low_label}–{high_label})"
         )
-    if increase_pct < low:
+    if low is not None and increase_pct < low:
         return (
             f"Projected increase ({increase_pct}%) is below vendor's "
-            f"typical uplift band ({low}%–{high}%)"
+            f"typical uplift band ({low_label}–{high_label})"
         )
     return None
 
@@ -530,7 +549,12 @@ async def get_forecast_with_scenario(
 
     scenario_savings = 0.0
     if scenario:
-        scenario_savings = float(scenario.estimated_annual_savings or 0)
+        raw_savings = float(scenario.estimated_annual_savings or 0)
+        # FX-convert savings to reporting_currency — scenario may be in a
+        # different currency than the FX-normalised baseline.
+        savings_currency = scenario.currency_code or reporting_currency
+        savings_fx = fx_map.get(savings_currency, Decimal("1"))
+        scenario_savings = raw_savings * float(savings_fx)
 
     return {
         "fiscal_year": fiscal_year,
