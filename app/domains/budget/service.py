@@ -72,13 +72,30 @@ async def get_budget_vs_actual(
     session: AsyncSession,
     fiscal_year: int,
     reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
 ) -> BudgetVsActualRead:
     """Compute aggregate budget vs. committed spend for the fiscal year."""
+    tenant_id = current_user.tenant_id if current_user else None
     allocations = await repository.list_budget_allocations(session, fiscal_year=fiscal_year)
-    committed_by_bu = await repository.get_total_committed_spend(session)
-    forecast_by_bu = await repository.get_forecast_totals_by_bu(session, fiscal_year)
+    committed_by_bu = await repository.get_total_committed_spend(
+        session, reporting_currency=reporting_currency, tenant_id=tenant_id
+    )
+    forecast_by_bu = await repository.get_forecast_totals_by_bu(
+        session, fiscal_year, reporting_currency=reporting_currency, tenant_id=tenant_id
+    )
 
-    total_budget = sum(float(a.budget_amount) for a in allocations)
+    # FX-convert allocation budgets to reporting_currency
+    from app.domains.contracts.repository import get_fx_rate_map
+
+    fx_map: dict[str, Decimal] = {}
+    if tenant_id:
+        fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+
+    def _convert(amount: Decimal, currency_code: str) -> float:
+        rate = fx_map.get(currency_code, Decimal("1"))
+        return float(amount * rate)
+
+    total_budget = sum(_convert(a.budget_amount, a.currency_code) for a in allocations)
     total_committed = sum(float(v) for v in committed_by_bu.values())
     total_forecast = sum(float(v) for v in forecast_by_bu.values()) or total_committed
 
@@ -105,11 +122,24 @@ async def get_budget_variance_by_bu(
     session: AsyncSession,
     fiscal_year: int,
     reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
 ) -> list[BudgetVarianceByBuRead]:
     """Compute budget variance per business unit for the fiscal year."""
+    tenant_id = current_user.tenant_id if current_user else None
     allocations = await repository.list_budget_allocations(session, fiscal_year=fiscal_year)
-    committed_by_bu = await repository.get_total_committed_spend(session)
-    forecast_by_bu = await repository.get_forecast_totals_by_bu(session, fiscal_year)
+    committed_by_bu = await repository.get_total_committed_spend(
+        session, reporting_currency=reporting_currency, tenant_id=tenant_id
+    )
+    forecast_by_bu = await repository.get_forecast_totals_by_bu(
+        session, fiscal_year, reporting_currency=reporting_currency, tenant_id=tenant_id
+    )
+
+    # FX-convert allocation budgets to reporting_currency
+    from app.domains.contracts.repository import get_fx_rate_map
+
+    fx_map: dict[str, Decimal] = {}
+    if tenant_id:
+        fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
     # Build BU-keyed map of allocations
     bu_budgets: dict[str | None, BudgetAllocation] = {}
@@ -127,7 +157,11 @@ async def get_budget_variance_by_bu(
     rows: list[BudgetVarianceByBuRead] = []
     for bu_id in sorted(all_bu_ids):
         budget_alloc = bu_budgets.get(bu_id) or company_wide
-        budget_amount = float(budget_alloc.budget_amount) if budget_alloc else 0.0
+        if budget_alloc:
+            rate = fx_map.get(budget_alloc.currency_code, Decimal("1"))
+            budget_amount = float(budget_alloc.budget_amount * rate)
+        else:
+            budget_amount = 0.0
         bu_name = (
             budget_alloc.business_unit_name
             if budget_alloc and budget_alloc.business_unit_id is not None
@@ -165,10 +199,11 @@ async def get_budget_summary(
     session: AsyncSession,
     fiscal_year: int,
     reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
 ) -> BudgetSummaryRead:
     """Full budget summary with per-BU breakdown."""
-    vs_actual = await get_budget_vs_actual(session, fiscal_year, reporting_currency)
-    by_bu = await get_budget_variance_by_bu(session, fiscal_year, reporting_currency)
+    vs_actual = await get_budget_vs_actual(session, fiscal_year, reporting_currency, current_user)
+    by_bu = await get_budget_variance_by_bu(session, fiscal_year, reporting_currency, current_user)
 
     return BudgetSummaryRead(
         fiscal_year=vs_actual.fiscal_year,
@@ -186,20 +221,26 @@ async def get_budget_summary(
 async def get_chargeback_view(
     session: AsyncSession,
     reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
 ) -> list[ChargebackLineRead]:
     """Spend allocated to cost centres (BUs) for finance reporting."""
     from sqlalchemy import func, select
     from app.domains.contracts.models import Subscription
     from app.domains.tenants.models import BusinessUnit
+    from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr
+
+    tenant_id = current_user.tenant_id if current_user else None
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
 
     q = (
         select(
             Subscription.business_unit_id,
             BusinessUnit.unit_name.label("business_unit_name"),
             func.count(Subscription.subscription_id).label("sub_count"),
-            func.sum(Subscription.annual_cost).label("total_cost"),
+            func.sum(_normalised_cost_expr(fx)).label("total_cost"),
         )
         .outerjoin(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
         .where(Subscription.deleted_at.is_(None))
         .group_by(Subscription.business_unit_id, BusinessUnit.unit_name)
     )
@@ -225,6 +266,36 @@ async def get_chargeback_view(
 
 
 # ─── SpendForecast Generation ────────────────────────────────────────────────
+
+
+def _find_budget_escalation_term(terms, contract_year: int):
+    """Find the escalation term applicable to a specific contract year."""
+    for term in reversed(terms):
+        from_year = term.applies_from_year or 1
+        until_year = term.applies_until_year
+        if contract_year >= from_year and (until_year is None or contract_year <= until_year):
+            return term
+    return None
+
+
+def _budget_escalation_rate(term) -> float | None:
+    """Compute effective escalation rate % for a term."""
+    from app.domains.costs.service import CPI_ESTIMATE_PCT
+    esc_type = term.escalation_type
+    if hasattr(esc_type, "value"):
+        esc_type = esc_type.value
+    cpi = float(CPI_ESTIMATE_PCT)
+    if esc_type == "FIXED_PERCENTAGE":
+        return float(term.fixed_rate_pct or 0)
+    if esc_type == "CPI_PLUS":
+        return cpi + float(term.cpi_spread_pct or 0)
+    if esc_type == "CPI_ONLY":
+        return cpi
+    if esc_type == "NONE":
+        return 0.0
+    if esc_type in ("NEGOTIATED", "CUSTOM"):
+        return float(term.fixed_rate_pct or 0)
+    return None
 
 
 async def generate_forecasts(
@@ -288,23 +359,27 @@ async def generate_forecasts(
         confidence = ConfidenceLevel.MEDIUM
 
         if escalation_terms:
-            term = escalation_terms[0]
-            from app.shared.enums import EscalationType
-            if term.escalation_type == EscalationType.FIXED_PERCENTAGE and term.fixed_rate_pct:
-                rate = float(term.fixed_rate_pct) / 100
-                escalated = float(base_cost) * (1 + rate) ** (year_offset - 1)
-                if term.cap_pct:
-                    max_rate = float(term.cap_pct) / 100
-                    max_cost = float(base_cost) * (1 + max_rate) ** (year_offset - 1)
-                    escalated = min(escalated, max_cost)
-                if term.floor_pct:
-                    floor_rate = float(term.floor_pct) / 100
-                    min_cost = float(base_cost) * (1 + floor_rate) ** (year_offset - 1)
-                    escalated = max(escalated, min_cost)
-                base_cost = Decimal(str(round(escalated, 2)))
-                forecast_basis = ForecastBasis.CONTRACTUAL
-                confidence = ConfidenceLevel.HIGH
-            elif term.escalation_type == EscalationType.NONE:
+            # Year-by-year compounding with per-year term lookup (Bug 15 fix —
+            # matches costs/service.py pattern instead of single-exponent shortcut)
+            projected = float(base_cost)
+            found_contractual = False
+            for yr in range(2, year_offset + 1):
+                term = _find_budget_escalation_term(escalation_terms, yr)
+                if term is None:
+                    continue
+                rate = _budget_escalation_rate(term)
+                if rate is not None:
+                    found_contractual = True
+                    step = projected * (1 + rate / 100)
+                    if term.cap_pct:
+                        max_step = projected * (1 + float(term.cap_pct) / 100)
+                        step = min(step, max_step)
+                    if term.floor_pct:
+                        min_step = projected * (1 + float(term.floor_pct) / 100)
+                        step = max(step, min_step)
+                    projected = step
+            if found_contractual:
+                base_cost = Decimal(str(round(projected, 2)))
                 forecast_basis = ForecastBasis.CONTRACTUAL
                 confidence = ConfidenceLevel.HIGH
 
@@ -418,6 +493,7 @@ async def get_forecast_with_scenario(
     fiscal_year: int,
     scenario_id: uuid.UUID,
     reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
 ) -> dict:
     """Forecast adjusted for scenario savings projections.
 
@@ -425,9 +501,18 @@ async def get_forecast_with_scenario(
     """
     from sqlalchemy import select
     from app.domains.scenarios.models import OptimisationScenario
+    from app.domains.contracts.repository import get_fx_rate_map
+
+    tenant_id = current_user.tenant_id if current_user else None
+    fx_map: dict[str, Decimal] = {}
+    if tenant_id:
+        fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
     forecasts = await repository.list_forecasts(session, fiscal_year=fiscal_year)
-    baseline = sum(float(f.forecast_amount) for f in forecasts)
+    baseline = sum(
+        float(f.forecast_amount * fx_map.get(f.currency_code, Decimal("1")))
+        for f in forecasts
+    )
 
     # Fetch scenario savings
     q = select(OptimisationScenario).where(

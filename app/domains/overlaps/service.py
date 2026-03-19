@@ -166,8 +166,22 @@ async def compute_overlaps(
     # 2. Load active subscriptions with coverage
     subscriptions = await repo.get_active_subscriptions_with_coverage(session)
 
-    # 3. Extract coverage sets (now includes datatype depth info - Phase 4b)
-    coverage_sets = [extract_coverage_set(sub) for sub in subscriptions]
+    # 3. Fetch FX rates so costs are normalised to reporting_currency before the engine
+    #    sees them (Monetary Rule 2 — no cross-currency aggregation).
+    from app.domains.contracts.repository import get_fx_rate_map
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, current_user.tenant_id)
+    reporting_currency = tenant.reporting_currency
+    fx_map = await get_fx_rate_map(session, reporting_currency, current_user.tenant_id)
+
+    def _normalise(sub) -> Decimal:
+        rate = fx_map.get(sub.currency_code, Decimal("1"))
+        return (sub.annual_cost * rate).quantize(Decimal("0.01"))
+
+    coverage_sets = [
+        extract_coverage_set(sub, normalised_cost=_normalise(sub), reporting_currency=reporting_currency)
+        for sub in subscriptions
+    ]
 
     # 4. Get excluded pairs (to skip during computation)
     excluded_pairs = await repo.get_excluded_overlap_pairs(session)
@@ -262,6 +276,7 @@ async def compute_overlaps(
                 combined_annual_cost=r.combined_annual_cost,
                 potential_savings_low=r.potential_savings_low,
                 potential_savings_high=r.potential_savings_high,
+                currency_code=reporting_currency,  # Bug 18 fix: use actual reporting currency
                 last_computed_at=now,
             )
         )
@@ -680,11 +695,26 @@ async def compute_overlap_clusters(
     """
     from collections import defaultdict
 
+    # Bug 11 fix: delete existing clusters before recomputation to avoid duplicates
+    await repo.delete_all_clusters(session, tenant_id)
+
     # Get all subscriptions with coverage
     subscriptions = await repo.get_subscriptions_with_coverage(session, tenant_id)
 
     if len(subscriptions) < 3:
         return []  # Need at least 3 subscriptions to form a cluster
+
+    # Fetch FX rates so cluster cost arithmetic uses reporting currency throughout
+    # (Monetary Rule 2 — no cross-currency aggregation).
+    from app.domains.contracts.repository import get_fx_rate_map
+    from app.domains.tenants.service import get_tenant, get_configuration
+    tenant = await get_tenant(session, tenant_id)
+    reporting_currency = tenant.reporting_currency
+    fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+
+    def _normalised_annual_cost(sub: dict) -> Decimal:
+        rate = fx_map.get(sub.get("currency_code", reporting_currency), Decimal("1"))
+        return (Decimal(str(sub["annual_cost"])) * rate).quantize(Decimal("0.01"))
 
     # Group subscriptions by shared commodity coverage
     # Key: frozenset of commodity_ids, Value: list of subscription IDs
@@ -712,11 +742,14 @@ async def compute_overlap_clusters(
             subs, unique_coverage, list(commodity_ids)
         )
 
-        # Calculate total combined cost
-        total_combined_cost = sum(Decimal(str(sub["annual_cost"])) for sub in subs)
+        # Calculate total combined cost — normalise to reporting currency first (Bug 9 fix)
+        total_combined_cost = sum(_normalised_annual_cost(sub) for sub in subs)
 
-        # Find minimum-cost subset (greedy algorithm)
-        minimum_cost = await _find_minimum_cost_subset(session, subs, unique_coverage)
+        # Find minimum-cost subset — pass normalised costs so greedy sort is in
+        # reporting currency, not local currency (Bug 10 fix).
+        minimum_cost = await _find_minimum_cost_subset(
+            session, subs, unique_coverage, normalised_cost_fn=_normalised_annual_cost
+        )
 
         # Create cluster record
         cluster = OverlapCluster(
@@ -728,6 +761,7 @@ async def compute_overlap_clusters(
             partial_redundancy_pct=float(partial_redundancy_pct),
             total_combined_cost=total_combined_cost,
             minimum_cost_to_maintain_coverage=float(minimum_cost),
+            currency_code=reporting_currency,  # Bug 19 fix: use actual reporting currency
             computed_at=datetime.now(timezone.utc),
         )
 
@@ -847,13 +881,25 @@ async def _find_minimum_cost_subset(
     session: AsyncSession,
     subscriptions: list[dict],
     unique_coverage: dict,
+    normalised_cost_fn=None,
 ) -> Decimal:
     """Greedy algorithm to find cheapest subset that maintains full coverage.
 
-    Returns: minimum_cost to maintain coverage
+    ``normalised_cost_fn``: optional callable ``(sub: dict) -> Decimal`` that
+    converts a subscription's annual_cost to reporting currency.  When provided,
+    sorting and accumulation use the normalised value so the algorithm picks the
+    cheapest subscriptions in a common currency (Bug 10 fix).
+
+    Returns: minimum_cost to maintain coverage (in reporting currency when
+    normalised_cost_fn is supplied).
     """
-    # Simplified greedy approach: sort by cost, select cheapest while maintaining coverage
-    sorted_subs = sorted(subscriptions, key=lambda s: s["annual_cost"])
+    def _cost(sub: dict) -> Decimal:
+        if normalised_cost_fn is not None:
+            return normalised_cost_fn(sub)
+        return Decimal(str(sub["annual_cost"]))
+
+    # Sort by normalised cost so "cheapest" is meaningful across currencies
+    sorted_subs = sorted(subscriptions, key=_cost)
 
     # Track total coverage needed
     all_commodities = set()
@@ -878,7 +924,7 @@ async def _find_minimum_cost_subset(
 
         if new_commodities or new_geographies or new_datatypes:
             # This subscription adds value, include it
-            selected_cost += Decimal(str(sub["annual_cost"]))
+            selected_cost += _cost(sub)
             covered_commodities.update(sub["commodity_ids"])
             covered_geographies.update(sub["geography_ids"])
             covered_datatypes.update(sub["datatype_ids"])

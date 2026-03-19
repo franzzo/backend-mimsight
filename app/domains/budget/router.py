@@ -85,7 +85,7 @@ async def get_budget_summary(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Budget vs. actual summary with per-BU breakdown for a fiscal year."""
-    return await service.get_budget_summary(session, fiscal_year, reporting_currency)
+    return await service.get_budget_summary(session, fiscal_year, reporting_currency, current_user)
 
 
 @budget_router.get("/variance", response_model=list[BudgetVarianceByBuRead])
@@ -96,7 +96,7 @@ async def get_budget_variance(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Budget variance per business unit for a fiscal year."""
-    return await service.get_budget_variance_by_bu(session, fiscal_year, reporting_currency)
+    return await service.get_budget_variance_by_bu(session, fiscal_year, reporting_currency, current_user)
 
 
 @budget_router.get("/chargeback", response_model=list[ChargebackLineRead])
@@ -106,7 +106,7 @@ async def get_chargeback_view(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Spend allocated to cost centres for finance chargeback reporting."""
-    return await service.get_chargeback_view(session, reporting_currency)
+    return await service.get_chargeback_view(session, reporting_currency, current_user)
 
 
 # ─── Spend Forecasts ─────────────────────────────────────────────────────────
@@ -148,5 +148,5 @@ async def get_forecast_with_scenario(
 ):
     """Forecast adjusted for a scenario's projected savings."""
     return await service.get_forecast_with_scenario(
-        session, fiscal_year, scenario_id, reporting_currency
+        session, fiscal_year, scenario_id, reporting_currency, current_user
     )

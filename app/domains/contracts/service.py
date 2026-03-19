@@ -1457,6 +1457,12 @@ async def get_ownership_directory(
     owner_groups_map: dict[UUID, dict] = {}
     unowned_contracts: list[dict] = []
 
+    # Normalise all contract values to the tenant's reporting currency (Monetary Rule 2).
+    # tenant_repo already imported above for user resolution.
+    tenant = await tenant_repo.get_tenant_by_id(session, tenant_id)
+    reporting_currency: str = tenant.reporting_currency if tenant else "USD"
+    fx_map = await repo.get_fx_rate_map(session, reporting_currency, tenant_id)
+
     for c in active_contracts:
         entry = _build_entry(c)
         if c.internal_owner_id is None:
@@ -1472,13 +1478,16 @@ async def get_ownership_directory(
                     "owner_role": info.get("role"),
                     "contract_count": 0,
                     "total_contract_value": Decimal("0"),
+                    "reporting_currency": reporting_currency,
                     "contracts": [],
                 }
             owner_groups_map[oid]["contract_count"] += 1
-            owner_groups_map[oid]["total_contract_value"] += c.annual_contract_value
+            fx_rate = fx_map.get(c.currency_code, Decimal("1"))
+            owner_groups_map[oid]["total_contract_value"] += c.annual_contract_value * fx_rate
             owner_groups_map[oid]["contracts"].append(entry)
 
     return {
+        "reporting_currency": reporting_currency,
         "owner_groups": list(owner_groups_map.values()),
         "unowned_count": len(unowned_contracts),
         "unowned_contracts": unowned_contracts,

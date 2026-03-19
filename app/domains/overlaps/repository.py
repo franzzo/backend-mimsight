@@ -5,7 +5,9 @@ All SQL lives here.
 
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from datetime import datetime, timezone
+
+from sqlalchemy import delete, func, or_, select, over, case, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,6 +29,30 @@ OVERLAP_SORT_COLUMNS = {
 }
 
 
+def _latest_per_pair_subquery():
+    """Subquery returning overlap_ids that are the latest computation per subscription pair.
+
+    Canonicalises pairs using LEAST/GREATEST so (A,B) and (B,A) are the same pair.
+    Uses ROW_NUMBER window function partitioned by the canonical pair, ordered by
+    last_computed_at DESC. Only rows with rn=1 are included (Bug 10 fix).
+    """
+    canonical_a = func.least(
+        OverlapAnalysis.subscription_a_id, OverlapAnalysis.subscription_b_id
+    )
+    canonical_b = func.greatest(
+        OverlapAnalysis.subscription_a_id, OverlapAnalysis.subscription_b_id
+    )
+    rn = func.row_number().over(
+        partition_by=[canonical_a, canonical_b],
+        order_by=OverlapAnalysis.last_computed_at.desc(),
+    ).label("rn")
+    sub = (
+        select(OverlapAnalysis.overlap_id, rn)
+        .subquery()
+    )
+    return select(sub.c.overlap_id).where(sub.c.rn == 1).subquery()
+
+
 # ─── List / Read ───────────────────────────────────────────────────────────
 
 
@@ -44,8 +70,10 @@ async def list_overlaps(
     sort_by: str | None = None,
     sort_dir: str = "desc",
 ) -> tuple[list[OverlapAnalysis], int]:
-    base = select(OverlapAnalysis)
-    count_q = select(func.count()).select_from(OverlapAnalysis)
+    # Bug 10 fix: only show the latest computation per subscription pair
+    latest_ids = _latest_per_pair_subquery()
+    base = select(OverlapAnalysis).where(OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id)))
+    count_q = select(func.count()).select_from(OverlapAnalysis).where(OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id)))
 
     # By default, hide excluded overlaps unless explicitly requested
     if not include_excluded:
@@ -231,11 +259,14 @@ async def get_non_excluded_overlaps_with_savings(
     Used by the cost engine to normalise savings to reporting currency
     before aggregation (R-CST-01 + R-CST-05).
     """
+    # Bug 10 fix: only return the latest computation per subscription pair
+    latest_ids = _latest_per_pair_subquery()
     q = (
         select(OverlapAnalysis)
         .where(
             OverlapAnalysis.is_excluded.is_(False),
             OverlapAnalysis.potential_savings_low.isnot(None),
+            OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id)),
         )
     )
     if tenant_id is not None:
@@ -258,13 +289,17 @@ async def get_overlap_summary(
     Returns counts by severity, total potential savings range normalised to
     reporting_currency (R-CST-01), and the number of excluded pairs.
     """
+    # Bug 10 fix: only aggregate the latest computation per subscription pair
+    latest_ids = _latest_per_pair_subquery()
+    latest_filter = OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id))
+
     # Severity counts (non-excluded only)
     severity_q = (
         select(
             OverlapAnalysis.overlap_severity,
             func.count().label("cnt"),
         )
-        .where(OverlapAnalysis.is_excluded.is_(False))
+        .where(OverlapAnalysis.is_excluded.is_(False), latest_filter)
         .group_by(OverlapAnalysis.overlap_severity)
     )
     severity_result = await session.execute(severity_q)
@@ -288,26 +323,27 @@ async def get_overlap_summary(
         .where(
             OverlapAnalysis.is_excluded.is_(False),
             OverlapAnalysis.potential_savings_low.isnot(None),
+            latest_filter,
         )
     )
     savings_result = await session.execute(savings_q)
     savings_row = savings_result.one()
 
-    # Total overlap count and excluded count
-    total_q = select(func.count()).select_from(OverlapAnalysis)
+    # Total overlap count and excluded count (latest per pair only)
+    total_q = select(func.count()).select_from(OverlapAnalysis).where(latest_filter)
     total_count = (await session.execute(total_q)).scalar_one()
 
     excluded_q = (
         select(func.count())
         .select_from(OverlapAnalysis)
-        .where(OverlapAnalysis.is_excluded.is_(True))
+        .where(OverlapAnalysis.is_excluded.is_(True), latest_filter)
     )
     excluded_count = (await session.execute(excluded_q)).scalar_one()
 
     # Average composite score (non-excluded only)
     avg_q = select(
         func.coalesce(func.avg(OverlapAnalysis.composite_overlap_score), 0)
-    ).where(OverlapAnalysis.is_excluded.is_(False))
+    ).where(OverlapAnalysis.is_excluded.is_(False), latest_filter)
     avg_score = (await session.execute(avg_q)).scalar_one()
 
     return {
@@ -431,6 +467,22 @@ async def get_overlap_history(
 # ─── Phase 4b: Overlap Clusters ───────────────────────────────────────────
 
 
+async def delete_all_clusters(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> int:
+    """Soft-delete all overlap clusters for the tenant before recomputation (Bug 11 fix)."""
+    q = (
+        update(OverlapCluster)
+        .where(OverlapCluster.tenant_id == tenant_id)
+        .where(OverlapCluster.deleted_at.is_(None))
+        .values(deleted_at=datetime.now(timezone.utc))
+    )
+    result = await session.execute(q)
+    await session.flush()
+    return result.rowcount
+
+
 async def save_overlap_cluster(
     session: AsyncSession,
     cluster: OverlapCluster,
@@ -494,6 +546,7 @@ async def get_subscriptions_with_coverage(
             "subscription_id": sub.subscription_id,
             "product_id": sub.product_id,
             "annual_cost": sub.annual_cost,
+            "currency_code": sub.currency_code,
             "commodity_ids": [
                 cov.commodity_id for cov in (sub.product.commodity_coverages or [])
             ],

@@ -180,7 +180,7 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
         back_populates="actions",
         lazy="selectin",
     )
-    subscription: Mapped["Subscription | None"] = relationship(  # noqa: F821
+    subscription: Mapped["Subscription"] = relationship(  # noqa: F821
         foreign_keys=[subscription_id], lazy="selectin",
     )
     target_vendor: Mapped["Vendor | None"] = relationship(  # noqa: F821
@@ -191,25 +191,19 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
     )
 
     @hybrid_property
-    def product_name(self) -> str | None:
+    def product_name(self) -> str:
         """Denormalized product name via subscription relationship."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
+        return self.subscription.product.product_name
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
+    def vendor_name(self) -> str:
         """Denormalized vendor name via subscription → contract → vendor."""
-        if self.subscription and self.subscription.contract and self.subscription.contract.vendor:
-            return self.subscription.contract.vendor.vendor_name
-        return None
+        return self.subscription.contract.vendor.vendor_name
 
     @hybrid_property
-    def vendor_id(self) -> uuid.UUID | None:
-        """Denormalized vendor ID via subscription → contract → vendor."""
-        if self.subscription and self.subscription.contract:
-            return self.subscription.contract.vendor_id
-        return None
+    def vendor_id(self) -> uuid.UUID:
+        """Denormalized vendor ID via subscription → contract."""
+        return self.subscription.contract.vendor_id
 
     @hybrid_property
     def target_vendor_name(self) -> str | None:

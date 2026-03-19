@@ -45,11 +45,17 @@ DEPTH_ORDER = {
 
 @dataclass(frozen=True, slots=True)
 class CoverageSet:
-    """Extracted coverage IDs for a single subscription."""
+    """Extracted coverage IDs for a single subscription.
+
+    ``annual_cost`` must be pre-normalised to the tenant's reporting currency
+    by the caller (overlaps/service.py) before constructing this object.
+    Cross-currency arithmetic in the pure engine is forbidden (Monetary Rule 2).
+    """
 
     subscription_id: UUID
     product_id: UUID
-    annual_cost: Decimal
+    annual_cost: Decimal          # reporting-currency amount — caller must normalise
+    currency_code: str = "USD"    # reporting currency of annual_cost (for reference only)
     commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
     geography_ids: frozenset[UUID] = field(default_factory=frozenset)
     datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
@@ -342,11 +348,19 @@ def _embeddedness_multiplier(
     return Decimal("1.00")
 
 
-def extract_coverage_set(subscription) -> CoverageSet:
+def extract_coverage_set(
+    subscription,
+    normalised_cost: Decimal | None = None,
+    reporting_currency: str = "USD",
+) -> CoverageSet:
     """Extract coverage IDs from a Subscription ORM object with eagerly loaded product.
 
     Expects subscription.product with commodity_coverages, geography_coverages,
     and datatype_coverages already loaded (lazy='selectin').
+
+    ``normalised_cost`` must be the subscription's annual_cost already converted
+    to the tenant's reporting currency by the caller.  If omitted, the raw
+    subscription.annual_cost is used (single-currency tenants only).
 
     Phase 4b: Also extracts datatype depth information for depth comparison.
     """
@@ -370,7 +384,8 @@ def extract_coverage_set(subscription) -> CoverageSet:
     return CoverageSet(
         subscription_id=subscription.subscription_id,
         product_id=subscription.product_id,
-        annual_cost=subscription.annual_cost,
+        annual_cost=normalised_cost if normalised_cost is not None else subscription.annual_cost,
+        currency_code=reporting_currency,
         commodity_ids=commodity_ids,
         geography_ids=geography_ids,
         datatype_ids=datatype_ids,

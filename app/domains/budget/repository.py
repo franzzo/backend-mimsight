@@ -4,11 +4,13 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.budget.models import BudgetAllocation, SpendForecast
 from app.domains.budget.schemas import BudgetAllocationCreate, BudgetAllocationUpdate
+from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
+from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr
 
 
 # ─── BudgetAllocation CRUD ───────────────────────────────────────────────────
@@ -133,18 +135,25 @@ async def upsert_forecast(
 
 async def get_total_committed_spend(
     session: AsyncSession,
+    *,
+    reporting_currency: str,
+    tenant_id: "UUID | None" = None,
 ) -> dict[str, Decimal]:
     """Get total committed spend per BU (current annual_cost of active subscriptions).
+
+    Costs are FX-normalised to ``reporting_currency`` via TenantFxRate.
 
     Returns: {business_unit_id_str: total_annual_cost}
     """
     from app.domains.contracts.models import Subscription
 
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
     q = (
         select(
             Subscription.business_unit_id,
-            func.sum(Subscription.annual_cost).label("total_cost"),
+            func.sum(_normalised_cost_expr(fx)).label("total_cost"),
         )
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
         .where(Subscription.deleted_at.is_(None))
         .group_by(Subscription.business_unit_id)
     )
@@ -158,16 +167,24 @@ async def get_total_committed_spend(
 async def get_forecast_totals_by_bu(
     session: AsyncSession,
     fiscal_year: int,
+    *,
+    reporting_currency: str,
+    tenant_id: "UUID | None" = None,
 ) -> dict[str, Decimal]:
-    """Get total forecast spend per BU for a fiscal year."""
+    """Get total forecast spend per BU for a fiscal year.
+
+    Forecast amounts are FX-normalised to ``reporting_currency`` via TenantFxRate.
+    """
     from app.domains.contracts.models import Subscription
 
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
     q = (
         select(
             Subscription.business_unit_id,
-            func.sum(SpendForecast.forecast_amount).label("total_forecast"),
+            func.sum(_normalised_cost_expr(fx, SpendForecast.forecast_amount)).label("total_forecast"),
         )
         .join(SpendForecast, SpendForecast.subscription_id == Subscription.subscription_id)
+        .outerjoin(fx, SpendForecast.currency_code == fx.c.from_currency)
         .where(
             SpendForecast.fiscal_year == fiscal_year,
             Subscription.deleted_at.is_(None),

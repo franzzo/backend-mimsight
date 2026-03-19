@@ -146,18 +146,20 @@ class ContractOwnershipEntry(ApiResponseModel):
 
 
 class ContractOwnerSummary(ApiResponseModel):
-    """One owner's portfolio of contracts."""
+    """One owner's portfolio of contracts. total_contract_value is in reporting_currency."""
     owner_id: UUID
     owner_name: str
     owner_email: str | None
     owner_role: str | None
     contract_count: int
     total_contract_value: Decimal
+    reporting_currency: str
     contracts: list[ContractOwnershipEntry]
 
 
 class OwnershipDirectoryRead(ApiResponseModel):
     """Full ownership directory for a tenant."""
+    reporting_currency: str
     owner_groups: list[ContractOwnerSummary]
     unowned_count: int
     unowned_contracts: list[ContractOwnershipEntry]
@@ -316,6 +318,9 @@ class ContractDetailRead(ContractRead):
 
     subscription_count: int
     total_subscription_cost: Decimal | None = None
+    # Currency that total_subscription_cost is denominated in (tenant reporting_currency).
+    # Included so the frontend can format the projected cost correctly without a separate tenant fetch.
+    reporting_currency: str | None = None
     # Vendor procurement enrichment (populated via vendor_service)
     switching_difficulty: str | None = None
     switching_difficulty_conditions: list[ContractSwitchingConditionRef] = []
@@ -623,6 +628,11 @@ class BUAllocationMatrixRead(ApiResponseModel):
     Uses ApiResponseModel (not ReadBaseModel) because this is constructed
     from a raw aggregation query, not loaded directly from an ORM model.
     Taxonomy fields (product_category) are plain str — never call .value on them.
+
+    business_unit_id / business_unit_name are None for the synthetic "unallocated"
+    row emitted for subscriptions that have no BU-assigned users — this row
+    exists solely to keep the subscription visible in the matrix with its annual
+    cost shown, even when no seat allocation has been recorded.
     """
 
     subscription_id: str
@@ -630,7 +640,7 @@ class BUAllocationMatrixRead(ApiResponseModel):
     vendor_name: str
     annual_cost: float
     currency_code: str
-    business_unit_id: str
-    business_unit_name: str
+    business_unit_id: str | None
+    business_unit_name: str | None
     user_count: int
     product_category: str

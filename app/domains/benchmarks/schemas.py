@@ -66,7 +66,9 @@ class BenchmarkAggregateRead(ReadBaseModel):
     """Read schema for a cross-tenant benchmark aggregate.
 
     Only returned when contributor_count >= 5 (enforced in service layer).
+    All monetary values are normalised to USD for cross-tenant comparison.
     """
+    normalisation_currency: str = "USD"
     aggregate_id: UUID
     product_id: UUID
     product_name: str | None
@@ -92,9 +94,11 @@ class BenchmarkAggregateRead(ReadBaseModel):
 class TenantPositionRead(ApiResponseModel):
     """Where the tenant sits in the benchmark distribution for one product.
 
+    All monetary values are normalised to USD for cross-tenant comparison.
     Example:
       "Your per-seat cost is $14,200. Median is $11,800. You're in the 78th percentile."
     """
+    normalisation_currency: str = "USD"
     product_id: UUID
     product_name: str | None
     vendor_name: str | None
@@ -116,7 +120,9 @@ class TenantPositionRead(ApiResponseModel):
 
 
 class BenchmarkTrendPointRead(ApiResponseModel):
-    """One data point in a historical benchmark trend chart."""
+    """One data point in a historical benchmark trend chart.
+    All monetary values are normalised to USD for cross-tenant comparison."""
+    normalisation_currency: str = "USD"
     time_period: str       # e.g., "2024-Q1"
     median_per_seat_cost: Decimal | None
     p25_per_seat_cost: Decimal | None
@@ -177,7 +183,9 @@ class ContributionBatchResponse(ApiResponseModel):
 
 
 class SubscriptionBenchmarkSummary(ApiResponseModel):
-    """Lightweight benchmark summary surfaced on subscription detail pages."""
+    """Lightweight benchmark summary surfaced on subscription detail pages.
+    Monetary values are normalised to USD for cross-tenant comparison."""
+    normalisation_currency: str = "USD"
     product_id: UUID
     has_benchmark: bool
     # Populated only when has_benchmark is False; tells the UI *why* there is

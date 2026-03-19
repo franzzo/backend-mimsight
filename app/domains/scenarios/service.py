@@ -1174,6 +1174,7 @@ async def get_roi_dashboard(
     high_variance_entries.sort(key=lambda e: abs(e["variance_pct"]), reverse=True)
 
     return {
+        "reporting_currency": reporting_currency,
         "total_estimated_savings": total_estimated,
         "total_actual_savings": total_actual,
         "overall_variance_pct": overall_variance_pct,
@@ -1191,7 +1192,11 @@ async def get_savings_variance_report(
     current_user: CurrentUser,
 ) -> dict:
     """Per-action savings variance report for a specific scenario."""
+    from app.domains.tenants.service import get_configuration as get_tenant_config
+
     scenario = await get_scenario(session, scenario_id)
+    tenant_config = await get_tenant_config(session, current_user.tenant_id)
+    reporting_currency = tenant_config.tenant.reporting_currency
 
     actions_summary = []
     total_estimated = Decimal("0")
@@ -1230,6 +1235,7 @@ async def get_savings_variance_report(
     total_variance = (total_actual - total_estimated) if has_actual else None
 
     return {
+        "reporting_currency": reporting_currency,
         "scenario_id": scenario.scenario_id,
         "scenario_name": scenario.scenario_name,
         "estimated_annual_savings": total_estimated,

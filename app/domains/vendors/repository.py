@@ -520,7 +520,8 @@ async def create_vendor_note(
 
 
 async def get_vendor_enrichment(
-    session: AsyncSession, vendor_id: UUID, tenant_id: UUID
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID,
+    reporting_currency: str | None = None,
 ) -> dict:
     """Calculate tenant-specific enrichment fields for VendorDetailRead.
 
@@ -528,6 +529,7 @@ async def get_vendor_enrichment(
         dict with keys: product_count, tenant_spend, tenant_subscription_count
     """
     from app.domains.contracts.models import Subscription
+    from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
 
     # Product count: count of active products for this vendor
     product_count_query = (
@@ -540,17 +542,31 @@ async def get_vendor_enrichment(
     )
     product_count = (await session.execute(product_count_query)).scalar_one()
 
-    # Tenant spend: sum of annual costs from active subscriptions for this vendor's products
-    tenant_spend_query = (
-        select(func.coalesce(func.sum(Subscription.annual_cost), 0))
-        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-        .where(
-            VendorProduct.vendor_id == vendor_id,
-            Subscription.tenant_id == tenant_id,
-            Subscription.deleted_at.is_(None),
-            VendorProduct.deleted_at.is_(None),
+    # Tenant spend: sum of annual costs, FX-normalised to reporting_currency (Bug 8 fix)
+    if reporting_currency:
+        fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+        tenant_spend_query = (
+            select(func.coalesce(func.sum(_normalised_cost_expr(fx)), 0))
+            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+            .where(
+                VendorProduct.vendor_id == vendor_id,
+                Subscription.tenant_id == tenant_id,
+                Subscription.deleted_at.is_(None),
+                VendorProduct.deleted_at.is_(None),
+            )
         )
-    )
+    else:
+        tenant_spend_query = (
+            select(func.coalesce(func.sum(Subscription.annual_cost), 0))
+            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            .where(
+                VendorProduct.vendor_id == vendor_id,
+                Subscription.tenant_id == tenant_id,
+                Subscription.deleted_at.is_(None),
+                VendorProduct.deleted_at.is_(None),
+            )
+        )
     tenant_spend = (await session.execute(tenant_spend_query)).scalar_one()
 
     # Tenant subscription count: count of active subscriptions for this vendor's products

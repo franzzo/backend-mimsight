@@ -177,6 +177,7 @@ INDUSTRY_BENCHMARKS = [
 
 
 class DashboardOptimisationRead(ApiResponseModel):
+    reporting_currency: str
     total_identified_savings_low: Decimal
     total_identified_savings_high: Decimal
     savings_by_type: list[SavingsByTypeItem]

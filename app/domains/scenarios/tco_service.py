@@ -385,6 +385,7 @@ async def compute_scenario_tco(
     total_3year_savings = sum(yb.net_savings for yb in year_breakdowns)
 
     return ScenarioTCORead(
+        reporting_currency=reporting_currency,
         scenario_id=scenario_id,
         scenario_name=scenario.scenario_name,
         year_breakdowns=year_breakdowns,

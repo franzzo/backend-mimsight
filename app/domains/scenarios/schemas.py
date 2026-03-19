@@ -133,9 +133,9 @@ class ScenarioActionRead(ReadBaseModel):
     tenant_id: UUID
     action_type: ScenarioActionType
     subscription_id: UUID
-    product_name: str | None
-    vendor_name: str | None
-    vendor_id: UUID | None = None
+    product_name: str
+    vendor_name: str
+    vendor_id: UUID
     current_cost: Decimal
     proposed_cost: Decimal
     savings_amount: Decimal
@@ -217,7 +217,7 @@ class ROIHighVarianceEntry(ApiResponseModel):
     scenario_id: UUID
     scenario_name: str
     action_type: str
-    product_name: str | None
+    product_name: str
     estimated_savings: Decimal
     actual_savings: Decimal
     variance: Decimal
@@ -227,6 +227,7 @@ class ROIHighVarianceEntry(ApiResponseModel):
 
 class ROIDashboardRead(ApiResponseModel):
     """Estimated vs. actual savings across all implemented scenarios."""
+    reporting_currency: str
     total_estimated_savings: Decimal
     total_actual_savings: Decimal
     overall_variance_pct: Decimal | None
@@ -239,6 +240,7 @@ class ROIDashboardRead(ApiResponseModel):
 
 class SavingsVarianceRead(ApiResponseModel):
     """Per-action savings variance report for a single scenario."""
+    reporting_currency: str
     scenario_id: UUID
     scenario_name: str
     estimated_annual_savings: Decimal
@@ -318,9 +320,27 @@ class TCOVendorIntel(BaseModel):
     typical_annual_uplift_high: Decimal | None = None
 
 
+class TCOHeuristicRates(BaseModel):
+    """Estimation methodology rates used in TCO calculations.
+
+    Exposed so the frontend can display a footnote disclosing that cost
+    estimates are heuristic-based, not exact quotes.
+    """
+
+    retraining_pct: Decimal
+    """Retraining cost as a fraction of total switchover cost (e.g. 0.10 = 10%)."""
+
+    expansion_premium_pct: Decimal
+    """Expansion cost premium as a fraction of target subscription annual cost (e.g. 0.15 = 15%)."""
+
+    switching_difficulty_multipliers: dict[str, Decimal]
+    """Maps switching difficulty level to a multiplier on year-1 subscription cost."""
+
+
 class ScenarioTCORead(ApiResponseModel):
     """Total Cost of Ownership analysis for a scenario."""
 
+    reporting_currency: str
     scenario_id: UUID
     scenario_name: str
     year_breakdowns: list[TCOYearBreakdown] = []
@@ -330,3 +350,4 @@ class ScenarioTCORead(ApiResponseModel):
     total_switching_cost_component: Decimal = Decimal("0")
     transition_risks: list[TCOTransitionRisk] = []
     target_vendor_intel: TCOVendorIntel | None = None
+    heuristic_rates: TCOHeuristicRates | None = None

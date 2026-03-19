@@ -683,12 +683,23 @@ async def get_vendor_negotiation_summary(
     avg_discount = sum(discounts) / len(discounts) if discounts else None
     best_discount = max(discounts) if discounts else None
 
-    # Count tactic frequency across all outcomes
-    tactic_counts: dict[str, int] = {}
+    # Bug 24 fix: rank tactics by success rate (EXCELLENT/GOOD outcomes), not raw frequency
+    from app.shared.enums import OutcomeAssessment
+    tactic_total: dict[str, int] = {}
+    tactic_wins: dict[str, int] = {}
     for o in outcomes:
+        rating = o.outcome_rating.value if hasattr(o.outcome_rating, "value") else o.outcome_rating
+        is_win = rating in (OutcomeAssessment.EXCELLENT.value, OutcomeAssessment.GOOD.value)
         for t in (o.tactics_used or []):
-            tactic_counts[t] = tactic_counts.get(t, 0) + 1
-    most_effective = sorted(tactic_counts, key=lambda x: -tactic_counts[x])[:3]
+            tactic_total[t] = tactic_total.get(t, 0) + 1
+            if is_win:
+                tactic_wins[t] = tactic_wins.get(t, 0) + 1
+    # Success rate = wins / total; break ties by total count
+    most_effective = sorted(
+        tactic_total,
+        key=lambda x: (tactic_wins.get(x, 0) / tactic_total[x], tactic_total[x]),
+        reverse=True,
+    )[:3]
 
     return VendorNegotiationSummary(
         vendor_id=vendor_id,

@@ -232,6 +232,8 @@ Never write `sum(item.cost for item in items)` across a collection that may cont
 
 **Rule 4 — ScenarioAction specifically:** `current_cost`, `proposed_cost`, and `savings_amount` on `ScenarioAction` are always in the tenant's `reporting_currency`. The form pre-fills `current_cost` by converting `subscription.annual_cost` via the FX rate table. `proposed_cost` is entered and stored in `reporting_currency`. `savings_amount = current_cost - proposed_cost` is therefore always a valid single-currency subtraction.
 
+**Rule 5 — Response schemas:** Every top-level API response schema (router `response_model=`) that contains aggregated monetary values must include a `reporting_currency: str` field. This tells the frontend which currency the monetary values are denominated in, preventing hardcoded `'USD'` fallbacks that break for non-USD tenants. Nested item schemas (e.g. `SpendByVendorItem` inside `DashboardOverviewRead`) inherit denomination from their parent and do not need their own `reporting_currency`. Benchmark schemas use `normalisation_currency: str = "USD"` instead, since benchmark data is always cross-tenant normalised to USD.
+
 ---
 
 ## Best Practices

@@ -399,6 +399,7 @@ async def get_dashboard_optimisation(
     )
 
     return DashboardOptimisationRead(
+        reporting_currency=rc,
         total_identified_savings_low=total_low,
         total_identified_savings_high=total_high,
         savings_by_type=savings_by_type,

@@ -506,6 +506,11 @@ async def get_bu_allocation_matrix(
     and BU metadata embedded — ready for direct matrix rendering with no further
     client-side lookups.
 
+    Also includes a synthetic "unallocated" row (business_unit_id=None, user_count=0)
+    for every subscription that has NO BU-assigned users, so those subscriptions remain
+    visible in the matrix with their annual cost shown. Without this UNION, subscriptions
+    with no BU assignments are completely absent from the result, hiding their cost.
+
     Args:
         tenant_id: The tenant ID for multi-tenancy filtering
         commodity_category: Optional category_code (e.g. "METALS") to restrict rows.
@@ -513,10 +518,12 @@ async def get_bu_allocation_matrix(
             regular JOIN would multiply rows; a correlated EXISTS avoids that.
 
     Returns:
-        List of dicts with keys: subscription_id, subscription_name, vendor_name,
-        annual_cost, currency_code, business_unit_id, business_unit_name, user_count,
-        product_category
+        List of BUAllocationMatrixRead — one row per (subscription × BU) pair, plus
+        one synthetic "unallocated" row per subscription that has no BU-assigned users.
     """
+    from sqlalchemy import literal, null
+
+    # Part 1: subscriptions that have at least one BU-assigned active user.
     stmt = (
         select(
             SubscriptionUserAssignment.subscription_id,
@@ -567,8 +574,50 @@ async def get_bu_allocation_matrix(
         )
     )
 
+    # Part 2: subscriptions with NO BU-assigned users — synthetic unallocated row.
+    # Uses NOT EXISTS to exclude subscriptions already covered by Part 1.
+    has_bu_assigned = (
+        select(literal(1))
+        .where(
+            SubscriptionUserAssignment.subscription_id == Subscription.subscription_id,
+            SubscriptionUserAssignment.tenant_id == tenant_id,
+            SubscriptionUserAssignment.business_unit_id.is_not(None),
+            SubscriptionUserAssignment.deleted_at.is_(None),
+            SubscriptionUserAssignment.removed_date.is_(None),
+        )
+        .correlate(Subscription)
+        .exists()
+    )
+    unallocated_stmt = (
+        select(
+            Subscription.subscription_id,
+            null().label("business_unit_id"),
+            literal(0).label("user_count"),
+            VendorProduct.product_name,
+            VendorProduct.product_category,
+            Vendor.vendor_name,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+            null().label("business_unit_name"),
+        )
+        .join(
+            VendorProduct,
+            (Subscription.product_id == VendorProduct.product_id)
+            & (VendorProduct.deleted_at.is_(None)),
+        )
+        .join(
+            Vendor,
+            (VendorProduct.vendor_id == Vendor.vendor_id)
+            & (Vendor.deleted_at.is_(None)),
+        )
+        .where(
+            Subscription.tenant_id == tenant_id,
+            Subscription.deleted_at.is_(None),
+            ~has_bu_assigned,
+        )
+    )
+
     if commodity_category:
-        from sqlalchemy import literal
         from app.shared.reference_data import Commodity, CommodityCategory
 
         commodity_filter = (
@@ -584,14 +633,18 @@ async def get_bu_allocation_matrix(
             .exists()
         )
         stmt = stmt.where(commodity_filter)
+        unallocated_stmt = unallocated_stmt.where(commodity_filter)
 
     if vendor_name is not None:
         stmt = stmt.where(Vendor.vendor_name == vendor_name)
+        unallocated_stmt = unallocated_stmt.where(Vendor.vendor_name == vendor_name)
 
     if product_category is not None:
         stmt = stmt.where(VendorProduct.product_category == product_category)
+        unallocated_stmt = unallocated_stmt.where(VendorProduct.product_category == product_category)
 
-    result = await session.execute(stmt)
+    combined = stmt.union_all(unallocated_stmt)
+    result = await session.execute(combined)
     rows = result.all()
 
     return [
@@ -601,7 +654,7 @@ async def get_bu_allocation_matrix(
             vendor_name=row.vendor_name,
             annual_cost=float(row.annual_cost),
             currency_code=row.currency_code,
-            business_unit_id=str(row.business_unit_id),
+            business_unit_id=str(row.business_unit_id) if row.business_unit_id is not None else None,
             business_unit_name=row.business_unit_name,
             user_count=row.user_count,
             product_category=row.product_category,
@@ -1102,3 +1155,43 @@ async def get_total_subscription_cost_normalised(
     )
     result = await session.execute(q)
     return result.scalar_one()
+
+
+async def get_fx_rate_map(
+    session: AsyncSession,
+    reporting_currency: str,
+    tenant_id: UUID,
+) -> dict[str, Decimal]:
+    """Return from_currency -> rate map for in-memory FX normalisation.
+
+    Callers must use .get(currency_code, Decimal("1")) so that amounts already
+    in reporting_currency (no FX row) are treated as rate 1.
+    """
+    latest_date = (
+        select(
+            TenantFxRate.from_currency,
+            func.max(TenantFxRate.effective_date).label("max_date"),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .group_by(TenantFxRate.from_currency)
+        .subquery("latest_fx_date")
+    )
+    fx = (
+        select(TenantFxRate.from_currency, TenantFxRate.rate)
+        .join(
+            latest_date,
+            and_(
+                TenantFxRate.from_currency == latest_date.c.from_currency,
+                TenantFxRate.effective_date == latest_date.c.max_date,
+            ),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+    )
+    result = await session.execute(fx)
+    return {row.from_currency: Decimal(str(row.rate)) for row in result}

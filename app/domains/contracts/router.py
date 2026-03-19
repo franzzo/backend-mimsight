@@ -186,6 +186,7 @@ async def get_contract(
     contract.total_subscription_cost = await service.get_total_subscription_cost(
         session, contract_id, current_user.tenant_id, tenant.reporting_currency
     )
+    contract.reporting_currency = tenant.reporting_currency
 
     # Vendor procurement enrichment (cross-domain service calls)
     intel = await vendor_service.get_vendor_procurement_intel(session, contract.vendor_id)

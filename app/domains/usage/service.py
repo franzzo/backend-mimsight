@@ -226,6 +226,16 @@ async def get_utilisation_summary(
         session, bu_ids=bu_ids, contract_id=contract_id
     )
 
+    # FX-normalise annual_cost to reporting_currency (Bug 6 fix)
+    from app.domains.contracts.repository import get_fx_rate_map
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, current_user.tenant_id)
+    fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
+
+    def _fx_convert(amount: Decimal, currency_code: str) -> Decimal:
+        rate = fx_map.get(currency_code, Decimal("1"))
+        return (amount * rate).quantize(Decimal("0.01"))
+
     vendor_name_cache: dict[UUID, str] = {}
     summaries: list[UtilisationSummaryRead] = []
     for sub, usage in rows:
@@ -287,13 +297,14 @@ async def get_utilisation_summary(
             elif usage_data_source in (DataSource.VENDOR_REPORT, DataSource.ESTIMATED, DataSource.INFERRED):
                 data_source_label = usage_data_source.value.replace("_", " ").title()
 
+        normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
         summaries.append(
             UtilisationSummaryRead(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
                 vendor_name=vendor_name,
                 business_unit_name=bu_name,
-                annual_cost=sub.annual_cost,
+                annual_cost=normalised_cost,
                 utilisation_method=method,
                 utilisation_pct=utilisation_pct,
                 confidence_level=confidence,
@@ -331,11 +342,22 @@ async def get_under_utilised(
         session, threshold_pct, bu_ids=bu_ids, contract_id=contract_id
     )
 
+    # FX-normalise costs to reporting_currency (Bug 6 fix)
+    from app.domains.contracts.repository import get_fx_rate_map
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, current_user.tenant_id)
+    fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
+
+    def _fx_convert(amount: Decimal, currency_code: str) -> Decimal:
+        rate = fx_map.get(currency_code, Decimal("1"))
+        return (amount * rate).quantize(Decimal("0.01"))
+
     vendor_name_cache: dict[UUID, str] = {}
     results: list[UnderUtilisedRead] = []
     for sub, usage in rows:
         utilisation_pct = usage.utilisation_pct or Decimal("0")
-        waste_cost = sub.annual_cost * (
+        normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
+        waste_cost = normalised_cost * (
             Decimal("1") - utilisation_pct / Decimal("100")
         )
         waste_cost = waste_cost.quantize(Decimal("0.01"))
@@ -361,7 +383,7 @@ async def get_under_utilised(
                 product_name=product_name,
                 vendor_name=vendor_name,
                 business_unit_name=bu_name,
-                annual_cost=sub.annual_cost,
+                annual_cost=normalised_cost,
                 utilisation_pct=utilisation_pct,
                 waste_cost=waste_cost,
                 confidence_level=usage.confidence_level,
@@ -396,6 +418,16 @@ async def get_dormant_subscriptions(
         session, dormant_months, bu_ids=bu_ids, contract_id=contract_id
     )
 
+    # FX-normalise costs to reporting_currency (Bug 7 fix)
+    from app.domains.contracts.repository import get_fx_rate_map
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, current_user.tenant_id)
+    fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
+
+    def _fx_convert(amount: Decimal, currency_code: str) -> Decimal:
+        rate = fx_map.get(currency_code, Decimal("1"))
+        return (amount * rate).quantize(Decimal("0.01"))
+
     vendor_name_cache: dict[UUID, str] = {}
     results: list[DormantSubscriptionRead] = []
     for sub in dormant_subs:
@@ -428,14 +460,15 @@ async def get_dormant_subscriptions(
             session, product.product_id
         ) if product else None
 
+        normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
         results.append(
             DormantSubscriptionRead(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
                 vendor_name=vendor_name,
                 business_unit_name=bu_name,
-                annual_cost=sub.annual_cost,
-                waste_cost=sub.annual_cost,  # 100% waste for dormant subscriptions
+                annual_cost=normalised_cost,
+                waste_cost=normalised_cost,  # 100% waste for dormant subscriptions
                 months_dormant=months_dormant,
                 last_usage_date=last_usage_date,
                 licensed_seats=sub.licensed_seats,

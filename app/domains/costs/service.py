@@ -796,6 +796,11 @@ def _find_applicable_term(terms: list, contract_year: int):
     return None
 
 
+# Bug 16 fix: named constant for CPI assumption, surfaced in API responses.
+# This estimate is used when escalation terms are CPI_ONLY or CPI_PLUS.
+CPI_ESTIMATE_PCT = Decimal("2.5")
+
+
 def _compute_escalation_rate(term) -> Decimal | None:
     """Compute the effective escalation rate percentage for a term."""
     esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
@@ -803,12 +808,10 @@ def _compute_escalation_rate(term) -> Decimal | None:
     if esc_type == "FIXED_PERCENTAGE":
         rate = term.fixed_rate_pct or Decimal("0")
     elif esc_type == "CPI_PLUS":
-        # Assume CPI ~2.5% as a default estimate
-        cpi_estimate = Decimal("2.5")
         spread = term.cpi_spread_pct or Decimal("0")
-        rate = cpi_estimate + spread
+        rate = CPI_ESTIMATE_PCT + spread
     elif esc_type == "CPI_ONLY":
-        rate = Decimal("2.5")  # Default CPI estimate
+        rate = CPI_ESTIMATE_PCT
     elif esc_type == "NONE":
         return Decimal("0")
     elif esc_type == "NEGOTIATED":

@@ -129,8 +129,12 @@ async def get_vendor(
 ):
     """Vendor detail including products and tenant-specific enrichments."""
     vendor = await service.get_vendor(session, vendor_id)
+    # Fetch tenant reporting_currency for FX-normalised spend (Bug 8 fix)
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, current_user.tenant_id)
     enrichment = await repository.get_vendor_enrichment(
-        session, vendor_id, current_user.tenant_id
+        session, vendor_id, current_user.tenant_id,
+        reporting_currency=tenant.reporting_currency,
     )
     # Construct VendorDetailRead with enrichment fields
     return VendorDetailRead(
