@@ -667,11 +667,26 @@ async def create_fx_rate(
 # ---------------------------------------------------------------------------
 
 
+def _normalise_cost(
+    cost: Decimal,
+    currency_code: str,
+    reporting_currency: str | None,
+    fx_map: dict[str, Decimal] | None,
+) -> tuple[Decimal | None, Decimal | None]:
+    """Return (normalised_cost, fx_rate) or (None, None) when FX context unavailable."""
+    if reporting_currency is None or fx_map is None:
+        return None, None
+    rate = fx_map.get(currency_code, Decimal("1"))
+    return (cost * rate).quantize(Decimal("0.01")), rate
+
+
 async def forecast_subscription_cost(
     session: AsyncSession,
     subscription_id: UUID,
     target_year: int,
     cpi_pct: Decimal,
+    reporting_currency: str | None = None,
+    fx_map: dict[str, Decimal] | None = None,
 ) -> dict:
     """Compute projected cost for a subscription using structured escalation terms.
 
@@ -700,6 +715,7 @@ async def forecast_subscription_cost(
             vendor_uplift_high = procurement_intel.typical_annual_uplift_high
 
     if not contract:
+        norm_cost, rate = _normalise_cost(sub.annual_cost, sub.currency_code, reporting_currency, fx_map)
         return {
             "subscription_id": subscription_id,
             "vendor_id": vendor_id,
@@ -707,6 +723,9 @@ async def forecast_subscription_cost(
             "vendor_name": sub.vendor_name or "Unknown",
             "current_annual_cost": sub.annual_cost,
             "currency_code": sub.currency_code,
+            "reporting_currency": reporting_currency,
+            "normalised_projected_cost": norm_cost,
+            "fx_rate": rate,
             "target_year": target_year,
             "projected_cost": sub.annual_cost,
             "escalation_rate_pct": None,
@@ -730,6 +749,7 @@ async def forecast_subscription_cost(
     )
 
     if not terms:
+        norm_cost, rate = _normalise_cost(sub.annual_cost, sub.currency_code, reporting_currency, fx_map)
         return {
             "subscription_id": subscription_id,
             "vendor_id": vendor_id,
@@ -737,6 +757,9 @@ async def forecast_subscription_cost(
             "vendor_name": sub.vendor_name or "Unknown",
             "current_annual_cost": sub.annual_cost,
             "currency_code": sub.currency_code,
+            "reporting_currency": reporting_currency,
+            "normalised_projected_cost": norm_cost,
+            "fx_rate": rate,
             "target_year": target_year,
             "projected_cost": sub.annual_cost,
             "escalation_rate_pct": None,
@@ -774,6 +797,7 @@ async def forecast_subscription_cost(
                 "cost_after": projected,
             })
 
+    norm_cost, rate = _normalise_cost(projected, sub.currency_code, reporting_currency, fx_map)
     return {
         "subscription_id": subscription_id,
         "vendor_id": vendor_id,
@@ -781,6 +805,9 @@ async def forecast_subscription_cost(
         "vendor_name": sub.vendor_name or "Unknown",
         "current_annual_cost": sub.annual_cost,
         "currency_code": sub.currency_code,
+        "reporting_currency": reporting_currency,
+        "normalised_projected_cost": norm_cost,
+        "fx_rate": rate,
         "target_year": target_year,
         "projected_cost": projected,
         "escalation_rate_pct": applicable_rate,
@@ -850,6 +877,8 @@ async def forecast_contract_cost(
     contract_id: UUID,
     target_year: int,
     cpi_pct: Decimal,
+    reporting_currency: str | None = None,
+    fx_map: dict[str, Decimal] | None = None,
 ) -> dict:
     """Aggregate cost forecast across all subscriptions for a contract."""
     from app.domains.contracts import repository as contract_repo
@@ -870,11 +899,15 @@ async def forecast_contract_cost(
     projected_total = Decimal("0")
 
     for sub in active_subs:
-        forecast = await forecast_subscription_cost(session, sub.subscription_id, target_year, cpi_pct)
+        forecast = await forecast_subscription_cost(
+            session, sub.subscription_id, target_year, cpi_pct,
+            reporting_currency=reporting_currency, fx_map=fx_map,
+        )
         sub_forecasts.append(forecast)
         current_total += forecast["current_annual_cost"]
         projected_total += forecast["projected_cost"]
 
+    norm_cost, rate = _normalise_cost(projected_total, contract.currency_code, reporting_currency, fx_map)
     return {
         "contract_id": contract_id,
         "vendor_id": contract.vendor_id,
@@ -884,6 +917,9 @@ async def forecast_contract_cost(
         "current_total_cost": current_total,
         "projected_total_cost": projected_total,
         "currency_code": contract.currency_code,
+        "reporting_currency": reporting_currency,
+        "normalised_projected_total_cost": norm_cost,
+        "fx_rate": rate,
         "subscription_forecasts": sub_forecasts,
     }
 
@@ -918,7 +954,8 @@ async def forecast_tenant_spend(
 
     for contract in active_contracts:
         forecast = await forecast_contract_cost(
-            session, contract.contract_id, fiscal_year, cpi_pct
+            session, contract.contract_id, fiscal_year, cpi_pct,
+            reporting_currency=reporting_currency, fx_map=fx_map,
         )
         contract_forecasts.append(forecast)
         # FX-convert each contract's costs to reporting currency before summing

@@ -151,6 +151,9 @@ class SubscriptionForecastRead(ApiResponseModel):
     vendor_name: str
     current_annual_cost: Decimal
     currency_code: str
+    reporting_currency: str | None = None
+    normalised_projected_cost: Decimal | None = None
+    fx_rate: Decimal | None = None
     target_year: int
     projected_cost: Decimal
     escalation_rate_pct: Decimal | None
@@ -170,6 +173,9 @@ class ContractForecastRead(ApiResponseModel):
     current_total_cost: Decimal
     projected_total_cost: Decimal
     currency_code: str
+    reporting_currency: str | None = None
+    normalised_projected_total_cost: Decimal | None = None
+    fx_rate: Decimal | None = None
     subscription_forecasts: list[SubscriptionForecastRead]
 
 

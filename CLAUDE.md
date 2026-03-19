@@ -194,48 +194,6 @@ Workflow for every DB fix:
 
 ---
 
-## Known Technical Debt — Vendor Coupling
-
-Fix when next touching these files:
-
-**Service-layer violations** (`from app.domains.vendors.models` imports in service files):
-- `reporting/service.py` — lines 639, 689, 743, 962, 1009, 1062
-- `reporting/repository.py` — line 291 (also missing cross-domain JOIN comment)
-- `notifications/service.py` — lines 351, 442, 524
-
-**ORM traversal violations:**
-- `overlaps/coverage_impact_service.py:131`
-- `scenarios/service.py:728, 751, 837`
-- `notifications/service.py:571`
-
-**Repository notes:** `benchmarks/repository.py:19` — missing cross-domain JOIN comment.
-**Exempt:** `ingestion/` — direct vendor imports are correct by design (data pipeline).
-
----
-
-## Monetary Values — Non-Negotiable Rules
-
-**Invariant:** Every monetary Decimal stored in or returned from a ScenarioAction, OverlapAnalysis, or any aggregation is in the tenant's reporting_currency. No bare-Decimal arithmetic is ever performed across values that could be in different currencies.
-
-**Rule 1 — Storage:** Every DB model column that stores money must have a paired `currency_code: Mapped[str]` (NOT NULL) on the same model. Nullable currency codes are forbidden on monetary columns.
-Examples of correct pairing: `Contract.annual_contract_value` + `currency_code`, `Subscription.annual_cost` + `currency_code`.
-Counterexample to never repeat: `OverlapAnalysis.potential_savings_low` with no paired currency (this was a bug, now fixed).
-
-**Rule 2 — Aggregation:** Every `sum()` or `func.sum()` over a monetary field must either:
-- (a) GROUP BY `currency_code` and return separate rows per currency, OR
-- (b) JOIN to `TenantFxRate` and normalise to `reporting_currency` first.
-
-The canonical reference implementation is `_normalised_cost_expr()` and `_latest_fx_rate_subquery()` in `reporting/repository.py`.
-Never write `sum(item.cost for item in items)` across a collection that may contain items from different subscriptions/contracts.
-
-**Rule 3 — Input boundary:** Any form or API endpoint that accepts a cost amount must also accept a `currency_code`. If the amount originates from a subscription record, it must be converted from `subscription.currency_code` to the tenant's `reporting_currency` before being submitted. Never submit a bare cost Decimal without knowing its denomination.
-
-**Rule 4 — ScenarioAction specifically:** `current_cost`, `proposed_cost`, and `savings_amount` on `ScenarioAction` are always in the tenant's `reporting_currency`. The form pre-fills `current_cost` by converting `subscription.annual_cost` via the FX rate table. `proposed_cost` is entered and stored in `reporting_currency`. `savings_amount = current_cost - proposed_cost` is therefore always a valid single-currency subtraction.
-
-**Rule 5 — Response schemas:** Every top-level API response schema (router `response_model=`) that contains aggregated monetary values must include a `reporting_currency: str` field. This tells the frontend which currency the monetary values are denominated in, preventing hardcoded `'USD'` fallbacks that break for non-USD tenants. Nested item schemas (e.g. `SpendByVendorItem` inside `DashboardOverviewRead`) inherit denomination from their parent and do not need their own `reporting_currency`. Benchmark schemas use `normalisation_currency: str = "USD"` instead, since benchmark data is always cross-tenant normalised to USD.
-
----
-
 ## Best Practices
 
 1. Read existing code first — find similar patterns before implementing.

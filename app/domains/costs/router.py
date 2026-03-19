@@ -161,10 +161,15 @@ async def get_subscription_forecast(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Per-subscription cost forecast."""
-    from app.domains.tenants.service import get_configuration
+    from app.domains.tenants.service import get_tenant, get_configuration
+    from app.domains.contracts.repository import get_fx_rate_map
+
+    tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
+    fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
     result = await service.forecast_subscription_cost(
         session, subscription_id, target_year, config.cpi_estimate_pct,
+        reporting_currency=tenant.reporting_currency, fx_map=fx_map,
     )
     return SubscriptionForecastRead(**result)
 
@@ -180,10 +185,15 @@ async def get_contract_forecast(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Contract-level cost forecast aggregated across subscriptions."""
-    from app.domains.tenants.service import get_configuration
+    from app.domains.tenants.service import get_tenant, get_configuration
+    from app.domains.contracts.repository import get_fx_rate_map
+
+    tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
+    fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
     result = await service.forecast_contract_cost(
         session, contract_id, target_year, config.cpi_estimate_pct,
+        reporting_currency=tenant.reporting_currency, fx_map=fx_map,
     )
     return ContractForecastRead(**result)
 
