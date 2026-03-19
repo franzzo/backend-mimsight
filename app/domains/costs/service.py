@@ -671,6 +671,7 @@ async def forecast_subscription_cost(
     session: AsyncSession,
     subscription_id: UUID,
     target_year: int,
+    cpi_pct: Decimal,
 ) -> dict:
     """Compute projected cost for a subscription using structured escalation terms.
 
@@ -719,6 +720,10 @@ async def forecast_subscription_cost(
     contract_start_year = contract.contract_start_date.year
     contract_year = target_year - contract_start_year + 1
 
+    # Current contract year — sub.annual_cost already reflects escalation up to now
+    from datetime import date
+    current_contract_year = date.today().year - contract_start_year + 1
+
     # Get escalation terms for this contract
     terms = await contract_repo.list_escalation_terms_by_contract(
         session, contract.contract_id
@@ -741,21 +746,21 @@ async def forecast_subscription_cost(
             "vendor_typical_uplift_high": vendor_uplift_high,
         }
 
-    # Apply escalation from contract year 1 up to target year
+    # Compound forward only from current contract year to target — sub.annual_cost
+    # already includes past escalation, so re-applying from year 1 would double-count.
     projected = sub.annual_cost
     applicable_rate = None
     applicable_type = None
     escalation_history: list[dict] = []
 
-    for year in range(1, contract_year + 1):
-        # Find the term that applies to this contract year
+    for year in range(current_contract_year + 1, contract_year + 1):
         term = _find_applicable_term(terms, year)
         if term is None:
             continue
 
-        rate = _compute_escalation_rate(term)
+        rate = _compute_escalation_rate(term, cpi_pct)
         esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
-        if rate is not None and year > 1:
+        if rate is not None:
             cost_before = projected
             projected = (projected * (1 + rate / 100)).quantize(Decimal("0.01"))
             applicable_rate = rate
@@ -796,12 +801,7 @@ def _find_applicable_term(terms: list, contract_year: int):
     return None
 
 
-# Bug 16 fix: named constant for CPI assumption, surfaced in API responses.
-# This estimate is used when escalation terms are CPI_ONLY or CPI_PLUS.
-CPI_ESTIMATE_PCT = Decimal("2.5")
-
-
-def _compute_escalation_rate(term) -> Decimal | None:
+def _compute_escalation_rate(term, cpi_pct: Decimal) -> Decimal | None:
     """Compute the effective escalation rate percentage for a term."""
     esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
 
@@ -809,9 +809,9 @@ def _compute_escalation_rate(term) -> Decimal | None:
         rate = term.fixed_rate_pct or Decimal("0")
     elif esc_type == "CPI_PLUS":
         spread = term.cpi_spread_pct or Decimal("0")
-        rate = CPI_ESTIMATE_PCT + spread
+        rate = cpi_pct + spread
     elif esc_type == "CPI_ONLY":
-        rate = CPI_ESTIMATE_PCT
+        rate = cpi_pct
     elif esc_type == "NONE":
         return Decimal("0")
     elif esc_type == "NEGOTIATED":
@@ -834,6 +834,7 @@ async def forecast_contract_cost(
     session: AsyncSession,
     contract_id: UUID,
     target_year: int,
+    cpi_pct: Decimal,
 ) -> dict:
     """Aggregate cost forecast across all subscriptions for a contract."""
     from app.domains.contracts import repository as contract_repo
@@ -854,7 +855,7 @@ async def forecast_contract_cost(
     projected_total = Decimal("0")
 
     for sub in active_subs:
-        forecast = await forecast_subscription_cost(session, sub.subscription_id, target_year)
+        forecast = await forecast_subscription_cost(session, sub.subscription_id, target_year, cpi_pct)
         sub_forecasts.append(forecast)
         current_total += forecast["current_annual_cost"]
         projected_total += forecast["projected_cost"]
@@ -879,9 +880,11 @@ async def forecast_tenant_spend(
 ) -> dict:
     """Total projected spend for a tenant across all active contracts."""
     from app.domains.contracts import repository as contract_repo
-    from app.domains.tenants.service import get_tenant
+    from app.domains.tenants.service import get_tenant, get_configuration
 
     tenant = await get_tenant(session, current_user.tenant_id)
+    config = await get_configuration(session, current_user.tenant_id)
+    cpi_pct = config.cpi_estimate_pct
 
     contracts, _ = await contract_repo.list_contracts(session, limit=500, offset=0)
     active_contracts = [
@@ -895,7 +898,7 @@ async def forecast_tenant_spend(
 
     for contract in active_contracts:
         forecast = await forecast_contract_cost(
-            session, contract.contract_id, fiscal_year
+            session, contract.contract_id, fiscal_year, cpi_pct
         )
         contract_forecasts.append(forecast)
         current_total += forecast["current_total_cost"]
@@ -919,6 +922,7 @@ async def forecast_tenant_spend(
 async def compare_escalation_terms(
     session: AsyncSession,
     contract_ids: list[UUID],
+    cpi_pct: Decimal,
 ) -> dict:
     """Compare escalation terms across multiple contracts."""
     from app.domains.contracts import repository as contract_repo
@@ -933,7 +937,7 @@ async def compare_escalation_terms(
 
         terms = await contract_repo.list_escalation_terms_by_contract(session, cid)
         for term in terms:
-            effective_rate = _compute_escalation_rate(term)
+            effective_rate = _compute_escalation_rate(term, cpi_pct)
             esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
             items.append({
                 "contract_id": cid,

@@ -278,13 +278,11 @@ def _find_budget_escalation_term(terms, contract_year: int):
     return None
 
 
-def _budget_escalation_rate(term) -> float | None:
+def _budget_escalation_rate(term, cpi: float) -> float | None:
     """Compute effective escalation rate % for a term."""
-    from app.domains.costs.service import CPI_ESTIMATE_PCT
     esc_type = term.escalation_type
     if hasattr(esc_type, "value"):
         esc_type = esc_type.value
-    cpi = float(CPI_ESTIMATE_PCT)
     if esc_type == "FIXED_PERCENTAGE":
         return float(term.fixed_rate_pct or 0)
     if esc_type == "CPI_PLUS":
@@ -313,8 +311,11 @@ async def generate_forecasts(
     from sqlalchemy import select
     from app.domains.contracts.models import Contract, ContractEscalationTerm, Subscription
     from app.shared.enums import SubscriptionStatus
+    from app.domains.tenants.service import get_configuration
 
     tenant_id = current_user.tenant_id
+    config = await get_configuration(session, tenant_id)
+    cpi = float(config.cpi_estimate_pct)
 
     # Fetch all active subscriptions with their contracts
     q = (
@@ -328,11 +329,17 @@ async def generate_forecasts(
     result = await session.execute(q)
     subscriptions = list(result.scalars().all())
 
+    from datetime import date
+    today_year = date.today().year
+
     count = 0
     for sub in subscriptions:
         # Determine contract start year to calculate target year offset
         contract_start_year = sub.contract.contract_start_date.year if sub.contract else fiscal_year
         year_offset = fiscal_year - contract_start_year + 1
+
+        # Current contract year — sub.annual_cost already reflects escalation up to now
+        current_contract_year = today_year - contract_start_year + 1
 
         # Find applicable escalation terms
         escalation_q = (
@@ -343,7 +350,6 @@ async def generate_forecasts(
                 ContractEscalationTerm.applies_from_year <= year_offset,
             )
         )
-        # Filter where applies_until_year is null OR >= year_offset
         from sqlalchemy import or_
         escalation_q = escalation_q.where(
             or_(
@@ -359,15 +365,15 @@ async def generate_forecasts(
         confidence = ConfidenceLevel.MEDIUM
 
         if escalation_terms:
-            # Year-by-year compounding with per-year term lookup (Bug 15 fix —
-            # matches costs/service.py pattern instead of single-exponent shortcut)
+            # Compound forward only from current contract year to target —
+            # sub.annual_cost already includes past escalation.
             projected = float(base_cost)
             found_contractual = False
-            for yr in range(2, year_offset + 1):
+            for yr in range(current_contract_year + 1, year_offset + 1):
                 term = _find_budget_escalation_term(escalation_terms, yr)
                 if term is None:
                     continue
-                rate = _budget_escalation_rate(term)
+                rate = _budget_escalation_rate(term, cpi)
                 if rate is not None:
                     found_contractual = True
                     step = projected * (1 + rate / 100)

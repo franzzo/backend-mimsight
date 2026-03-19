@@ -161,7 +161,11 @@ async def get_subscription_forecast(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Per-subscription cost forecast."""
-    result = await service.forecast_subscription_cost(session, subscription_id, target_year)
+    from app.domains.tenants.service import get_configuration
+    config = await get_configuration(session, current_user.tenant_id)
+    result = await service.forecast_subscription_cost(
+        session, subscription_id, target_year, config.cpi_estimate_pct,
+    )
     return SubscriptionForecastRead(**result)
 
 
@@ -176,7 +180,11 @@ async def get_contract_forecast(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Contract-level cost forecast aggregated across subscriptions."""
-    result = await service.forecast_contract_cost(session, contract_id, target_year)
+    from app.domains.tenants.service import get_configuration
+    config = await get_configuration(session, current_user.tenant_id)
+    result = await service.forecast_contract_cost(
+        session, contract_id, target_year, config.cpi_estimate_pct,
+    )
     return ContractForecastRead(**result)
 
 
@@ -190,8 +198,10 @@ async def compare_escalation_terms(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Compare escalation terms across contracts/vendors."""
+    from app.domains.tenants.service import get_configuration
+    config = await get_configuration(session, current_user.tenant_id)
     ids = [UUID(cid.strip()) for cid in contract_ids.split(",")]
-    result = await service.compare_escalation_terms(session, ids)
+    result = await service.compare_escalation_terms(session, ids, config.cpi_estimate_pct)
     return EscalationComparisonRead(**result)
 
 

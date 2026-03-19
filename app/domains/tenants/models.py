@@ -299,6 +299,11 @@ class TenantConfiguration(TimestampMixin, Base):
         Numeric(4, 3), nullable=False, default=Decimal("0.150"), server_default="0.150",
     )
 
+    # CPI assumption for escalation forecasting (configurable per tenant)
+    cpi_estimate_pct: Mapped[Decimal] = mapped_column(
+        Numeric(4, 2), nullable=False, default=Decimal("2.50"), server_default="2.50",
+    )
+
     # Cost & FX (R-CST-01)
     fx_rate_source: Mapped[FxRateSource] = mapped_column(
         nullable=False, default=FxRateSource.SYSTEM,

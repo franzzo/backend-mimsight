@@ -110,6 +110,7 @@ class TenantConfigurationUpdate(BaseModel):
 
     tco_retraining_pct: Decimal | None = Field(None, ge=Decimal("0.05"), le=Decimal("0.50"))
     tco_expansion_premium_pct: Decimal | None = Field(None, ge=Decimal("0.05"), le=Decimal("0.50"))
+    cpi_estimate_pct: Decimal | None = Field(None, ge=Decimal("0.50"), le=Decimal("10.00"))
     fx_rate_source: FxRateSource | None = None
     cost_visibility_executive: CostVisibilityLevel | None = None
     data_ingestion_default_mode: IngestionMode | None = None
@@ -158,6 +159,7 @@ class TenantConfigurationRead(ReadBaseModel):
     survey_notification_channel: str
     tco_retraining_pct: Decimal
     tco_expansion_premium_pct: Decimal
+    cpi_estimate_pct: Decimal
     fx_rate_source: FxRateSource
     cost_visibility_executive: CostVisibilityLevel
     data_ingestion_default_mode: IngestionMode
