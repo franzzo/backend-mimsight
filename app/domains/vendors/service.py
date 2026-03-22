@@ -4,9 +4,10 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import invalidate_dashboard
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.vendors import repository as repo
@@ -98,6 +99,60 @@ async def get_vendor(session: AsyncSession, vendor_id: UUID) -> Vendor:
     if not vendor:
         raise EntityNotFound("Vendor", vendor_id)
     return vendor
+
+
+async def delete_vendor(
+    session: AsyncSession,
+    vendor_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    vendor = await get_vendor(session, vendor_id)
+
+    # Business rule guard: prevent orphaning contracts
+    from app.domains.contracts.models import Contract  # cross-domain JOIN dependency
+
+    result = await session.execute(
+        select(func.count())
+        .select_from(Contract)
+        .where(
+            Contract.vendor_id == vendor_id,
+            Contract.deleted_at.is_(None),
+        )
+    )
+    active_contract_count = result.scalar_one()
+    if active_contract_count > 0:
+        raise BusinessRuleViolation(
+            "VENDOR-ACTIVE-CONTRACTS",
+            f"Cannot delete vendor with {active_contract_count} active contract(s). Delete or reassign contracts first.",
+        )
+
+    # Cascade soft-delete products
+    products_result = await session.execute(
+        select(VendorProduct).where(
+            VendorProduct.vendor_id == vendor_id,
+            VendorProduct.deleted_at.is_(None),
+        )
+    )
+    products = products_result.scalars().all()
+    for product in products:
+        product.deleted_at = datetime.now(timezone.utc)
+
+    # Soft-delete the vendor
+    old = model_to_dict(vendor)
+    vendor.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+    await invalidate_dashboard(current_user.tenant_id)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="vendor.delete",
+        entity_type="VENDOR",
+        entity_id=vendor.vendor_id,
+        old_values=old,
+        new_values={"deleted_products_count": len(products)},
+    )
 
 
 async def create_vendor(

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_session
 from app.core.dependencies import get_current_tenant_session
+from app.core.exceptions import BusinessRuleViolation, DomainException
 from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.vendors import repository, service
@@ -31,6 +32,9 @@ from app.domains.vendors.schemas import (
     SegmentOverlapMatrix,
     TenantVendorNoteCreate,
     TenantVendorNoteRead,
+    VendorBulkDeleteFailure,
+    VendorBulkDeleteRequest,
+    VendorBulkDeleteResponse,
     VendorContactCreate,
     VendorContactRead,
     VendorContactUpdate,
@@ -83,6 +87,34 @@ async def get_relationship_summary(
 ):
     """Get latest relationship scores for all assessed vendors."""
     return await service.get_relationship_summary(session, current_user)
+
+
+# ─── Bulk Delete (PLATFORM_ADMIN) ─────────────────────────────────────────────
+# IMPORTANT: static-path routes MUST come before /{vendor_id} so FastAPI
+# does not attempt to parse the path segment as a UUID.
+
+
+@vendor_router.post("/bulk-delete", response_model=VendorBulkDeleteResponse)
+async def bulk_delete_vendors(
+    body: VendorBulkDeleteRequest,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Bulk soft-delete vendors and their products. Tolerates partial failures."""
+    deleted_count = 0
+    failed: list[VendorBulkDeleteFailure] = []
+
+    for vid in body.vendor_ids:
+        try:
+            await service.delete_vendor(session, vid, current_user)
+            deleted_count += 1
+        except BusinessRuleViolation as exc:
+            failed.append(VendorBulkDeleteFailure(vendor_id=str(vid), reason=exc.message))
+        except DomainException as exc:
+            failed.append(VendorBulkDeleteFailure(vendor_id=str(vid), reason=exc.message))
+
+    await session.commit()
+    return VendorBulkDeleteResponse(deleted_count=deleted_count, failed=failed)
 
 
 # ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────
@@ -166,6 +198,17 @@ async def update_vendor(
     vendor = await service.update_vendor(session, vendor_id, body, current_user)
     await session.commit()
     return vendor
+
+
+@vendor_router.delete("/{vendor_id}", response_model=MessageResponse)
+async def delete_vendor(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    await service.delete_vendor(session, vendor_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Vendor and associated products deleted")
 
 
 @vendor_router.get("/{vendor_id}/products", response_model=PaginatedResponse[ProductRead])

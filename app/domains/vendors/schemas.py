@@ -444,6 +444,23 @@ class RelationshipSummaryRead(ApiResponseModel):
     vendors: list[RelationshipSummaryEntry]
 
 
+# ─── Vendor Bulk Delete ────────────────────────────────────────────────────
+
+
+class VendorBulkDeleteRequest(BaseModel):
+    vendor_ids: list[UUID] = Field(..., min_length=1, max_length=50)
+
+
+class VendorBulkDeleteFailure(BaseModel):
+    vendor_id: str
+    reason: str
+
+
+class VendorBulkDeleteResponse(BaseModel):
+    deleted_count: int
+    failed: list[VendorBulkDeleteFailure]
+
+
 # ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
 
 
