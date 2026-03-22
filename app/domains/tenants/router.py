@@ -236,9 +236,10 @@ async def list_users(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: str | None = None,
+    all_matches: bool = False,
 ):
     items, total = await service.list_users(
-        session, limit=limit, offset=offset, search=search
+        session, limit=None if all_matches else limit, offset=offset, search=search
     )
     users_out = []
     for u in items:

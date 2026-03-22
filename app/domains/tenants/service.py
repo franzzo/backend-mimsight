@@ -383,7 +383,7 @@ async def get_business_unit_cost_rollup(
 async def list_users(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
 ) -> tuple[list[UserAccount], int]:

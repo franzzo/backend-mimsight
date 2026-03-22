@@ -55,7 +55,7 @@ SUBSCRIPTION_SORT_COLUMNS = {
 async def list_contracts(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_id: UUID | None = None,
@@ -102,9 +102,18 @@ async def list_contracts(
 
     if search:
         pattern = f"%{search}%"
+        vendor_name_match = (
+            select(Vendor.vendor_id)
+            .where(
+                Vendor.vendor_id == Contract.vendor_id,
+                Vendor.vendor_name.ilike(pattern),
+            )
+            .exists()
+        )
         filt = or_(
             Contract.contract_reference.ilike(pattern),
             Contract.contract_notes.ilike(pattern),
+            vendor_name_match,
         )
         base = base.where(filt)
         count_q = count_q.where(filt)
@@ -117,12 +126,10 @@ async def list_contracts(
 
     total = (await session.execute(count_q)).scalar_one()
     # Add eager loading for vendor relationship to prevent N+1 queries
-    result = await session.execute(
-        base.options(selectinload(Contract.vendor))
-        .order_by(order)
-        .limit(limit)
-        .offset(offset)
-    )
+    q = base.options(selectinload(Contract.vendor)).order_by(order)
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    result = await session.execute(q)
     return list(result.scalars().all()), total
 
 

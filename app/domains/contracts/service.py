@@ -73,7 +73,7 @@ def _compute_per_seat_cost(
 async def list_contracts(
     session: AsyncSession,
     *,
-    limit: int = 50,
+    limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
     vendor_id: UUID | None = None,
