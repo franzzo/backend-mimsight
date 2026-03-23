@@ -36,7 +36,7 @@ class ContractCreate(BaseModel):
     contract_start_date: date
     contract_end_date: date
     total_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
-    annual_contract_value: Decimal = Field(..., ge=Decimal("0"))
+    annual_contract_value: Decimal = Field(..., gt=Decimal("0"))
     currency_code: str = Field(..., min_length=3, max_length=3)
     payment_frequency: PaymentFrequency | None = None
     auto_renewal: bool = False
@@ -50,7 +50,7 @@ class ContractCreate(BaseModel):
     ownership_role: OwnershipRole = OwnershipRole.RESPONSIBLE
 
     @model_validator(mode="after")
-    def _validate_dates(self):
+    def _validate_contract_create(self):
         if self.contract_end_date <= self.contract_start_date:
             raise ValueError("contract_end_date must be after contract_start_date")
         if self.notice_period_days is not None:
@@ -60,6 +60,18 @@ class ContractCreate(BaseModel):
                     "notice_period_days must be less than the contract duration "
                     f"({contract_duration} days)"
                 )
+
+        # M7: auto-renewal requires both notice period and renewal term
+        if self.auto_renewal:
+            if self.auto_renewal_term_months is None:
+                raise ValueError(
+                    "auto_renewal_term_months is required when auto_renewal is true"
+                )
+            if self.notice_period_days is None:
+                raise ValueError(
+                    "notice_period_days is required when auto_renewal is true"
+                )
+
         return self
 
 
@@ -69,7 +81,7 @@ class ContractUpdate(BaseModel):
     contract_start_date: date | None = None
     contract_end_date: date | None = None
     total_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
-    annual_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
+    annual_contract_value: Decimal | None = Field(None, gt=Decimal("0"))
     currency_code: str | None = Field(None, min_length=3, max_length=3)
     payment_frequency: PaymentFrequency | None = None
     auto_renewal: bool | None = None
@@ -83,7 +95,7 @@ class ContractUpdate(BaseModel):
     ownership_role: OwnershipRole | None = None
 
     @model_validator(mode="after")
-    def _validate_dates(self):
+    def _validate_contract_update(self):
         if self.contract_start_date is not None and self.contract_end_date is not None:
             if self.contract_end_date <= self.contract_start_date:
                 raise ValueError("contract_end_date must be after contract_start_date")
@@ -417,10 +429,22 @@ class EscalationTermCreate(BaseModel):
     notes: str | None = None
 
     @model_validator(mode="after")
-    def _validate_year_range(self):
+    def _validate_escalation_term(self):
         if self.applies_until_year is not None:
             if self.applies_until_year < self.applies_from_year:
                 raise ValueError("applies_until_year must be >= applies_from_year")
+
+        # H3: escalation type requires its corresponding rate field
+        if self.escalation_type == EscalationType.FIXED_PERCENTAGE and self.fixed_rate_pct is None:
+            raise ValueError("fixed_rate_pct is required when escalation_type is FIXED_PERCENTAGE")
+        if self.escalation_type == EscalationType.CPI_PLUS and self.cpi_spread_pct is None:
+            raise ValueError("cpi_spread_pct is required when escalation_type is CPI_PLUS")
+
+        # M11: cap must be >= floor
+        if self.cap_pct is not None and self.floor_pct is not None:
+            if self.cap_pct < self.floor_pct:
+                raise ValueError("cap_pct must be >= floor_pct")
+
         return self
 
 

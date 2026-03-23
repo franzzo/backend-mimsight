@@ -46,7 +46,7 @@ from app.domains.contracts.schemas import (
 )
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import CostChangeReason
+from app.shared.enums import CostChangeReason, EscalationType
 
 
 def _compute_notice_deadline(
@@ -187,6 +187,22 @@ async def update_contract(
             )
     if "contract_end_date" in updates or "notice_period_days" in updates:
         updates["notice_deadline_date"] = _compute_notice_deadline(end_date, notice_days)
+
+    # M7: auto-renewal requires both notice period and renewal term (merge with DB state)
+    effective_auto_renewal = updates.get("auto_renewal", contract.auto_renewal)
+    if effective_auto_renewal:
+        effective_term = updates.get("auto_renewal_term_months", contract.auto_renewal_term_months)
+        effective_notice = updates.get("notice_period_days", contract.notice_period_days)
+        if effective_term is None:
+            raise BusinessRuleViolation(
+                "CONTRACT-AUTO-RENEWAL",
+                "auto_renewal_term_months is required when auto_renewal is true",
+            )
+        if effective_notice is None:
+            raise BusinessRuleViolation(
+                "CONTRACT-AUTO-RENEWAL",
+                "notice_period_days is required when auto_renewal is true",
+            )
 
     contract = await repo.update_contract(session, contract, updates)
     await invalidate_dashboard(current_user.tenant_id)
@@ -943,6 +959,17 @@ async def get_escalation_term(
     return term
 
 
+def _year_ranges_overlap(
+    from_a: int, until_a: int | None, from_b: int, until_b: int | None
+) -> bool:
+    """Check if two year ranges overlap. None until means infinity."""
+    # Range A: [from_a, until_a or ∞], Range B: [from_b, until_b or ∞]
+    # Overlap if start_a <= end_b AND start_b <= end_a
+    end_a = until_a if until_a is not None else float("inf")
+    end_b = until_b if until_b is not None else float("inf")
+    return from_a <= end_b and from_b <= end_a
+
+
 async def create_escalation_term(
     session: AsyncSession,
     contract_id: UUID,
@@ -953,6 +980,22 @@ async def create_escalation_term(
     contract = await repo.get_contract_by_id(session, contract_id)
     if not contract:
         raise EntityNotFound("Contract", contract_id)
+
+    # M12: check for year range overlap with existing terms
+    existing_terms = await repo.list_escalation_terms_by_contract(session, contract_id)
+    for existing in existing_terms:
+        if _year_ranges_overlap(
+            data.applies_from_year,
+            data.applies_until_year,
+            existing.applies_from_year,
+            existing.applies_until_year,
+        ):
+            raise BusinessRuleViolation(
+                "ESCALATION-YEAR-OVERLAP",
+                f"New term year range [{data.applies_from_year}"
+                f"-{data.applies_until_year or '∞'}] overlaps with existing term "
+                f"[{existing.applies_from_year}-{existing.applies_until_year or '∞'}]",
+            )
 
     term = ContractEscalationTerm(
         tenant_id=current_user.tenant_id,
@@ -988,6 +1031,46 @@ async def update_escalation_term(
 
     old_values = model_to_dict(term)
     update_data = data.model_dump(exclude_unset=True)
+
+    # H3: escalation type requires its corresponding rate field (merge with DB state)
+    eff_type = update_data.get("escalation_type", term.escalation_type)
+    eff_fixed = update_data.get("fixed_rate_pct", term.fixed_rate_pct)
+    eff_cpi = update_data.get("cpi_spread_pct", term.cpi_spread_pct)
+    if eff_type == EscalationType.FIXED_PERCENTAGE and eff_fixed is None:
+        raise BusinessRuleViolation(
+            "ESCALATION-RATE-REQUIRED",
+            "fixed_rate_pct is required when escalation_type is FIXED_PERCENTAGE",
+        )
+    if eff_type == EscalationType.CPI_PLUS and eff_cpi is None:
+        raise BusinessRuleViolation(
+            "ESCALATION-RATE-REQUIRED",
+            "cpi_spread_pct is required when escalation_type is CPI_PLUS",
+        )
+
+    # M11: cap must be >= floor (merge with DB state)
+    eff_cap = update_data.get("cap_pct", term.cap_pct)
+    eff_floor = update_data.get("floor_pct", term.floor_pct)
+    if eff_cap is not None and eff_floor is not None and eff_cap < eff_floor:
+        raise BusinessRuleViolation(
+            "ESCALATION-CAP-FLOOR",
+            "cap_pct must be >= floor_pct",
+        )
+
+    # M12: year range overlap (merge with DB state, exclude self)
+    eff_from = update_data.get("applies_from_year", term.applies_from_year)
+    eff_until = update_data.get("applies_until_year", term.applies_until_year)
+    if "applies_from_year" in update_data or "applies_until_year" in update_data:
+        existing_terms = await repo.list_escalation_terms_by_contract(session, contract_id)
+        for existing in existing_terms:
+            if existing.escalation_term_id == term_id:
+                continue
+            if _year_ranges_overlap(eff_from, eff_until, existing.applies_from_year, existing.applies_until_year):
+                raise BusinessRuleViolation(
+                    "ESCALATION-YEAR-OVERLAP",
+                    f"Updated year range [{eff_from}-{eff_until or '∞'}] overlaps with "
+                    f"existing term [{existing.applies_from_year}-{existing.applies_until_year or '∞'}]",
+                )
+
     term = await repo.update_escalation_term(session, term, update_data)
 
     await write_audit_log(
@@ -1550,6 +1633,13 @@ async def reassign_owner(
     """Reassign the primary owner of a contract with audit trail."""
     contract = await get_contract(session, contract_id)
     old_owner_id = contract.internal_owner_id
+
+    # M13: prevent no-op reassignment to current owner
+    if new_owner_id == old_owner_id:
+        raise BusinessRuleViolation(
+            "SAME-OWNER-REASSIGNMENT",
+            "New owner is already the current owner",
+        )
 
     # Validate new owner exists
     from app.domains.tenants import repository as tenant_repo
