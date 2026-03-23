@@ -194,6 +194,10 @@ async def get_contract(
     conditions = await vendor_service.get_vendor_switching_conditions(session, contract.vendor_id)
 
     # Compute advisory warnings for discount / escalation bands
+    def _pct(v: "Decimal") -> str:
+        """Format Decimal percentage cleanly: 10.0 → '10', 3.45 → '3.45'."""
+        return f"{float(v):g}"
+
     warnings: list[str] = []
     if intel:
         # Check escalation terms against vendor's typical annual uplift
@@ -206,15 +210,15 @@ async def get_contract(
             ):
                 if term.fixed_rate_pct < intel.typical_annual_uplift_low:
                     warnings.append(
-                        f"Escalation term ({term.fixed_rate_pct}%) is below vendor's "
-                        f"typical annual uplift range "
-                        f"({intel.typical_annual_uplift_low}%–{intel.typical_annual_uplift_high}%)"
+                        f"Escalation rate {_pct(term.fixed_rate_pct)}% is below "
+                        f"vendor's typical range "
+                        f"({_pct(intel.typical_annual_uplift_low)}–{_pct(intel.typical_annual_uplift_high)}%)"
                     )
                 elif term.fixed_rate_pct > intel.typical_annual_uplift_high:
                     warnings.append(
-                        f"Escalation term ({term.fixed_rate_pct}%) is above vendor's "
-                        f"typical annual uplift range "
-                        f"({intel.typical_annual_uplift_low}%–{intel.typical_annual_uplift_high}%)"
+                        f"Escalation rate {_pct(term.fixed_rate_pct)}% exceeds "
+                        f"vendor's typical range "
+                        f"({_pct(intel.typical_annual_uplift_low)}–{_pct(intel.typical_annual_uplift_high)}%)"
                     )
 
         # Check cost component discounts against vendor's typical discount range
@@ -228,15 +232,15 @@ async def get_contract(
             ):
                 if comp.discount_pct < intel.typical_discount_range_low:
                     warnings.append(
-                        f"Cost component discount ({comp.discount_pct}%) is below vendor's "
-                        f"typical range "
-                        f"({intel.typical_discount_range_low}%–{intel.typical_discount_range_high}%)"
+                        f"Discount {_pct(comp.discount_pct)}% is below "
+                        f"vendor's typical range "
+                        f"({_pct(intel.typical_discount_range_low)}–{_pct(intel.typical_discount_range_high)}%)"
                     )
                 elif comp.discount_pct > intel.typical_discount_range_high:
                     warnings.append(
-                        f"Cost component discount ({comp.discount_pct}%) is above vendor's "
-                        f"typical range "
-                        f"({intel.typical_discount_range_low}%–{intel.typical_discount_range_high}%)"
+                        f"Discount {_pct(comp.discount_pct)}% exceeds "
+                        f"vendor's typical range "
+                        f"({_pct(intel.typical_discount_range_low)}–{_pct(intel.typical_discount_range_high)}%)"
                     )
 
     # Set enrichment attributes for Pydantic serialisation
