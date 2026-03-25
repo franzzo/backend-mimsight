@@ -25,6 +25,7 @@ async def list_playbooks(
     *,
     limit: int = 50,
     offset: int = 0,
+    search: str | None = None,
     scenario_type: str | None = None,
     is_template: bool | None = None,
     vendor_id: UUID | None = None,
@@ -37,6 +38,11 @@ async def list_playbooks(
         NegotiationPlaybook.tenant_id == tenant_id,
         NegotiationPlaybook.is_active.is_(True),
     )
+
+    if search:
+        pattern = f"%{search}%"
+        base = base.where(NegotiationPlaybook.playbook_name.ilike(pattern))
+        count_q = count_q.where(NegotiationPlaybook.playbook_name.ilike(pattern))
 
     if scenario_type:
         base = base.where(NegotiationPlaybook.scenario_type == scenario_type)

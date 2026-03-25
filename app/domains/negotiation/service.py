@@ -270,6 +270,7 @@ async def list_playbooks(
     *,
     limit: int = 50,
     offset: int = 0,
+    search: str | None = None,
     scenario_type: str | None = None,
     is_template: bool | None = None,
     vendor_id: UUID | None = None,
@@ -277,7 +278,7 @@ async def list_playbooks(
     return await repo.list_playbooks(
         session, current_user.tenant_id,
         limit=limit, offset=offset,
-        scenario_type=scenario_type, is_template=is_template, vendor_id=vendor_id,
+        search=search, scenario_type=scenario_type, is_template=is_template, vendor_id=vendor_id,
     )
 
 
@@ -341,6 +342,7 @@ async def get_playbook_detail(
         )
         detail_data["switching_difficulty_conditions"] = [
             VendorSwitchingConditionRef(
+                id=c.id,
                 usage_context=c.usage_context,
                 switching_difficulty=c.switching_difficulty,
                 context_notes=c.context_notes,
@@ -446,6 +448,7 @@ async def instantiate_playbook(
     from app.domains.negotiation.schemas import (
         InstantiatedPlaybookRead,
         InstantiatedPlaybookStepRead,
+        PlaybookStepSchema,
     )
 
     playbook = await get_playbook(session, playbook_id, current_user)
@@ -462,20 +465,22 @@ async def instantiate_playbook(
         raise EntityNotFound("Contract", contract_id)
 
     end_date = contract.contract_end_date
-    instantiated_steps = [
-        InstantiatedPlaybookStepRead(
-            milestone_offset_days=step.get("milestone_offset_days", 0),
-            action_date=(
-                end_date + timedelta(days=step.get("milestone_offset_days", 0))
-                if end_date else None
-            ),
-            action=step.get("action", ""),
-            responsible_role=step.get("responsible_role", ""),
-            deliverable=step.get("deliverable"),
-            notes=step.get("notes"),
+    instantiated_steps = []
+    for raw_step in (playbook.steps or []):
+        step = PlaybookStepSchema.model_validate(raw_step)
+        instantiated_steps.append(
+            InstantiatedPlaybookStepRead(
+                milestone_offset_days=step.milestone_offset_days,
+                action_date=(
+                    end_date + timedelta(days=step.milestone_offset_days)
+                    if end_date else None
+                ),
+                action=step.action,
+                responsible_role=step.responsible_role,
+                deliverable=step.deliverable,
+                notes=step.notes,
+            )
         )
-        for step in (playbook.steps or [])
-    ]
 
     return InstantiatedPlaybookRead(
         playbook_id=playbook.playbook_id,

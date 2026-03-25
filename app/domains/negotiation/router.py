@@ -38,6 +38,7 @@ async def list_playbooks(
     session: AsyncSession = Depends(get_current_tenant_session),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    search: str | None = None,
     scenario_type: str | None = None,
     is_template: bool | None = None,
     vendor_id: UUID | None = None,
@@ -46,7 +47,7 @@ async def list_playbooks(
     items, total = await service.list_playbooks(
         session, current_user,
         limit=limit, offset=offset,
-        scenario_type=scenario_type, is_template=is_template, vendor_id=vendor_id,
+        search=search, scenario_type=scenario_type, is_template=is_template, vendor_id=vendor_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

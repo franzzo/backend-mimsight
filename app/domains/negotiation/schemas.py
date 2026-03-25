@@ -22,7 +22,7 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
 class PlaybookStepSchema(BaseModel):
     """Single step in a negotiation playbook."""
-    milestone_offset_days: int
+    milestone_offset_days: int = Field(..., ge=-1825, le=365)
     action: str = Field(..., min_length=1, max_length=500)
     responsible_role: str = Field(..., min_length=1, max_length=100)
     deliverable: str | None = Field(None, max_length=500)
@@ -35,7 +35,7 @@ class NegotiationPlaybookCreate(BaseModel):
     playbook_name: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     is_template: bool = False
-    steps: list[PlaybookStepSchema] = Field(default_factory=list)
+    steps: list[PlaybookStepSchema] = Field(default_factory=list, min_length=1)
 
 
 class NegotiationPlaybookUpdate(BaseModel):
@@ -44,7 +44,7 @@ class NegotiationPlaybookUpdate(BaseModel):
     playbook_name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     is_template: bool | None = None
-    steps: list[PlaybookStepSchema] | None = None
+    steps: list[PlaybookStepSchema] | None = Field(default=None, min_length=1)
     is_active: bool | None = None
 
 
@@ -65,6 +65,7 @@ class NegotiationPlaybookRead(ReadBaseModel):
 
 class VendorSwitchingConditionRef(ApiResponseModel):
     """Switching difficulty condition reference for playbook detail."""
+    id: UUID
     usage_context: str
     switching_difficulty: SwitchingDifficulty
     context_notes: str | None
