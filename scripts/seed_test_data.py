@@ -1,0 +1,1877 @@
+"""
+Master transactional test data seed — GETC demo/test tenant.
+
+Architecture tier: tenant-scope test/demo data only.
+  - Does NOT touch Alembic bootstrap rows (platform tenant, platform-admin, roles).
+  - Does NOT touch vendor/product/taxonomy catalogue (ingestion owns those).
+  - Pre-requisite: `alembic upgrade heads` AND ingestion pipeline have both run.
+
+Usage:
+  Local:   uv run python scripts/seed_test_data.py
+  Railway: railway run python scripts/seed_test_data.py
+
+Behaviour:
+  - Wipes all GETC data (tenant + users + BUs + all transactional rows), then re-seeds.
+  - Fully idempotent: safe to run as many times as needed.
+  - APP_ENV guard prevents accidental execution in production.
+"""
+
+import json
+import os
+import sys
+
+from sqlalchemy import create_engine, text
+
+# ── Environment guard ─────────────────────────────────────────────────────────
+ALLOWED_ENVS = {"development", "staging", "demo"}
+APP_ENV = os.getenv("APP_ENV", "development")
+if APP_ENV not in ALLOWED_ENVS:
+    print(f"REFUSED: APP_ENV='{APP_ENV}' is not a seed-allowed environment.")
+    sys.exit(1)
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL is not set.")
+
+
+# ── Deterministic UUID helper ─────────────────────────────────────────────────
+def _uid(domain: int, seq: int) -> str:
+    """Deterministic seed UUID — 'ce' prefix guarantees no collision with ingestion UUIDs."""
+    return f"ce{domain:06d}-0000-0000-0000-{seq:012d}"
+
+
+# ── GETC tenant ───────────────────────────────────────────────────────────────
+T = _uid(0, 1)  # Global Energy Trading Corporation (GETC) tenant UUID
+
+# ── Users ─────────────────────────────────────────────────────────────────────
+GETC_ADMIN = _uid(1, 1)  # Alice Tan — Tenant Admin
+DAVID      = _uid(1, 2)  # David Chen — Procurement Manager
+EMILY      = _uid(1, 3)  # Emily Rodriguez — Procurement Analyst
+JOHN       = _uid(1, 4)  # John Matthews — Finance Reviewer
+SARAH      = _uid(1, 5)  # Sarah Kim — Executive Viewer
+MIKE       = _uid(1, 6)  # Mike Thompson — Data User
+
+# ── Business Units ────────────────────────────────────────────────────────────
+BU_COMMODITIES = _uid(2, 1)  # Global Commodities  (DIVISION, root)
+BU_ENERGY      = _uid(2, 2)  # Energy Trading Desk (DESK, child of COMMODITIES)
+BU_METALS      = _uid(2, 3)  # Metals & Mining     (DESK, child of COMMODITIES)
+BU_FINANCE     = _uid(2, 4)  # Finance & Control   (DIVISION, root)
+BU_FIN_REP     = _uid(2, 5)  # Financial Reporting (DEPARTMENT, child of FINANCE)
+BU_RISK        = _uid(2, 6)  # Risk & Compliance   (DEPARTMENT, root)
+
+# ── Contracts ─────────────────────────────────────────────────────────────────
+CTR_BBG    = _uid(3, 1)
+CTR_SPG    = _uid(3, 2)
+CTR_PLATTS = _uid(3, 3)
+CTR_WMAC   = _uid(3, 4)
+CTR_KPLER  = _uid(3, 5)
+CTR_ICIS   = _uid(3, 6)
+CTR_ARGUS  = _uid(3, 7)
+
+# ── Subscriptions ─────────────────────────────────────────────────────────────
+SUB_BBG_TERM    = _uid(4, 1)   # Bloomberg Terminal
+SUB_BBG_DATA    = _uid(4, 2)   # Bloomberg Data License
+SUB_SPG         = _uid(4, 3)   # S&P Global Market Intelligence
+SUB_PLATTS_OIL  = _uid(4, 4)   # Platts Oil Price Assessment
+SUB_PLATTS_GAS  = _uid(4, 5)   # Platts Gas Assessment
+SUB_WMAC        = _uid(4, 6)   # Wood Mackenzie Lens
+SUB_KPLER       = _uid(4, 7)   # Kpler Commodities Tracker
+SUB_ICIS        = _uid(4, 8)   # ICIS Chemical Business
+SUB_ARGUS       = _uid(4, 9)   # Argus Crude Report
+
+# ── Subscription User Assignments (referenced by attestation_campaign_recipients)
+ASGN_DAVID_BBG    = _uid(6, 1)
+ASGN_EMILY_BBG    = _uid(6, 2)
+ASGN_MIKE_BBG     = _uid(6, 3)
+ASGN_EMILY_PLATTS = _uid(6, 4)
+ASGN_MIKE_PLATTS  = _uid(6, 5)
+ASGN_DAVID_SPG        = _uid(6, 6)
+ASGN_EMILY_PLATTS_GAS = _uid(6, 7)   # Emily Rodriguez — Platts Gas Assessment
+ASGN_DAVID_ARGUS      = _uid(6, 8)   # David Chen — Argus Crude Report
+ASGN_MIKE_ARGUS       = _uid(6, 9)   # Mike Thompson — Argus Crude Report
+
+# ── Approval chains + requests (referenced by decisions)
+CHAIN_SCENARIO = _uid(23, 1)
+CHAIN_BUDGET   = _uid(23, 2)
+CHAIN_CONTRACT = _uid(23, 3)
+REQ_SCENARIO   = _uid(24, 1)
+REQ_BUDGET     = _uid(24, 2)
+REQ_SCENARIO2  = _uid(24, 3)   # APPROVED scenario request (Bloomberg renegotiation)
+REQ_CONTRACT   = _uid(24, 4)   # IN_PROGRESS contract renewal approval (Platts)
+
+# ── Scenario + playbooks ──────────────────────────────────────────────────────
+SCEN_PLATTS    = _uid(21, 1)
+SCEN_SPG_SEATS = _uid(21, 2)   # DRAFT — Reduce S&P Global seat count 20 → 15
+SCEN_BBG_RENEG = _uid(21, 3)   # APPROVED — Bloomberg renewal renegotiation
+PB_RENEWAL  = _uid(26, 1)
+PB_COMPET   = _uid(26, 2)
+
+# ── Vendor contacts (referenced by negotiation events)
+CONTACT_BBG_AM    = _uid(29, 1)
+CONTACT_PLATTS_AM = _uid(29, 2)
+CONTACT_ARGUS_AM  = _uid(29, 3)
+
+# ── Attestation campaigns
+CAMP_Q1       = _uid(32, 1)
+CAMP_PRERENEW = _uid(32, 2)
+CAMP_DRAFT    = _uid(32, 3)   # DRAFT campaign (Wood Mackenzie + Kpler)
+
+# ── Overlap analyses (referenced by overlap_coverage_details)
+OVL_BBG_PLATTS   = _uid(18, 1)
+OVL_SPG_KPLER    = _uid(18, 2)
+OVL_PLATTS_ARGUS = _uid(18, 3)
+OVL_WMAC_ICIS    = _uid(18, 4)   # LOW severity — Wood Mackenzie vs ICIS
+
+# ── Benchmark aggregate IDs (platform-global, no tenant_id)
+BA_BBG_TERM      = _uid(20, 1)
+BA_SPG           = _uid(20, 2)
+BA_PLATTS_OIL    = _uid(20, 3)
+
+# ── Additional approval requests (status coverage) ────────────────────────────
+REQ_PENDING  = _uid(24, 5)   # PENDING  — S&P Global Seat Reduction (awaiting step-1 decision)
+REQ_REJECTED = _uid(24, 6)   # REJECTED — FY2025 budget amendment (rejected by Finance)
+
+# ── Additional attestation campaign (lifecycle coverage) ─────────────────────
+CAMP_CLOSED  = _uid(32, 4)   # CLOSED   — Q4 2025 Bloomberg + Platts usage review (100% complete)
+
+# ── Historical contracts (ContractStatus full-spectrum coverage) ──────────────
+CTR_SPG_OLD  = _uid(3, 8)    # EXPIRED   — S&P Global 2022-2023 (superseded by CTR_SPG)
+CTR_BBG_OLD  = _uid(3, 9)    # RENEWED   — Bloomberg 2020-2022 (auto-renewed into CTR_BBG)
+CTR_ICIS_OLD = _uid(3, 10)   # TERMINATED — ICIS early-terminated 2021-2022
+
+# ── Implemented scenario (ScenarioStatus full-spectrum coverage) ──────────────
+SCEN_ICIS_SEATS = _uid(21, 4)  # IMPLEMENTED — ICIS seat reduction 5→3 (realised $28K savings)
+
+
+# ── Vendor + product names expected from ingestion ────────────────────────────
+_VENDOR_NAMES = [
+    "Bloomberg", "S&P Global", "Platts", "Wood Mackenzie",
+    "Kpler", "ICIS", "Argus Media",
+]
+
+_PRODUCT_LOOKUPS = [
+    ("Bloomberg",      "Bloomberg Terminal"),
+    ("Bloomberg",      "Bloomberg Data License"),
+    ("S&P Global",     "S&P Global Market Intelligence"),
+    ("Platts",         "Platts Oil Price Assessment"),
+    ("Platts",         "Platts Gas Assessment"),
+    ("Wood Mackenzie", "Wood Mackenzie Lens"),
+    ("Kpler",          "Kpler Commodities Tracker"),
+    ("ICIS",           "ICIS Chemical Business"),
+    ("Argus Media",    "Argus Crude Report"),
+]
+
+
+# ── Catalogue lookup ──────────────────────────────────────────────────────────
+
+def _lookup_catalogue(conn) -> tuple[dict, dict]:
+    """
+    Query vendor and product UUIDs from ingestion-managed catalogue tables.
+    Returns:
+        vendors:  {vendor_name: uuid_str}
+        products: {"VendorName/ProductName": uuid_str}
+    Fails fast with a descriptive error if any name is missing.
+    """
+    rows = conn.execute(
+        text("SELECT vendor_id::text, vendor_name FROM vendors WHERE vendor_name = ANY(:names)"),
+        {"names": _VENDOR_NAMES},
+    ).fetchall()
+
+    vendors = {row[1]: row[0] for row in rows}
+    missing = [n for n in _VENDOR_NAMES if n not in vendors]
+    if missing:
+        raise RuntimeError(
+            "Vendor catalogue is incomplete — run ingestion before seeding.\n"
+            "Missing vendors:\n" + "\n".join(f"  - {n}" for n in missing)
+        )
+
+    products: dict[str, str] = {}
+    for vname, pname in _PRODUCT_LOOKUPS:
+        row = conn.execute(
+            text(
+                "SELECT product_id::text FROM vendor_products "
+                "WHERE vendor_id = CAST(:vid AS uuid) AND product_name = :pname"
+            ),
+            {"vid": vendors[vname], "pname": pname},
+        ).fetchone()
+        if row is None:
+            raise RuntimeError(
+                f"Product not found — run ingestion before seeding.\n"
+                f"Missing: '{pname}' for vendor '{vname}'"
+            )
+        products[f"{vname}/{pname}"] = row[0]
+
+    return vendors, products
+
+
+def _lookup_roles(conn) -> dict[str, str]:
+    """Return {role_name: role_id_str} for all system roles."""
+    rows = conn.execute(
+        text("SELECT role_id::text, role_name FROM roles WHERE is_system_role = true")
+    ).fetchall()
+    return {row[1]: row[0] for row in rows}
+
+
+# ── Wipe ──────────────────────────────────────────────────────────────────────
+
+def _wipe(conn, products: dict[str, str]) -> None:
+    """
+    Delete all GETC transactional data in FK-safe order (leaf tables first).
+    Includes the GETC tenant entity itself, users, and business units.
+    Does NOT touch Alembic bootstrap rows or the ingestion catalogue.
+    """
+
+    # Step A — tables without tenant_id (scoped by FK to GETC-owned parent rows)
+    conn.execute(text(f"""
+        DELETE FROM overlap_coverage_details
+        WHERE overlap_id IN (
+            SELECT overlap_id FROM overlap_analyses
+            WHERE tenant_id = '{T}'
+        )
+    """))
+
+    # Wipe benchmark_aggregates only for products GETC contributed to
+    _contributed_products = [
+        products["Bloomberg/Bloomberg Terminal"],
+        products["Bloomberg/Bloomberg Data License"],
+        products["S&P Global/S&P Global Market Intelligence"],
+        products["Platts/Platts Oil Price Assessment"],
+    ]
+    for pid in _contributed_products:
+        conn.execute(
+            text("DELETE FROM benchmark_aggregates WHERE product_id = CAST(:pid AS uuid)"),
+            {"pid": pid},
+        )
+
+    # Step B — all tenant-scoped tables, leaf → root
+    for table in [
+        "approval_decisions",
+        "attestation_campaign_recipients",
+        "attestation_responses",
+        "attestation_campaigns",
+        "approval_requests",
+        "approval_chains",
+        "scenario_actions",
+        "negotiation_outcomes",
+        "negotiation_events",
+        "negotiation_playbooks",
+        "overlap_analyses",
+        "overlap_clusters",
+        "renewal_milestones",
+        "spend_forecasts",
+        "budget_allocations",
+        "subscription_cost_components",
+        "subscription_cost_histories",
+        "usage_metrics",
+        "usage_records",
+        "subscription_user_assignments",
+        "subscription_dependencies",
+        "benchmark_contributions",
+        "tenant_benchmark_profiles",
+        "tenant_fx_rates",
+        "contract_escalation_terms",
+        "contract_clauses",
+        "optimisation_scenarios",
+        "subscriptions",
+        "contracts",
+    ]:
+        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{T}'"))
+
+    # Step C — operational tables
+    for table in [
+        "vendor_contacts",
+        "vendor_relationship_scores",
+        "tenant_vendor_notes",
+        "audit_logs",
+        "notifications",
+        "report_exports",
+        "data_ingestion_batches",
+    ]:
+        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{T}'"))
+
+    # Step D — tenant configuration (PK = tenant_id)
+    conn.execute(text(f"DELETE FROM tenant_configurations WHERE tenant_id = '{T}'"))
+
+    # Step E — business units: children first (FK parent_unit_id would block root delete)
+    conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{T}' AND parent_unit_id IS NOT NULL"))
+    conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{T}'"))
+
+    # Step F — users
+    conn.execute(text(f"DELETE FROM user_accounts WHERE tenant_id = '{T}'"))
+
+    # Step G — GETC tenant row itself
+    conn.execute(text(f"DELETE FROM tenants WHERE tenant_id = '{T}'"))
+
+
+# ── Seed functions ────────────────────────────────────────────────────────────
+
+def _seed_tenant(conn) -> None:
+    conn.execute(text(f"""
+        INSERT INTO tenants (
+            tenant_id, tenant_name, display_name, industry_sector,
+            reporting_currency, timezone, subscription_tier,
+            max_users, max_tracked_subscriptions, onboarding_status,
+            contract_start_date, contract_end_date, billing_email,
+            data_retention_months, created_at, updated_at
+        ) VALUES (
+            '{T}',
+            'GETC', 'Global Energy Trading Corporation', 'Energy & Commodities',
+            'USD', 'Asia/Singapore', 'ENTERPRISE',
+            50, 100, 'ACTIVE',
+            '2024-01-01', '2027-12-31', 'procurement@getc.internal',
+            60, NOW(), NOW()
+        ) ON CONFLICT DO NOTHING
+    """))
+
+
+def _seed_users(conn, roles: dict[str, str]) -> None:
+    # bcrypt hash for "password123" — shared dev password for all seed users.
+    # Same hash as other demo tenants (Acme, Globex) so the dev experience is consistent.
+    _DEV_PW = "$2b$12$FO3.UhqU41nik8NaCFJR0u9pLjXz1FgGlANl/VQb94A40K2.Vm6ki"
+    rows = [
+        (GETC_ADMIN, "admin@getc.internal",          "Alice Tan",         "Tenant Administrator",   "TENANT_ADMIN"),
+        (DAVID,      "david.chen@getc.internal",      "David Chen",        "Procurement Manager",    "PROCUREMENT_MANAGER"),
+        (EMILY,      "emily.rodriguez@getc.internal", "Emily Rodriguez",   "Procurement Analyst",    "PROCUREMENT_ANALYST"),
+        (JOHN,       "john.matthews@getc.internal",   "John Matthews",     "Finance Reviewer",       "FINANCE_REVIEWER"),
+        (SARAH,      "sarah.kim@getc.internal",       "Sarah Kim",         "VP Commodities Trading", "EXECUTIVE_VIEWER"),
+        (MIKE,       "mike.thompson@getc.internal",   "Mike Thompson",     "Senior Trader",          "DATA_USER"),
+    ]
+    for uid, email, name, title, role_name in rows:
+        role_id = roles[role_name]
+        conn.execute(text(f"""
+            INSERT INTO user_accounts (
+                user_id, tenant_id, email, full_name, job_title,
+                role_id, password_hash, is_active, created_at, updated_at
+            ) VALUES (
+                '{uid}', '{T}', :email, :name, :title,
+                CAST(:role_id AS uuid), :pw, true, NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"email": email, "name": name, "title": title, "role_id": role_id, "pw": _DEV_PW})
+
+
+def _seed_business_units(conn) -> None:
+    # Roots first (parent_unit_id IS NULL)
+    roots = [
+        (BU_COMMODITIES, None,           "Global Commodities",   "COMM",   "DIVISION"),
+        (BU_FINANCE,     None,           "Finance & Control",    "FIN",    "DIVISION"),
+        (BU_RISK,        None,           "Risk & Compliance",    "RISK",   "DEPARTMENT"),
+    ]
+    for uid, parent, name, code, utype in roots:
+        conn.execute(text(f"""
+            INSERT INTO business_units (
+                business_unit_id, tenant_id, parent_unit_id, unit_name,
+                unit_code, unit_type, is_active, created_at, updated_at
+            ) VALUES (
+                '{uid}', '{T}', NULL, :name, :code, :utype, true, NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"name": name, "code": code, "utype": utype})
+
+    # Children (parent_unit_id IS NOT NULL)
+    children = [
+        (BU_ENERGY,  BU_COMMODITIES, "Energy Trading Desk",  "ENERGY", "DESK"),
+        (BU_METALS,  BU_COMMODITIES, "Metals & Mining Desk", "METALS", "DESK"),
+        (BU_FIN_REP, BU_FINANCE,     "Financial Reporting",  "FINREP", "DEPARTMENT"),
+    ]
+    for uid, parent, name, code, utype in children:
+        conn.execute(text(f"""
+            INSERT INTO business_units (
+                business_unit_id, tenant_id, parent_unit_id, unit_name,
+                unit_code, unit_type, is_active, created_at, updated_at
+            ) VALUES (
+                '{uid}', '{T}', '{parent}', :name, :code, :utype, true, NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"name": name, "code": code, "utype": utype})
+
+
+def _seed_tenant_config(conn) -> None:
+    conn.execute(text(f"""
+        INSERT INTO tenant_configurations (
+            tenant_id,
+            renewal_window_days, notice_deadline_alert_days,
+            alert_channel, alert_assignee_strategy,
+            under_utilised_threshold_pct, dormant_threshold_months, usage_decline_alert_pct,
+            overlap_commodity_weight, overlap_geography_weight, overlap_datatype_weight,
+            overlap_critical_threshold, overlap_high_threshold, overlap_medium_threshold,
+            overlap_high_cost_threshold, overlap_critical_cost_threshold,
+            risk_weight_value, risk_weight_urgency, risk_weight_notice,
+            risk_weight_dependency, risk_weight_alternative,
+            volume_discount_impact_factor, escalation_days,
+            tco_retraining_pct, tco_expansion_premium_pct, cpi_estimate_pct,
+            fx_rate_source, cost_visibility_executive, data_ingestion_default_mode,
+            survey_notification_channel,
+            created_at, updated_at
+        ) VALUES (
+            '{T}',
+            '{{90,60,30}}', '{{30,14,7,0}}',
+            'IN_APP', 'CONTRACT_OWNER',
+            50, 3, 25,
+            0.45, 0.30, 0.25,
+            75, 60, 40,
+            100000.00, 50000.00,
+            0.25, 0.25, 0.20, 0.15, 0.15,
+            0.85, 7,
+            0.100, 0.150, 2.50,
+            'SYSTEM', 'SUMMARY_ONLY', 'APPEND',
+            'IN_APP',
+            NOW(), NOW()
+        ) ON CONFLICT (tenant_id) DO NOTHING
+    """))
+
+
+def _seed_vendor_contacts(conn, vendors: dict) -> None:
+    contacts = [
+        (CONTACT_BBG_AM,    "Bloomberg",    "James Wu",        "Account Manager",    "james.wu@bloomberg.net",    "ACCOUNT_MANAGER", True),
+        (CONTACT_PLATTS_AM, "Platts",       "Sandra Okafor",   "Account Manager",    "sokafor@platts.com",        "ACCOUNT_MANAGER", True),
+        (CONTACT_ARGUS_AM,  "Argus Media",  "Tom Eriksson",    "Sales Director",     "t.eriksson@argusmedia.com", "SALES_DIRECTOR",  True),
+        (_uid(29, 4),       "S&P Global",   "Lisa Park",       "Account Manager",    "lisa.park@spglobal.com",    "ACCOUNT_MANAGER", True),
+        (_uid(29, 5),       "Wood Mackenzie","Oliver Reid",     "Account Director",   "o.reid@woodmac.com",        "ACCOUNT_MANAGER", True),
+        (_uid(29, 6),       "Kpler",        "Fatima Nour",     "Customer Success",   "f.nour@kpler.com",          "SUPPORT",         False),
+        (_uid(29, 7),       "ICIS",         "Barry Simmons",   "Account Manager",    "b.simmons@icis.com",        "ACCOUNT_MANAGER", True),
+    ]
+    for cid, vname, name, title, email, role, is_primary in contacts:
+        vid = vendors[vname]
+        conn.execute(text(f"""
+            INSERT INTO vendor_contacts (
+                contact_id, tenant_id, vendor_id, contact_name, contact_title,
+                contact_email, contact_role, is_primary, is_active,
+                created_at, updated_at
+            ) VALUES (
+                '{cid}', '{T}', CAST(:vid AS uuid), :name, :title,
+                :email, :role, :is_primary, true,
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"vid": vid, "name": name, "title": title, "email": email,
+               "role": role, "is_primary": is_primary})
+
+
+def _seed_vendor_relationship_scores(conn, vendors: dict) -> None:
+    scores = [
+        (_uid(30, 1), "Bloomberg",      "2025-11-15", DAVID, 4, 4, 3, 5, 4, "CRITICAL"),
+        (_uid(30, 2), "S&P Global",     "2025-11-15", DAVID, 4, 4, 4, 4, 4, "CRITICAL"),
+        (_uid(30, 3), "Platts",         "2025-10-01", EMILY, 3, 3, 4, 4, 3, "IMPORTANT"),
+        (_uid(30, 4), "Wood Mackenzie", "2025-10-01", EMILY, 4, 4, 5, 4, 4, "IMPORTANT"),
+        (_uid(30, 5), "Kpler",          "2025-09-01", EMILY, 4, 5, 4, 4, 4, "STANDARD"),
+        (_uid(30, 6), "ICIS",           "2025-09-01", EMILY, 3, 3, 4, 3, 3, "STANDARD"),
+        (_uid(30, 7), "Argus Media",    "2025-10-01", EMILY, 4, 4, 4, 4, 4, "STANDARD"),
+    ]
+    for sid, vname, adate, assessor, overall, resp, flex, qual, val, importance in scores:
+        vid = vendors[vname]
+        conn.execute(text(f"""
+            INSERT INTO vendor_relationship_scores (
+                score_id, tenant_id, vendor_id, assessment_date, assessed_by,
+                overall_score, responsiveness_score, flexibility_score,
+                product_quality_score, value_for_money_score, strategic_importance,
+                created_at, updated_at
+            ) VALUES (
+                '{sid}', '{T}', CAST(:vid AS uuid), :adate, '{assessor}',
+                :overall, :resp, :flex, :qual, :val, :importance,
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"vid": vid, "adate": adate, "overall": overall, "resp": resp,
+               "flex": flex, "qual": qual, "val": val, "importance": importance})
+
+
+def _seed_tenant_vendor_notes(conn, vendors: dict) -> None:
+    notes = [
+        (_uid(31, 1), "Bloomberg",   "NEGOTIATION_HISTORY",
+         "Achieved 8% discount in 2024 renewal by presenting Refinitiv Eikon as BATNA. "
+         "Bloomberg AM James Wu has approval authority up to 10% without escalation."),
+        (_uid(31, 2), "Bloomberg",   "RELATIONSHIP_QUALITY",
+         "Dedicated account team highly responsive. Annual exec briefing scheduled Q1."),
+        (_uid(31, 3), "Platts",      "NEGOTIATION_HISTORY",
+         "2023 renewal was difficult — vendor refused to budge on list price. "
+         "Leverage: consolidation risk if Argus + BBG Terminal covers all use cases."),
+        (_uid(31, 4), "Platts",      "INTERNAL_RATING",
+         "Usage declining in Energy Desk since Bloomberg Terminal coverage improved. "
+         "Consider non-renewal of gas assessment subscription at next cycle."),
+        (_uid(31, 5), "Wood Mackenzie", "GENERAL",
+         "Strong upstream & midstream analytics. No viable alternative for M&A screening."),
+    ]
+    for nid, vname, ntype, content in notes:
+        vid = vendors[vname]
+        conn.execute(text(f"""
+            INSERT INTO tenant_vendor_notes (
+                note_id, tenant_id, vendor_id, note_type, note_content,
+                created_by, created_at, updated_at
+            ) VALUES (
+                '{nid}', '{T}', CAST(:vid AS uuid), :ntype, :content,
+                '{DAVID}', NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"vid": vid, "ntype": ntype, "content": content})
+
+
+def _seed_contracts(conn, vendors: dict) -> None:
+    rows = [
+        # (cid, vname, ref, status, start, end, acv, total, currency, payment_freq,
+        #  auto_renew, arm_months, notice_days, notice_deadline, owner_id)
+        (CTR_BBG,    "Bloomberg",      "GETC-BBG-2023",   "ACTIVE",    "2023-01-01", "2026-12-31",
+         450000, 1350000, "USD", "ANNUAL",    False, None, 90, None,       DAVID),
+        (CTR_SPG,    "S&P Global",     "GETC-SPG-2024",   "ACTIVE",    "2024-01-01", "2026-12-31",
+         280000, 560000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
+        (CTR_PLATTS, "Platts",         "GETC-PLT-2023",   "EXPIRING",  "2023-06-01", "2026-05-31",
+         180000, 540000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-01", EMILY),
+        (CTR_WMAC,   "Wood Mackenzie", "GETC-WMAC-2024",  "ACTIVE",    "2024-03-01", "2027-02-28",
+         220000, 660000,  "USD", "ANNUAL",    False, None, 90, None,       DAVID),
+        (CTR_KPLER,  "Kpler",          "GETC-KPL-2025",   "ACTIVE",    "2025-01-01", "2027-12-31",
+         95000,  190000,  "USD", "SEMI_ANNUAL", False, None, 60, None,    EMILY),
+        (CTR_ICIS,   "ICIS",           "GETC-ICIS-2023",  "ACTIVE",    "2023-09-01", "2026-08-31",
+         75000,  225000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
+        (CTR_ARGUS,  "Argus Media",    "GETC-ARG-2024",   "EXPIRING",  "2024-06-01", "2026-05-31",
+         85000,  170000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-01", EMILY),
+        # Historical contracts — status coverage (no active subscriptions)
+        (CTR_SPG_OLD,  "S&P Global",  "GETC-SPG-2022",   "EXPIRED",   "2022-01-01", "2023-12-31",
+         260000, 520000,  "USD", "ANNUAL",    False, None, 60, None,         EMILY),
+        (CTR_BBG_OLD,  "Bloomberg",   "GETC-BBG-2020",   "RENEWED",   "2020-01-01", "2022-12-31",
+         380000, 1140000, "USD", "ANNUAL",    True,  12,   90, None,         DAVID),
+        (CTR_ICIS_OLD, "ICIS",        "GETC-ICIS-2021",  "TERMINATED","2021-03-01", "2023-02-28",
+         65000,  130000,  "USD", "ANNUAL",    False, None, 60, None,         EMILY),
+    ]
+    for (cid, vname, ref, status, start, end,
+         acv, total, currency, pfreq, auto_renew,
+         arm, notice, notice_dl, owner) in rows:
+        vid = vendors[vname]
+        notice_dl_sql = f"'{notice_dl}'" if notice_dl else "NULL"
+        arm_sql = str(arm) if arm else "NULL"
+        notice_sql = str(notice) if notice else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO contracts (
+                contract_id, tenant_id, vendor_id, contract_reference,
+                contract_status, contract_start_date, contract_end_date,
+                total_contract_value, annual_contract_value, currency_code,
+                payment_frequency, auto_renewal, auto_renewal_term_months,
+                notice_period_days, notice_deadline_date,
+                ownership_role, internal_owner_id,
+                created_at, updated_at
+            ) VALUES (
+                '{cid}', '{T}', CAST(:vid AS uuid), :ref,
+                :status, :start, :end,
+                {total}, {acv}, :currency,
+                :pfreq, :auto_renew, {arm_sql},
+                {notice_sql}, {notice_dl_sql},
+                'RESPONSIBLE', '{owner}',
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"vid": vid, "ref": ref, "status": status, "start": start,
+               "end": end, "currency": currency, "pfreq": pfreq,
+               "auto_renew": auto_renew})
+
+
+def _seed_escalation_terms(conn) -> None:
+    rows = [
+        (_uid(8, 1), CTR_BBG,    "FIXED_PERCENTAGE", 4.00, None, 7.00, None),
+        (_uid(8, 2), CTR_SPG,    "CPI_PLUS",         None, 1.50, 6.00, 0.00),
+        (_uid(8, 3), CTR_PLATTS, "FIXED_PERCENTAGE", 5.00, None, 8.00, None),
+        (_uid(8, 4), CTR_WMAC,   "NEGOTIATED",       None, None, 5.00, None),
+        (_uid(8, 5), CTR_ARGUS,  "FIXED_PERCENTAGE", 4.50, None, 7.00, None),
+        (_uid(8, 6), CTR_KPLER,  "FIXED_PERCENTAGE", 3.50, None, 6.00, None),
+        (_uid(8, 7), CTR_ICIS,   "FIXED_PERCENTAGE", 3.00, None, 5.00, None),
+    ]
+    for eid, cid, etype, fixed, cpi_spread, cap, floor in rows:
+        fixed_sql  = str(fixed)      if fixed      is not None else "NULL"
+        cpi_sql    = str(cpi_spread) if cpi_spread is not None else "NULL"
+        cap_sql    = str(cap)        if cap        is not None else "NULL"
+        floor_sql  = str(floor)      if floor      is not None else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO contract_escalation_terms (
+                escalation_term_id, tenant_id, contract_id,
+                escalation_type, fixed_rate_pct, cpi_spread_pct, cap_pct, floor_pct,
+                applies_from_year, created_at, updated_at
+            ) VALUES (
+                '{eid}', '{T}', '{cid}',
+                :etype, {fixed_sql}, {cpi_sql}, {cap_sql}, {floor_sql},
+                2, NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"etype": etype})
+
+
+def _seed_clauses(conn) -> None:
+    rows = [
+        (_uid(9, 1),  CTR_BBG,    "TERMINATION_FOR_CONVENIENCE",
+         "90-day written notice required to terminate without penalty.", True,  "CRITICAL"),
+        (_uid(9, 2),  CTR_BBG,    "DATA_RIGHTS",
+         "Derived data and models built on Bloomberg data permitted for internal use only.",
+         False, "IMPORTANT"),
+        (_uid(9, 3),  CTR_SPG,    "AUDIT_RIGHTS",
+         "GETC has right to audit seat usage with 30-day notice.", True,  "INFORMATIONAL"),
+        (_uid(9, 4),  CTR_PLATTS, "AUTO_RENEWAL",
+         "Contract auto-renews for 12 months if notice not given by 1 April.", False, "CRITICAL"),
+        (_uid(9, 5),  CTR_PLATTS, "PRICE_PROTECTION",
+         "No MFN clause. Vendor retains full list-price increase rights.", False, "IMPORTANT"),
+        (_uid(9, 6),  CTR_WMAC,   "MFN",
+         "Most-favoured-nation pricing clause applies to renewal — vendor must match "
+         "any lower price offered to comparable firm in same quarter.", True, "CRITICAL"),
+        (_uid(9, 7),  CTR_ARGUS,  "TERMINATION_FOR_CONVENIENCE",
+         "60-day written notice required to terminate without penalty.", True, "CRITICAL"),
+        (_uid(9, 8),  CTR_ICIS,   "AUTO_RENEWAL",
+         "Contract auto-renews for 12 months if notice not given by 31 May.", False, "CRITICAL"),
+        (_uid(9, 9),  CTR_KPLER,  "DATA_RIGHTS",
+         "Kpler flow data may be used for internal analytics and trading only; "
+         "no redistribution or resale permitted.", False, "IMPORTANT"),
+    ]
+    for cid, contract_id, ctype, summary, favorable, relevance in rows:
+        conn.execute(text(f"""
+            INSERT INTO contract_clauses (
+                clause_id, tenant_id, contract_id,
+                clause_type, clause_summary, is_favorable, renewal_relevance,
+                created_at, updated_at
+            ) VALUES (
+                '{cid}', '{T}', '{contract_id}',
+                :ctype, :summary, :favorable, :relevance,
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"ctype": ctype, "summary": summary,
+               "favorable": favorable, "relevance": relevance})
+
+
+def _seed_subscriptions(conn, products: dict) -> None:
+    p = products  # alias
+    rows = [
+        # (sub_id, ctr_id, prod_key, bu_id, status, seats, actual_users, acv, currency, method, per_seat)
+        (SUB_BBG_TERM,   CTR_BBG,    "Bloomberg/Bloomberg Terminal",
+         BU_ENERGY,   "ACTIVE",         15, 13, 300000, "USD", "DIRECT",    20000.00),
+        (SUB_BBG_DATA,   CTR_BBG,    "Bloomberg/Bloomberg Data License",
+         BU_FIN_REP,  "ACTIVE",         None, None, 150000, "USD", "SHARED", None),
+        (SUB_SPG,        CTR_SPG,    "S&P Global/S&P Global Market Intelligence",
+         BU_COMMODITIES, "ACTIVE",   20, 17, 280000, "USD", "DIRECT",  14000.00),
+        (SUB_PLATTS_OIL, CTR_PLATTS, "Platts/Platts Oil Price Assessment",
+         BU_ENERGY,   "PENDING_RENEWAL", 10, 7,  120000, "USD", "DIRECT", 12000.00),
+        (SUB_PLATTS_GAS, CTR_PLATTS, "Platts/Platts Gas Assessment",
+         BU_METALS,   "PENDING_RENEWAL", 5, 4,   60000, "USD", "DIRECT", 12000.00),
+        (SUB_WMAC,       CTR_WMAC,   "Wood Mackenzie/Wood Mackenzie Lens",
+         BU_COMMODITIES, "ACTIVE",   10, 9,  220000, "USD", "DIRECT",  22000.00),
+        (SUB_KPLER,      CTR_KPLER,  "Kpler/Kpler Commodities Tracker",
+         BU_ENERGY,   "ACTIVE",         None, None, 95000, "USD", "ENTERPRISE", None),
+        (SUB_ICIS,       CTR_ICIS,   "ICIS/ICIS Chemical Business",
+         BU_METALS,   "ACTIVE",         5, 3,   75000, "EUR", "DIRECT", 15000.00),
+        (SUB_ARGUS,      CTR_ARGUS,  "Argus Media/Argus Crude Report",
+         BU_RISK,     "ACTIVE",         None, None, 85000, "USD", "ENTERPRISE", None),
+    ]
+    for (sid, cid, prod_key, bu_id, status,
+         seats, actual, acv, currency, method, per_seat) in rows:
+        prod_id = p[prod_key]
+        seats_sql   = str(seats)    if seats    is not None else "NULL"
+        actual_sql  = str(actual)   if actual   is not None else "NULL"
+        per_seat_sql = str(per_seat) if per_seat is not None else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO subscriptions (
+                subscription_id, tenant_id, contract_id, product_id, business_unit_id,
+                subscription_status, licensed_seats, actual_users,
+                annual_cost, currency_code, cost_allocation_method, per_seat_cost,
+                start_date, end_date,
+                internal_owner_id, created_at, updated_at
+            ) VALUES (
+                '{sid}', '{T}', '{cid}', CAST(:prod_id AS uuid), '{bu_id}',
+                :status, {seats_sql}, {actual_sql},
+                {acv}, :currency, :method, {per_seat_sql},
+                '2024-01-01', '2026-12-31',
+                '{DAVID}', NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"prod_id": prod_id, "status": status, "currency": currency, "method": method})
+
+
+def _seed_cost_histories(conn) -> None:
+    # 2 cost history records per subscription showing price evolution
+    rows = [
+        # (ch_id, sub_id, period_start, period_end, annual_cost, currency, reason, change_pct, flag)
+        (_uid(5, 1),  SUB_BBG_TERM,   "2023-01-01", "2023-12-31", 285000, "USD", "NEW",        None,  None),
+        (_uid(5, 2),  SUB_BBG_TERM,   "2024-01-01", "2024-12-31", 300000, "USD", "ESCALATION", 5.26,  "ABOVE_MARKET"),
+        (_uid(5, 3),  SUB_BBG_DATA,   "2023-01-01", "2023-12-31", 140000, "USD", "NEW",        None,  None),
+        (_uid(5, 4),  SUB_BBG_DATA,   "2024-01-01", "2024-12-31", 150000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
+        (_uid(5, 5),  SUB_SPG,        "2024-01-01", "2024-12-31", 265000, "USD", "NEW",        None,  None),
+        (_uid(5, 6),  SUB_SPG,        "2025-01-01", "2025-12-31", 280000, "USD", "RENEWAL",    5.66,  "ABOVE_MARKET"),
+        (_uid(5, 7),  SUB_PLATTS_OIL, "2023-06-01", "2024-05-31", 112000, "USD", "NEW",        None,  None),
+        (_uid(5, 8),  SUB_PLATTS_OIL, "2024-06-01", "2025-05-31", 120000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
+        (_uid(5, 9),  SUB_PLATTS_GAS, "2023-06-01", "2024-05-31",  56000, "USD", "NEW",        None,  None),
+        (_uid(5, 10), SUB_PLATTS_GAS, "2024-06-01", "2025-05-31",  60000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
+        (_uid(5, 11), SUB_WMAC,       "2024-03-01", "2025-02-28", 210000, "USD", "NEW",        None,  None),
+        (_uid(5, 12), SUB_WMAC,       "2025-03-01", "2026-02-28", 220000, "USD", "RENEWAL",    4.76,  "NONE"),
+        (_uid(5, 13), SUB_KPLER,      "2025-01-01", "2025-12-31",  95000, "USD", "NEW",        None,  None),
+        (_uid(5, 14), SUB_ICIS,       "2023-09-01", "2024-08-31",  70000, "EUR", "NEW",        None,  None),
+        (_uid(5, 15), SUB_ICIS,       "2024-09-01", "2025-08-31",  75000, "EUR", "RENEWAL",    7.14,  "ABOVE_MARKET"),
+        (_uid(5, 16), SUB_ARGUS,      "2024-06-01", "2025-05-31",  82000, "USD", "NEW",        None,  None),
+        (_uid(5, 17), SUB_ARGUS,      "2025-06-01", "2026-05-31",  85000, "USD", "ESCALATION", 3.66,  "NONE"),
+    ]
+    for (chid, sid, pstart, pend, acost, curr, reason, pct, flag) in rows:
+        pct_sql  = str(pct)  if pct  is not None else "NULL"
+        flag_sql = f"'{flag}'" if flag is not None else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO subscription_cost_histories (
+                cost_history_id, tenant_id, subscription_id,
+                period_start, period_end, annual_cost, currency_code,
+                change_reason, change_percentage, escalation_flag, created_at
+            ) VALUES (
+                '{chid}', '{T}', '{sid}',
+                :pstart, :pend, {acost}, :curr,
+                :reason, {pct_sql}, {flag_sql}, NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"pstart": pstart, "pend": pend, "curr": curr, "reason": reason})
+
+
+def _seed_user_assignments(conn) -> None:
+    """
+    Subscription user assignments — referenced by attestation_campaign_recipients,
+    so specific assignment UUIDs are hardcoded as constants.
+    """
+    rows = [
+        # (assignment_id, sub_id, identifier, name, email, dept, bu_id, adate, freq, primary)
+        (ASGN_DAVID_BBG,    SUB_BBG_TERM,   "dchen",    "David Chen",        "david.chen@getc.internal",
+         "Procurement", BU_ENERGY,   "2023-01-15", "DAILY",   True),
+        (ASGN_EMILY_BBG,    SUB_BBG_TERM,   "erodriguez","Emily Rodriguez",  "emily.rodriguez@getc.internal",
+         "Procurement", BU_ENERGY,   "2023-02-01", "WEEKLY",  False),
+        (ASGN_MIKE_BBG,     SUB_BBG_TERM,   "mthompson", "Mike Thompson",    "mike.thompson@getc.internal",
+         "Trading",     BU_ENERGY,   "2023-03-01", "DAILY",   False),
+        (ASGN_EMILY_PLATTS, SUB_PLATTS_OIL, "erodriguez","Emily Rodriguez",  "emily.rodriguez@getc.internal",
+         "Procurement", BU_ENERGY,   "2023-06-15", "WEEKLY",  True),
+        (ASGN_MIKE_PLATTS,  SUB_PLATTS_OIL, "mthompson", "Mike Thompson",    "mike.thompson@getc.internal",
+         "Trading",     BU_ENERGY,   "2023-07-01", "MONTHLY", False),
+        (ASGN_DAVID_SPG,        SUB_SPG,        "dchen",     "David Chen",        "david.chen@getc.internal",
+         "Procurement", BU_COMMODITIES, "2024-01-15", "WEEKLY",  True),
+        (ASGN_EMILY_PLATTS_GAS, SUB_PLATTS_GAS, "erodriguez","Emily Rodriguez",  "emily.rodriguez@getc.internal",
+         "Procurement", BU_METALS,      "2023-06-15", "WEEKLY",  True),
+        (ASGN_DAVID_ARGUS,      SUB_ARGUS,      "dchen",     "David Chen",        "david.chen@getc.internal",
+         "Procurement", BU_RISK,         "2024-06-15", "MONTHLY", True),
+        (ASGN_MIKE_ARGUS,       SUB_ARGUS,      "mthompson", "Mike Thompson",     "mike.thompson@getc.internal",
+         "Trading",     BU_RISK,         "2024-07-01", "MONTHLY", False),
+    ]
+    for (aid, sid, ident, name, email, dept, bu_id, adate, freq, is_primary) in rows:
+        conn.execute(text(f"""
+            INSERT INTO subscription_user_assignments (
+                assignment_id, tenant_id, subscription_id,
+                user_identifier, user_name, user_email, user_department,
+                business_unit_id, assigned_date, access_frequency, is_primary_user,
+                last_access_date, created_at, updated_at
+            ) VALUES (
+                '{aid}', '{T}', '{sid}',
+                :ident, :name, :email, :dept,
+                '{bu_id}', :adate, :freq, :is_primary,
+                '2026-03-20', NOW(), NOW()
+            ) ON CONFLICT ON CONSTRAINT uq_subscription_user_assignment DO NOTHING
+        """), {"ident": ident, "name": name, "email": email, "dept": dept,
+               "adate": adate, "freq": freq, "is_primary": is_primary})
+
+
+def _seed_cost_components(conn) -> None:
+    rows = [
+        # (comp_id, sub_id, comp_type, desc, amount, currency, recurring, list_price, discount_pct, eff_from)
+        (_uid(7, 1), SUB_BBG_TERM,   "BASE_LICENSE",
+         "Bloomberg Terminal base licence (15 seats)", 255000, "USD", True, 300000, 15.00, "2024-01-01"),
+        (_uid(7, 2), SUB_BBG_TERM,   "SUPPORT",
+         "Bloomberg 24/7 dedicated support",            45000, "USD", True,  45000,  0.00, "2024-01-01"),
+        (_uid(7, 3), SUB_BBG_DATA,   "DATA_FEED",
+         "Bloomberg Data License – fixed income + FX", 150000, "USD", True, 175000, 14.29, "2024-01-01"),
+        (_uid(7, 4), SUB_SPG,        "BASE_LICENSE",
+         "S&P Global MI Platform (20 users)",          250000, "USD", True, 280000, 10.71, "2024-01-01"),
+        (_uid(7, 5), SUB_SPG,        "PER_SEAT",
+         "Additional analyst seats (5 overage)",        30000, "USD", True,  35000, 14.29, "2024-01-01"),
+        (_uid(7, 6), SUB_PLATTS_OIL, "DATA_FEED",
+         "Platts crude & products daily assessment",   110000, "USD", True, 130000, 15.38, "2024-06-01"),
+        (_uid(7, 7), SUB_PLATTS_OIL, "SUPPORT",
+         "Platts support & training bundle",            10000, "USD", True,  12000, 16.67, "2024-06-01"),
+        (_uid(7, 8), SUB_WMAC,       "BASE_LICENSE",
+         "Wood Mackenzie Lens – upstream module",      200000, "USD", True, 240000, 16.67, "2025-03-01"),
+        (_uid(7, 9),  SUB_WMAC,       "DATA_FEED",
+         "Wood Mackenzie LNG and refining data feed",      20000, "USD", True,  25000, 20.00, "2025-03-01"),
+        (_uid(7, 10), SUB_PLATTS_GAS, "DATA_FEED",
+         "Platts natural gas & LNG price assessments",     58000, "USD", True,  68000, 14.71, "2024-06-01"),
+        (_uid(7, 11), SUB_KPLER,      "DATA_FEED",
+         "Kpler commodity flow intelligence (API access)", 95000, "USD", True, 110000, 13.64, "2025-01-01"),
+        (_uid(7, 12), SUB_ICIS,       "BASE_LICENSE",
+         "ICIS Chemical Business — 5 user licences",      75000, "EUR", True,  90000, 16.67, "2024-09-01"),
+        (_uid(7, 13), SUB_ARGUS,      "DATA_FEED",
+         "Argus Crude Report — global enterprise licence", 85000, "USD", True, 100000, 15.00, "2025-06-01"),
+    ]
+    for (cid, sid, ctype, desc, amount, currency, recurring, list_price, disc, eff_from) in rows:
+        conn.execute(text(f"""
+            INSERT INTO subscription_cost_components (
+                component_id, tenant_id, subscription_id,
+                component_type, description, amount, currency_code,
+                is_recurring, list_price, discount_pct, effective_from,
+                created_at, updated_at
+            ) VALUES (
+                '{cid}', '{T}', '{sid}',
+                :ctype, :desc, {amount}, :currency,
+                :recurring, {list_price}, {disc}, :eff_from,
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"ctype": ctype, "desc": desc, "currency": currency,
+               "recurring": recurring, "eff_from": eff_from})
+
+
+def _seed_dependencies(conn) -> None:
+    rows = [
+        # (did, sid, dtype, criticality, process, bu_id, sw_days, sw_cost, adate, assessor, alt_sub_id)
+        (_uid(10, 1), SUB_BBG_TERM,   "PRICING_BENCHMARK",    "MISSION_CRITICAL",
+         "Real-time commodity price feeds for daily P&L mark-to-market",
+         BU_ENERGY,  90, None,   "2025-10-01", DAVID, None),
+        (_uid(10, 2), SUB_BBG_TERM,   "TRADING_WORKFLOW",     "MISSION_CRITICAL",
+         "Bloomberg execution management integration with trading desk OMS",
+         BU_ENERGY, 180, 250000, "2025-10-01", DAVID, None),
+        (_uid(10, 3), SUB_PLATTS_OIL, "REGULATORY_REQUIREMENT", "IMPORTANT",
+         "Platts dated Brent assessment used in ISDA contractual benchmarks",
+         BU_RISK,    60, 80000,  "2025-11-01", EMILY, SUB_ARGUS),  # Argus covers dated Brent
+        (_uid(10, 4), SUB_WMAC,       "VALUATION_SOURCE",     "IMPORTANT",
+         "Wood Mackenzie long-term price deck for asset valuation models",
+         BU_FIN_REP, 120, 150000, "2025-10-01", EMILY, None),
+        (_uid(10, 5), SUB_SPG,        "REPORTING_REQUIREMENT", "NICE_TO_HAVE",
+         "S&P Global ESG scores used in sustainability reporting",
+         BU_RISK,    30, None,   "2025-09-01", DAVID, None),
+    ]
+    for (did, sid, dtype, criticality, process, bu_id, sw_days, sw_cost, adate, assessor, alt_sub) in rows:
+        sw_cost_sql = str(sw_cost) if sw_cost is not None else "NULL"
+        alt_sub_sql = f"'{alt_sub}'" if alt_sub else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO subscription_dependencies (
+                dependency_id, tenant_id, subscription_id,
+                dependency_type, criticality, dependent_process,
+                dependent_business_unit_id, switchover_time_days, switchover_cost_estimate,
+                alternative_subscription_id,
+                last_assessed_date, assessed_by,
+                created_at, updated_at
+            ) VALUES (
+                '{did}', '{T}', '{sid}',
+                :dtype, :criticality, :process,
+                '{bu_id}', {sw_days}, {sw_cost_sql},
+                {alt_sub_sql},
+                :adate, '{assessor}',
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"dtype": dtype, "criticality": criticality, "process": process, "adate": adate})
+
+
+def _seed_usage_records(conn) -> None:
+    rows = [
+        # (ur_id, sub_id, period_start, period_end, usage_type, value, licensed, util_pct, source)
+        (_uid(11, 1), SUB_BBG_TERM,   "2025-10-01", "2025-12-31", "ACTIVE_USERS", 12, 15, 80.00, "VENDOR_REPORT"),
+        (_uid(11, 2), SUB_BBG_TERM,   "2026-01-01", "2026-03-15", "ACTIVE_USERS", 11, 15, 73.33, "VENDOR_REPORT"),
+        (_uid(11, 3), SUB_BBG_DATA,   "2025-10-01", "2025-12-31", "API_CALLS",    4500000, None, None, "SYSTEM_TRACKED"),
+        (_uid(11, 4), SUB_SPG,        "2025-10-01", "2025-12-31", "ACTIVE_USERS", 15, 20, 75.00, "VENDOR_REPORT"),
+        (_uid(11, 5), SUB_PLATTS_OIL, "2025-10-01", "2025-12-31", "ACTIVE_USERS",  5, 10, 50.00, "VENDOR_REPORT"),
+        (_uid(11, 6), SUB_PLATTS_GAS, "2025-10-01", "2025-12-31", "ACTIVE_USERS",  3,  5, 60.00, "VENDOR_REPORT"),
+        (_uid(11, 7), SUB_WMAC,       "2025-10-01", "2025-12-31", "ACTIVE_USERS",  9, 10, 90.00, "VENDOR_REPORT"),
+        (_uid(11, 8), SUB_KPLER,      "2025-10-01", "2025-12-31", "API_CALLS",    820000, None, None, "SYSTEM_TRACKED"),
+        (_uid(11, 9),  SUB_ARGUS, "2025-10-01", "2025-12-31", "DATA_DOWNLOADS", 350, None, None, "VENDOR_REPORT"),
+        # ICIS — two consecutive periods showing utilisation decline: 40% → 20% (50% drop triggers decline alert)
+        (_uid(11, 10), SUB_ICIS,  "2025-10-01", "2025-12-31", "ACTIVE_USERS",   2,   5,  40.00, "VENDOR_REPORT"),
+        (_uid(11, 11), SUB_ICIS,  "2026-01-01", "2026-03-15", "ACTIVE_USERS",   1,   5,  20.00, "VENDOR_REPORT"),
+    ]
+    for (uid, sid, pstart, pend, utype, val, lic, util, source) in rows:
+        lic_sql  = str(lic)  if lic  is not None else "NULL"
+        util_sql = str(util) if util is not None else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO usage_records (
+                usage_record_id, tenant_id, subscription_id,
+                period_start, period_end, usage_type, usage_value,
+                licensed_capacity, utilisation_pct,
+                data_source, confidence_level, created_at
+            ) VALUES (
+                '{uid}', '{T}', '{sid}',
+                :pstart, :pend, :utype, {val},
+                {lic_sql}, {util_sql},
+                :source, 'HIGH', NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"pstart": pstart, "pend": pend, "utype": utype, "source": source})
+
+
+def _seed_usage_metrics(conn) -> None:
+    rows = [
+        # (mid, sub_id, asgn_id, metric_type, period_type, period_date, value, source, bdim, bval)
+        (_uid(12, 1), SUB_BBG_TERM, ASGN_DAVID_BBG,    "LOGIN_COUNT", "MONTHLY", "2026-02-28", 22, "SYSTEM_TRACKED", None, None),
+        (_uid(12, 2), SUB_BBG_TERM, ASGN_EMILY_BBG,    "LOGIN_COUNT", "MONTHLY", "2026-02-28",  8, "SYSTEM_TRACKED", None, None),
+        (_uid(12, 3), SUB_BBG_TERM, ASGN_MIKE_BBG,     "LOGIN_COUNT", "MONTHLY", "2026-02-28", 20, "SYSTEM_TRACKED", None, None),
+        (_uid(12, 4), SUB_PLATTS_OIL, ASGN_EMILY_PLATTS, "LOGIN_COUNT", "MONTHLY", "2026-02-28", 4, "VENDOR_REPORT", None, None),
+        (_uid(12, 5), SUB_PLATTS_OIL, ASGN_MIKE_PLATTS,  "LOGIN_COUNT", "MONTHLY", "2026-02-28", 6, "VENDOR_REPORT", None, None),
+        (_uid(12, 6), SUB_SPG, ASGN_DAVID_SPG, "LOGIN_COUNT", "MONTHLY", "2026-02-28", 12, "VENDOR_REPORT", None, None),
+        # PAGE_VIEWS with COMMODITY breakdown — populates the usage breakdown drill-down panel
+        (_uid(12, 7),  SUB_BBG_TERM, ASGN_DAVID_BBG, "PAGE_VIEWS", "MONTHLY", "2026-02-28", 180, "SYSTEM_TRACKED", "COMMODITY", "Crude Oil"),
+        (_uid(12, 8),  SUB_BBG_TERM, ASGN_DAVID_BBG, "PAGE_VIEWS", "MONTHLY", "2026-02-28",  85, "SYSTEM_TRACKED", "COMMODITY", "FX Rates"),
+        (_uid(12, 9),  SUB_BBG_TERM, ASGN_MIKE_BBG,  "PAGE_VIEWS", "MONTHLY", "2026-02-28", 210, "SYSTEM_TRACKED", "COMMODITY", "Crude Oil"),
+        (_uid(12, 10), SUB_SPG, ASGN_DAVID_SPG, "PAGE_VIEWS", "MONTHLY", "2026-02-28",  95, "SYSTEM_TRACKED", "ASSET_CLASS", "Equities"),
+        (_uid(12, 11), SUB_SPG, ASGN_DAVID_SPG, "PAGE_VIEWS", "MONTHLY", "2026-02-28",  40, "SYSTEM_TRACKED", "ASSET_CLASS", "Fixed Income"),
+        # Weekly login cadence for high-frequency users (LOGIN_COUNT, WEEKLY period)
+        (_uid(12, 12), SUB_BBG_TERM, ASGN_DAVID_BBG, "LOGIN_COUNT", "WEEKLY", "2026-03-14",  6, "SYSTEM_TRACKED", None, None),
+        (_uid(12, 13), SUB_BBG_TERM, ASGN_MIKE_BBG,  "LOGIN_COUNT", "WEEKLY", "2026-03-14",  5, "SYSTEM_TRACKED", None, None),
+    ]
+    for (mid, sid, asgn_id, mtype, ptype, pdate, val, source, bdim, bval) in rows:
+        asgn_sql = f"'{asgn_id}'" if asgn_id else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO usage_metrics (
+                metric_id, tenant_id, subscription_id, user_assignment_id,
+                metric_type, period_type, period_date, metric_value,
+                data_source, confidence_level,
+                breakdown_dimension, breakdown_value,
+                created_at, updated_at
+            ) VALUES (
+                '{mid}', '{T}', '{sid}', {asgn_sql},
+                :mtype, :ptype, :pdate, {val},
+                :source, 'HIGH',
+                :bdim, :bval,
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"mtype": mtype, "ptype": ptype, "pdate": pdate,
+               "source": source, "bdim": bdim, "bval": bval})
+
+
+def _seed_renewal_milestones(conn) -> None:
+    rows = [
+        # (mid, ctr_id, mtype, mdate, window_days, alert_status, assigned_to, risk_level)
+        # Bloomberg — expiring Dec 2026
+        (_uid(13, 1), CTR_BBG, "RENEWAL_WINDOW", "2026-10-02", 90,  "PENDING",     DAVID, "MEDIUM"),
+        (_uid(13, 2), CTR_BBG, "RENEWAL_WINDOW", "2026-11-01", 60,  "PENDING",     DAVID, "HIGH"),
+        (_uid(13, 3), CTR_BBG, "CONTRACT_EXPIRY","2026-12-31", None,"PENDING",     DAVID, "HIGH"),
+        # Platts — EXPIRING, notice deadline 1 Apr 2026 (6 days away)
+        (_uid(13, 4), CTR_PLATTS,"NOTICE_DEADLINE","2026-04-01",None,"PENDING",    EMILY, "CRITICAL"),
+        (_uid(13, 5), CTR_PLATTS,"RENEWAL_WINDOW","2026-03-02", 90,  "ACKNOWLEDGED",EMILY,"CRITICAL"),
+        (_uid(13, 6), CTR_PLATTS,"CONTRACT_EXPIRY","2026-05-31",None,"PENDING",    EMILY, "CRITICAL"),
+        # Argus — also EXPIRING, notice deadline 1 Apr 2026
+        (_uid(13, 7), CTR_ARGUS, "NOTICE_DEADLINE","2026-04-01",None,"PENDING",    EMILY, "HIGH"),
+        (_uid(13, 8), CTR_ARGUS, "CONTRACT_EXPIRY","2026-05-31",None,"PENDING",    EMILY, "HIGH"),
+        # ICIS — expires Aug 2026
+        (_uid(13, 9), CTR_ICIS, "RENEWAL_WINDOW",  "2026-05-31", 90,  "PENDING",   EMILY, "MEDIUM"),
+        (_uid(13,10), CTR_ICIS, "CONTRACT_EXPIRY", "2026-08-31", None,"PENDING",   EMILY, "MEDIUM"),
+        # S&P Global — expires Dec 2026
+        (_uid(13,11), CTR_SPG,  "RENEWAL_WINDOW",  "2026-10-02", 90,  "PENDING",   DAVID, "MEDIUM"),
+        (_uid(13,12), CTR_SPG,  "CONTRACT_EXPIRY", "2026-12-31", None,"PENDING",   DAVID, "LOW"),
+        # Bloomberg — historical ACTIONED window (demonstrates ACTIONED status)
+        (_uid(13,13), CTR_BBG,  "RENEWAL_WINDOW",  "2024-10-02", 90,  "ACTIONED", DAVID, "LOW"),
+    ]
+    for (mid, cid, mtype, mdate, window_days, alert_status, assigned_to, risk_level) in rows:
+        wd_sql     = str(window_days) if window_days is not None else "NULL"
+        # Populate acknowledged fields for ACKNOWLEDGED rows (data-integrity fix)
+        ack_at_sql = "'2026-03-02 09:00:00+00'" if alert_status == "ACKNOWLEDGED" else "NULL"
+        ack_by_sql = f"'{assigned_to}'"          if alert_status == "ACKNOWLEDGED" else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO renewal_milestones (
+                milestone_id, tenant_id, contract_id,
+                milestone_type, milestone_date, window_days,
+                alert_status, assigned_to, risk_level,
+                acknowledged_at, acknowledged_by,
+                created_at, updated_at
+            ) VALUES (
+                '{mid}', '{T}', '{cid}',
+                :mtype, :mdate, {wd_sql},
+                :alert_status, '{assigned_to}', :risk_level,
+                {ack_at_sql}, {ack_by_sql},
+                NOW(), NOW()
+            ) ON CONFLICT ON CONSTRAINT uq_milestone_contract_type_date_window DO NOTHING
+        """), {"mtype": mtype, "mdate": mdate, "alert_status": alert_status, "risk_level": risk_level})
+
+
+def _seed_spend_forecasts(conn) -> None:
+    rows = [
+        # (fid, sub_id, fiscal_year, amount, currency, basis, confidence)
+        (_uid(14, 1), SUB_BBG_TERM,   2026, 315000, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 2), SUB_BBG_DATA,   2026, 157500, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 3), SUB_SPG,        2026, 295000, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 4), SUB_PLATTS_OIL, 2026, 120000, "USD", "ESTIMATED",   "LOW"),  # non-renewal likely; use current cost as placeholder
+        (_uid(14, 5), SUB_PLATTS_GAS, 2026,  60000, "USD", "ESTIMATED",   "LOW"),
+        (_uid(14, 6), SUB_WMAC,       2026, 231000, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 7), SUB_KPLER,      2026, 100000, "USD", "ESTIMATED",   "MEDIUM"),
+        (_uid(14, 8), SUB_ICIS,       2026,  80000, "USD", "ESTIMATED",   "MEDIUM"),
+        (_uid(14, 9), SUB_ARGUS,      2026,  85000, "USD", "ESTIMATED",   "LOW"),  # non-renewal likely; use current cost as placeholder
+    ]
+    for (fid, sid, fy, amount, currency, basis, confidence) in rows:
+        amount_sql = str(amount)
+        conn.execute(text(f"""
+            INSERT INTO spend_forecasts (
+                forecast_id, tenant_id, subscription_id,
+                fiscal_year, forecast_amount, currency_code,
+                forecast_basis, confidence, computed_at,
+                created_at, updated_at
+            ) VALUES (
+                '{fid}', '{T}', '{sid}',
+                {fy}, {amount_sql}, :currency,
+                :basis, :confidence, NOW(),
+                NOW(), NOW()
+            ) ON CONFLICT ON CONSTRAINT uq_spend_forecast_tenant_sub_year DO NOTHING
+        """), {"currency": currency, "basis": basis, "confidence": confidence})
+
+
+def _seed_fx_rates(conn) -> None:
+    rows = [
+        (_uid(15, 1), "EUR", "USD", 1.085000, "2026-01-01", "BUDGET"),
+        (_uid(15, 2), "GBP", "USD", 1.270000, "2026-01-01", "BUDGET"),
+        (_uid(15, 3), "SGD", "USD", 0.745000, "2026-01-01", "BUDGET"),
+        (_uid(15, 4), "JPY", "USD", 0.006700, "2026-01-01", "BUDGET"),
+    ]
+    for (fxid, from_c, to_c, rate, eff_date, source) in rows:
+        conn.execute(text(f"""
+            INSERT INTO tenant_fx_rates (
+                fx_rate_id, tenant_id, from_currency, to_currency,
+                rate, effective_date, source, is_locked, created_at
+            ) VALUES (
+                '{fxid}', '{T}', :from_c, :to_c,
+                {rate}, :eff_date, :source, false, NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"from_c": from_c, "to_c": to_c, "eff_date": eff_date, "source": source})
+
+
+def _seed_benchmark_profiles(conn) -> None:
+    conn.execute(text(f"""
+        INSERT INTO tenant_benchmark_profiles (
+            profile_id, tenant_id, is_contributor,
+            industry_sector, company_size_band, primary_region,
+            contribution_consent_at, last_contribution_at,
+            created_at, updated_at
+        ) VALUES (
+            '{_uid(16, 1)}', '{T}', true,
+            'Energy & Commodities', 'ENTERPRISE', 'Asia-Pacific',
+            '2025-06-01 00:00:00+00', '2025-12-01 00:00:00+00',
+            NOW(), NOW()
+        ) ON CONFLICT ON CONSTRAINT uq_tenant_benchmark_profile DO NOTHING
+    """))
+
+
+def _seed_benchmark_contributions(conn, products: dict) -> None:
+    rows = [
+        # (prod_key, annual_usd, per_seat, seats, duration_months, discount, escalation)
+        ("Bloomberg/Bloomberg Terminal",             300000, 20000, 15, 36, 15.00, 4.00),
+        ("Bloomberg/Bloomberg Data License",         150000,  None, None, 12,  0.00, 5.00),
+        ("S&P Global/S&P Global Market Intelligence",280000, 14000, 20, 24, 10.71, 5.66),
+        ("Platts/Platts Oil Price Assessment",       120000, 12000, 10, 12,  0.00, 7.14),
+    ]
+    for i, (prod_key, annual, per_seat, seats, duration, discount, escalation) in enumerate(rows, 1):
+        pid = products[prod_key]
+        per_seat_sql = str(per_seat) if per_seat is not None else "NULL"
+        seats_sql    = str(seats)    if seats    is not None else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO benchmark_contributions (
+                contribution_id, tenant_id, product_id,
+                annual_cost_normalised, per_seat_cost, seat_count,
+                industry_sector, company_size_band, region,
+                is_active, is_opted_in,
+                contract_duration_months, discount_from_list, escalation_rate,
+                contributed_at, created_at, updated_at
+            ) VALUES (
+                '{_uid(17, i)}', '{T}', CAST(:pid AS uuid),
+                {annual}, {per_seat_sql}, {seats_sql},
+                'Energy & Commodities', 'ENTERPRISE', 'Asia-Pacific',
+                true, true,
+                {duration}, {discount}, {escalation},
+                '2025-12-01 00:00:00+00', NOW(), NOW()
+            ) ON CONFLICT ON CONSTRAINT uq_benchmark_contribution_tenant_product DO NOTHING
+        """), {"pid": pid})
+
+
+def _seed_benchmark_aggregates(conn, products: dict) -> None:
+    bbg_terms = json.dumps({
+        "typical_contract_length_months": 36,
+        "auto_renewal_common": True,
+        "notice_period_days": 90,
+        "volume_discount_available": True,
+        "mfn_clause_prevalence_pct": 15,
+    })
+    spg_terms = json.dumps({
+        "typical_contract_length_months": 24,
+        "auto_renewal_common": False,
+        "notice_period_days": 60,
+        "volume_discount_available": True,
+        "mfn_clause_prevalence_pct": 22,
+    })
+    platts_terms = json.dumps({
+        "typical_contract_length_months": 12,
+        "auto_renewal_common": True,
+        "notice_period_days": 60,
+        "volume_discount_available": False,
+        "mfn_clause_prevalence_pct": 5,
+    })
+    rows = [
+        # (agg_id, prod_key, period, count, med_ann, med_seat, p25, p75,
+        #  avg_disc, avg_esc, med_per_commodity, med_per_geo, common_terms)
+        (BA_BBG_TERM,   "Bloomberg/Bloomberg Terminal",
+         "2025-Q4", 12, 295000, 19200, 16500, 22000, 12.00, 4.20,
+         18500, 24000, bbg_terms),
+        (BA_SPG,        "S&P Global/S&P Global Market Intelligence",
+         "2025-Q4",  8, 265000, 13500, 12000, 15500,  9.50, 5.10,
+         14000, 18000, spg_terms),
+        (BA_PLATTS_OIL, "Platts/Platts Oil Price Assessment",
+         "2025-Q4",  7, 115000, 11500, 10000, 13500,  2.00, 6.80,
+         12000, 16000, platts_terms),
+    ]
+    for (agg_id, prod_key, period, count, med_ann, med_seat, p25, p75,
+         avg_disc, avg_esc, med_per_comm, med_per_geo, terms) in rows:
+        pid = products[prod_key]
+        conn.execute(text(f"""
+            INSERT INTO benchmark_aggregates (
+                aggregate_id, product_id, time_period, contributor_count,
+                median_annual_cost, median_per_seat_cost,
+                p25_per_seat_cost, p75_per_seat_cost,
+                avg_discount_from_list, avg_escalation_rate,
+                median_per_commodity_cost, median_per_geography_cost,
+                common_contract_terms,
+                computed_at, created_at, updated_at
+            ) VALUES (
+                '{agg_id}',
+                CAST(:pid AS uuid), :period, {count},
+                {med_ann}, {med_seat}, {p25}, {p75},
+                {avg_disc}, {avg_esc},
+                {med_per_comm}, {med_per_geo},
+                :terms,
+                NOW(), NOW(), NOW()
+            ) ON CONFLICT ON CONSTRAINT uq_benchmark_aggregate_product_period DO NOTHING
+        """), {"pid": pid, "period": period, "terms": terms})
+
+
+def _seed_budget_allocations(conn) -> None:
+    rows = [
+        # (bid, fiscal_year, bu_id, amount, currency, status, approved_by)
+        # FY2026 allocations
+        (_uid(19, 1), 2026, None,           1800000, "USD", "APPROVED", JOHN),
+        (_uid(19, 2), 2026, BU_ENERGY,       650000, "USD", "APPROVED", JOHN),
+        (_uid(19, 3), 2026, BU_COMMODITIES,  450000, "USD", "DRAFT",    None),
+        (_uid(19, 6), 2026, BU_RISK,         120000, "USD", "LOCKED",   JOHN),   # LOCKED — no further changes
+        # FY2025 historical allocations (enables year-over-year comparison in budget page)
+        (_uid(19, 4), 2025, None,           1700000, "USD", "APPROVED", JOHN),
+        (_uid(19, 5), 2025, BU_ENERGY,       600000, "USD", "APPROVED", JOHN),
+    ]
+    for (bid, fy, bu_id, amount, currency, status, approved_by) in rows:
+        bu_sql       = f"'{bu_id}'" if bu_id       else "NULL"
+        approved_sql = f"'{approved_by}'" if approved_by else "NULL"
+        approved_at_sql = "NOW()" if approved_by else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO budget_allocations (
+                budget_id, tenant_id, fiscal_year,
+                business_unit_id, budget_amount, currency_code,
+                budget_status, approved_by, approved_at,
+                created_at, updated_at
+            ) VALUES (
+                '{bid}', '{T}', {fy},
+                {bu_sql}, {amount}, :currency,
+                :status, {approved_sql}, {approved_at_sql},
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"currency": currency, "status": status})
+
+
+def _seed_overlap_analyses(conn, products: dict) -> None:
+    bbg_term   = products["Bloomberg/Bloomberg Terminal"]
+    platts_oil = products["Platts/Platts Oil Price Assessment"]
+    spg        = products["S&P Global/S&P Global Market Intelligence"]
+    kpler      = products["Kpler/Kpler Commodities Tracker"]
+    argus      = products["Argus Media/Argus Crude Report"]
+    wmac       = products["Wood Mackenzie/Wood Mackenzie Lens"]
+    icis       = products["ICIS/ICIS Chemical Business"]
+
+    rows = [
+        # (ovl_id, prod_a, prod_b, sub_a, sub_b, comm_pct, geo_pct, dt_pct, composite, severity,
+        #  combined_cost, sav_low, sav_high, currency, is_excluded, exclusion_reason, exclusion_reason_type)
+        (OVL_BBG_PLATTS,   bbg_term,  platts_oil, SUB_BBG_TERM,   SUB_PLATTS_OIL,
+         72.0, 68.0, 55.0, 66.5, "HIGH",     420000, 60000, 90000,  "USD", False, None, None),
+        (OVL_SPG_KPLER,    spg,       kpler,      SUB_SPG,         SUB_KPLER,
+         55.0, 48.0, 42.0, 49.7, "MEDIUM",   375000, 30000, 60000,  "USD", True,
+         "S&P Global MI covers company fundamentals and credit; Kpler covers physical commodity flows. "
+         "Different user groups with no functional overlap in daily workflows.",
+         "DIFFERENT_USER_GROUPS"),
+        (OVL_PLATTS_ARGUS, platts_oil, argus,     SUB_PLATTS_OIL, SUB_ARGUS,
+         85.0, 78.0, 65.0, 77.5, "CRITICAL", 205000, 80000, 110000, "USD", False, None, None),
+        (OVL_WMAC_ICIS,    wmac,      icis,       SUB_WMAC,        SUB_ICIS,
+         22.0, 18.0, 20.0, 20.3, "LOW",      295000,  8000, 20000,  "USD", False, None, None),
+    ]
+    for (oid, pa, pb, sa, sb, comm, geo, dt, comp, severity,
+         combined, sav_lo, sav_hi, currency, is_excluded,
+         excl_reason, excl_type) in rows:
+        excl_reason_sql = ":excl_reason" if excl_reason else "NULL"
+        excl_type_sql   = f"'{excl_type}'" if excl_type else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO overlap_analyses (
+                overlap_id, tenant_id, product_a_id, product_b_id,
+                subscription_a_id, subscription_b_id,
+                commodity_overlap_pct, geography_overlap_pct, datatype_overlap_pct,
+                composite_overlap_score, overlap_severity,
+                combined_annual_cost, potential_savings_low, potential_savings_high,
+                is_excluded, exclusion_reason, exclusion_reason_type,
+                currency_code, last_computed_at, created_at, updated_at
+            ) VALUES (
+                '{oid}', '{T}', CAST(:pa AS uuid), CAST(:pb AS uuid),
+                '{sa}', '{sb}',
+                {comm}, {geo}, {dt},
+                {comp}, :severity,
+                {combined}, {sav_lo}, {sav_hi},
+                {str(is_excluded).lower()}, {excl_reason_sql}, {excl_type_sql},
+                :currency, NOW(), NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"pa": pa, "pb": pb, "severity": severity, "currency": currency,
+               "excl_reason": excl_reason})
+
+
+def _seed_overlap_coverage_details(conn) -> None:
+    # Crude oil overlap details for BBG vs Platts
+    crude_item = _uid(99, 1)   # placeholder — real item_id from taxonomy, ok for demo
+    rows = [
+        (_uid(25, 1), OVL_BBG_PLATTS,   "COMMODITY", crude_item,
+         "Crude Oil (Dated Brent)", "DEEP", "COMPREHENSIVE", "B_DEEPER"),
+        (_uid(25, 2), OVL_BBG_PLATTS,   "GEOGRAPHY", _uid(99, 2),
+         "North Sea", "STANDARD", "STANDARD", "EQUAL"),
+        (_uid(25, 3), OVL_PLATTS_ARGUS, "COMMODITY", crude_item,
+         "Crude Oil (Dated Brent)", "COMPREHENSIVE", "DEEP", "A_DEEPER"),
+        (_uid(25, 4), OVL_PLATTS_ARGUS, "COMMODITY", _uid(99, 3),
+         "Crude Oil (WTI)", "STANDARD", "STANDARD", "EQUAL"),
+        (_uid(25, 5), OVL_SPG_KPLER,    "COMMODITY", _uid(99, 4),
+         "LNG Flows", "STANDARD", "DEEP", "B_DEEPER"),
+        (_uid(25, 6), OVL_SPG_KPLER,    "GEOGRAPHY", _uid(99, 5),
+         "Asia-Pacific", "STANDARD", "STANDARD", "EQUAL"),
+        (_uid(25, 7), OVL_WMAC_ICIS,    "COMMODITY", _uid(99, 6),
+         "LNG & Gas Liquids", "STANDARD", "STANDARD", "EQUAL"),
+        (_uid(25, 8), OVL_WMAC_ICIS,    "COMMODITY", _uid(99, 7),
+         "Petrochemicals", "DEEP", "STANDARD", "A_DEEPER"),
+    ]
+    for (did, ovl_id, dim, item_id, item_name, depth_a, depth_b, comparison) in rows:
+        conn.execute(text(f"""
+            INSERT INTO overlap_coverage_details (
+                detail_id, overlap_id, dimension, item_id, item_name,
+                depth_product_a, depth_product_b, depth_comparison,
+                created_at, updated_at
+            ) VALUES (
+                '{did}', '{ovl_id}', :dim, '{item_id}', :item_name,
+                :depth_a, :depth_b, :comparison,
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"dim": dim, "item_name": item_name,
+               "depth_a": depth_a, "depth_b": depth_b, "comparison": comparison})
+
+
+def _seed_overlap_clusters(conn) -> None:
+    # BBG Terminal + Platts Oil + Argus crude oil cluster
+    coverage = json.dumps({
+        SUB_BBG_TERM:    ["global_oilseed", "fx_rates"],
+        SUB_PLATTS_OIL:  ["dated_brent"],
+        SUB_ARGUS:       ["wti_crude"],
+    })
+    conn.execute(text(f"""
+        INSERT INTO overlap_clusters (
+            cluster_id, tenant_id, cluster_name,
+            cluster_commodity_ids, subscription_ids,
+            unique_coverage_by_subscription,
+            full_redundancy_pct, partial_redundancy_pct,
+            total_combined_cost, minimum_cost_to_maintain_coverage,
+            currency_code, computed_at, created_at, updated_at
+        ) VALUES (
+            '{_uid(22, 1)}', '{T}', 'Crude Oil Pricing Cluster',
+            ARRAY['{_uid(99,1)}', '{_uid(99,3)}']::uuid[],
+            ARRAY['{SUB_BBG_TERM}', '{SUB_PLATTS_OIL}', '{SUB_ARGUS}']::uuid[],
+            :coverage,
+            45.50, 32.20,
+            505000, 385000,
+            'USD', NOW(), NOW(), NOW()
+        ) ON CONFLICT DO NOTHING
+    """), {"coverage": coverage})
+
+
+def _seed_optimisation_scenarios(conn) -> None:
+    # Scenario 1 — UNDER_REVIEW: Platts consolidation (existing)
+    conn.execute(text(f"""
+        INSERT INTO optimisation_scenarios (
+            scenario_id, tenant_id, scenario_name, scenario_description,
+            scenario_status, scenario_type, created_by,
+            current_annual_cost, projected_annual_cost, estimated_annual_savings,
+            savings_confidence, implementation_risk, implementation_notes,
+            currency_code, created_at, updated_at
+        ) VALUES (
+            '{SCEN_PLATTS}', '{T}',
+            'Platts Replacement — Consolidate onto BBG Terminal + Argus',
+            'Bloomberg Terminal now covers ~80% of Platts crude oil use cases. '
+            'Argus covers the remaining dated Brent assessment. '
+            'Non-renewing both Platts subscriptions saves $180K/year.',
+            'UNDER_REVIEW', 'VENDOR_CONSOLIDATION', '{DAVID}',
+            1285000, 1105000, 180000,
+            'ESTIMATED', 'MEDIUM',
+            'Energy Desk to validate: (1) ISDA contract references — Platts Brent benchmark may need '
+            'amendment. (2) Gas desk has no current Argus coverage for TTF/NBP gas benchmarks.',
+            'USD', NOW(), NOW()
+        ) ON CONFLICT DO NOTHING
+    """))
+
+    # Scenario 2 — DRAFT: Reduce S&P Global seat count 20 → 15
+    conn.execute(text(f"""
+        INSERT INTO optimisation_scenarios (
+            scenario_id, tenant_id, scenario_name, scenario_description,
+            scenario_status, scenario_type, created_by,
+            current_annual_cost, projected_annual_cost, estimated_annual_savings,
+            savings_confidence, implementation_risk, implementation_notes,
+            currency_code, created_at, updated_at
+        ) VALUES (
+            '{SCEN_SPG_SEATS}', '{T}',
+            'S&P Global Seat Reduction — 20 to 15 Users',
+            'Attestation data shows 3 of 20 S&P Global MI users have not logged in for 90+ days. '
+            'Reducing to 15 seats saves 5 × $14,000 = $70,000/year at renewal.',
+            'DRAFT', 'SEAT_REDUCTION', '{EMILY}',
+            280000, 210000, 70000,
+            'ESTIMATED', 'LOW',
+            'Confirm inactive users with David Chen before submitting. Check if any seasonal access pattern.',
+            'USD', NOW(), NOW()
+        ) ON CONFLICT DO NOTHING
+    """))
+
+    # Scenario 4 — IMPLEMENTED: ICIS seat reduction 5→3 (realised savings)
+    conn.execute(text(f"""
+        INSERT INTO optimisation_scenarios (
+            scenario_id, tenant_id, scenario_name, scenario_description,
+            scenario_status, scenario_type, created_by,
+            current_annual_cost, projected_annual_cost, estimated_annual_savings,
+            savings_confidence, implementation_risk, implementation_notes,
+            currency_code, created_at, updated_at
+        ) VALUES (
+            '{SCEN_ICIS_SEATS}', '{T}',
+            'ICIS Seat Reduction — 5 to 3 Users',
+            'Attestation data confirmed 2 of 5 ICIS Chemical Business users had not logged in for '
+            '6+ months. Seat count reduced from 5 to 3 at renewal, saving $32,550/year (EUR converted at 1.085).',
+            'IMPLEMENTED', 'SEAT_REDUCTION', '{EMILY}',
+            81375, 48825, 32550,
+            'VALIDATED', 'LOW',
+            'Implemented at Aug 2025 renewal. Confirmed with Metals Desk — 2 removed users '
+            'transferred to read-only ICIS newsletter access at no charge.',
+            'USD', '2025-06-01 00:00:00+00', '2025-09-01 00:00:00+00'
+        ) ON CONFLICT DO NOTHING
+    """))
+
+    # Scenario 3 — APPROVED: Bloomberg renewal renegotiation
+    conn.execute(text(f"""
+        INSERT INTO optimisation_scenarios (
+            scenario_id, tenant_id, scenario_name, scenario_description,
+            scenario_status, scenario_type, created_by,
+            current_annual_cost, projected_annual_cost, estimated_annual_savings,
+            savings_confidence, implementation_risk, implementation_notes,
+            currency_code, created_at, updated_at
+        ) VALUES (
+            '{SCEN_BBG_RENEG}', '{T}',
+            'Bloomberg Terminal Renewal — 10% Discount Target',
+            'BATNA: Refinitiv Eikon PoC completed Q3 2025 — viable alternative for 8 of 15 seats. '
+            'Benchmark data shows GETC paying 5% above median. Target 10% discount at Dec 2026 renewal.',
+            'APPROVED', 'CONTRACT_RENEGOTIATION', '{DAVID}',
+            300000, 270000, 30000,
+            'ESTIMATED', 'LOW',
+            'James Wu (Bloomberg AM) confirmed approval authority up to 10% without escalation. '
+            'Present Refinitiv PoC results as opening leverage.',
+            'USD', '2025-10-01 00:00:00+00', '2025-10-10 00:00:00+00'
+        ) ON CONFLICT DO NOTHING
+    """))
+
+
+def _seed_scenario_actions(conn) -> None:
+    rows = [
+        # (aid, scen_id, atype, sid, curr_cost, prop_cost, savings, curr_seats, prop_seats,
+        #  notes, currency, status, actual_savings, implemented_date)
+        (_uid(26, 1), SCEN_PLATTS,    "CANCEL_SUBSCRIPTION", SUB_PLATTS_OIL,
+         120000, 0, 120000, None, None,
+         "Energy Desk — replace with BBG Terminal crude oil page + Argus", "USD", "PENDING",
+         None, None),
+        (_uid(26, 2), SCEN_PLATTS,    "CANCEL_SUBSCRIPTION", SUB_PLATTS_GAS,
+          60000, 0,  60000, None, None,
+         "Metals Desk — natural gas benchmark coverage review needed first", "USD", "PENDING",
+         None, None),
+        (_uid(26, 3), SCEN_SPG_SEATS, "REDUCE_SEATS",        SUB_SPG,
+         280000, 210000, 70000, 20, 15,
+         "Reduce to 15 seats — 3 inactive users identified by Q1 attestation", "USD", "PENDING",
+         None, None),
+        (_uid(26, 4), SCEN_BBG_RENEG, "RENEGOTIATE_PRICE",   SUB_BBG_TERM,
+         300000, 270000, 30000, None, None,
+         "Target 10% discount at Dec 2026 renewal — present Refinitiv Eikon PoC as BATNA", "USD", "IN_PROGRESS",
+         None, None),
+        # IMPLEMENTED action — actual_savings shows $30,380 realised (vs $32,550 estimated; minor variance)
+        # Amounts converted from EUR at 1.085 to match GETC reporting_currency (USD) per Rule 4.
+        (_uid(26, 5), SCEN_ICIS_SEATS, "REDUCE_SEATS",       SUB_ICIS,
+          81375,  48825, 32550, 5, 3,
+         "Reduced ICIS Chemical Business from 5 to 3 seats at Aug 2025 renewal.", "USD", "COMPLETED",
+         30380, "2025-09-01"),
+    ]
+    for (aid, scen_id, atype, sid, curr_cost, prop_cost, savings,
+         curr_seats, prop_seats, notes, currency, status,
+         actual_savings, implemented_date) in rows:
+        curr_seats_sql    = str(curr_seats)    if curr_seats    is not None else "NULL"
+        prop_seats_sql    = str(prop_seats)    if prop_seats    is not None else "NULL"
+        actual_sav_sql    = str(actual_savings) if actual_savings is not None else "NULL"
+        impl_date_sql     = f"'{implemented_date}'" if implemented_date else "NULL"
+        impl_by_sql       = f"'{EMILY}'" if implemented_date else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO scenario_actions (
+                action_id, tenant_id, scenario_id, action_type, subscription_id,
+                current_cost, proposed_cost, savings_amount,
+                current_seats, proposed_seats,
+                action_notes, action_status, currency_code,
+                actual_savings, implemented_date, implemented_by,
+                created_at, updated_at
+            ) VALUES (
+                '{aid}', '{T}', '{scen_id}', :atype, '{sid}',
+                {curr_cost}, {prop_cost}, {savings},
+                {curr_seats_sql}, {prop_seats_sql},
+                :notes, :status, :currency,
+                {actual_sav_sql}, {impl_date_sql}, {impl_by_sql},
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"atype": atype, "notes": notes, "currency": currency, "status": status})
+
+
+def _seed_negotiation_playbooks(conn) -> None:
+    steps_renewal = json.dumps([
+        {"step_order": 1, "action": "Compile usage metrics and benchmark comparison", "days_before_expiry": 120},
+        {"step_order": 2, "action": "Issue RFI to 2 alternative vendors", "days_before_expiry": 90},
+        {"step_order": 3, "action": "Present competitive alternatives to vendor AM", "days_before_expiry": 60},
+        {"step_order": 4, "action": "Request best-and-final offer", "days_before_expiry": 45},
+        {"step_order": 5, "action": "Escalate to sales director if >10% uplift proposed", "days_before_expiry": 30},
+    ])
+    steps_competitive = json.dumps([
+        {"step_order": 1, "action": "Identify minimum 2 qualified alternatives", "days_before_expiry": 150},
+        {"step_order": 2, "action": "Run parallel PoC with primary alternative", "days_before_expiry": 120},
+        {"step_order": 3, "action": "Present PoC results to incumbent — trigger price war", "days_before_expiry": 60},
+        {"step_order": 4, "action": "Evaluate transition costs (data migration, retraining)", "days_before_expiry": 45},
+    ])
+    conn.execute(text(f"""
+        INSERT INTO negotiation_playbooks (
+            playbook_id, tenant_id, vendor_id, scenario_type, playbook_name,
+            description, is_template, steps, is_active, created_at, updated_at
+        ) VALUES
+        (
+            '{PB_RENEWAL}', '{T}', NULL, 'CONTRACT_RENEGOTIATION',
+            'Standard Renewal Playbook',
+            'Default playbook for all annual renewals — 5-step process from 4 months out.',
+            true, :steps_renewal, true, NOW(), NOW()
+        ),
+        (
+            '{PB_COMPET}', '{T}', NULL, 'PRODUCT_SUBSTITUTION',
+            'Competitive Bid Playbook',
+            'Use when vendor proposes >7% uplift — run parallel PoC to generate leverage.',
+            true, :steps_competitive, true, NOW(), NOW()
+        )
+        ON CONFLICT DO NOTHING
+    """), {"steps_renewal": steps_renewal, "steps_competitive": steps_competitive})
+
+
+def _seed_negotiation_outcomes(conn, vendors: dict) -> None:
+    rows = [
+        # (oid, ctr_id, vname, year, start_pos, target, final, disc_ask, disc_list,
+        #  tactics, concessions, duration, batna, rating, conductor, playbook)
+        (_uid(27, 1), CTR_BBG, "Bloomberg", 2023,
+         320000, 285000, 285000, 10.94, 20.00,
+         ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"], "Extended support contract to 3 years.",
+         45, "MODERATE", "GOOD", DAVID, PB_RENEWAL),
+        (_uid(27, 2), CTR_SPG, "S&P Global", 2024,
+         290000, 265000, 265000,  8.62, 12.50,
+         ["ALTERNATIVE_PRESENTED", "SEAT_REDUCTION"], "Added ESG module at no extra charge.",
+         30, "MODERATE", "GOOD", EMILY, PB_RENEWAL),
+        (_uid(27, 3), CTR_PLATTS, "Platts", 2023,
+         115000, 110000, 112000,  2.61,  5.00,
+         ["VOLUME_COMMITMENT"], "No concessions from vendor.",
+         20, "WEAK", "ACCEPTABLE", EMILY, None),
+        (_uid(27, 4), CTR_WMAC, "Wood Mackenzie", 2024,
+         235000, 220000, 220000,  6.38, 17.00,
+         ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"],
+         "Added LNG module at no extra charge for Year 1.",
+         35, "MODERATE", "GOOD", EMILY, PB_RENEWAL),
+        (_uid(27, 5), CTR_ARGUS, "Argus Media", 2024,
+          92000,  85000,  85000,  7.61, 15.00,
+         ["REDUCE_SEATS"], "No additional concessions from Argus.",
+         14, "WEAK", "ACCEPTABLE", EMILY, None),
+    ]
+    for (oid, ctr_id, vname, year, start, target, final, disc_ask, disc_list,
+         tactics, concessions, duration, batna, rating, conductor, pb) in rows:
+        vid = vendors[vname]
+        pb_sql = f"'{pb}'" if pb else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO negotiation_outcomes (
+                outcome_id, tenant_id, contract_id, vendor_id, negotiation_year,
+                starting_position, target_position, final_outcome,
+                discount_from_ask_pct, discount_from_list_pct,
+                tactics_used, vendor_concessions, duration_days,
+                batna_strength_at_start, outcome_rating,
+                conducted_by, playbook_id, currency_code,
+                created_at, updated_at
+            ) VALUES (
+                '{oid}', '{T}', '{ctr_id}', CAST(:vid AS uuid), {year},
+                {start}, {target}, {final},
+                {disc_ask}, {disc_list},
+                :tactics, :concessions, {duration},
+                :batna, :rating,
+                '{conductor}', {pb_sql}, 'USD',
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"vid": vid, "tactics": tactics, "concessions": concessions,
+               "batna": batna, "rating": rating})
+
+
+def _seed_negotiation_events(conn) -> None:
+    rows = [
+        # (eid, ctr_id, etype, edate, conductor, contact_id,
+        #  vendor_ask, our_target, agreed, disc_pct, leverage, outcome, notes, currency, linked_scenario_id)
+        (_uid(28, 1), CTR_PLATTS, "INITIAL_OFFER",      "2026-01-15",
+         EMILY, CONTACT_PLATTS_AM, 196000, 160000, None,   None,
+         ["SEAT_REDUCTION"], None,
+         "Platts proposed 9% uplift citing CPI. We countered with usage data showing 50% utilisation.",
+         "USD", None),
+        (_uid(28, 2), CTR_PLATTS, "COUNTER_OFFER",      "2026-02-10",
+         EMILY, CONTACT_PLATTS_AM, 192000, 165000, None,   None,
+         ["ALTERNATIVE_PRESENTED"], None,
+         "Presented Argus Crude Report as direct substitute. Vendor softened but not enough.",
+         "USD", None),
+        (_uid(28, 3), CTR_PLATTS, "INTENT_TO_NOT_RENEW", "2026-03-05",
+         DAVID, CONTACT_PLATTS_AM, None,   None,   None,   None,
+         ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"], None,
+         "Formally notified vendor of non-renewal intent pending Energy Desk validation of BBG+Argus coverage.",
+         "USD", None),
+        # Bloomberg — initial offer linked to the APPROVED renegotiation scenario
+        (_uid(28, 4), CTR_BBG,   "INITIAL_OFFER",      "2025-09-20",
+         DAVID, CONTACT_BBG_AM,   490000, 450000, None,   None,
+         ["VOLUME_COMMITMENT"], None,
+         "Bloomberg proposed 4% uplift. We pre-presented usage metrics and committed to 3-year term.",
+         "USD", SCEN_BBG_RENEG),
+        # S&P Global 2024 — concluded negotiation (demonstrates FINAL_AGREEMENT event with agreed_amount)
+        (_uid(28, 5), CTR_SPG,   "FINAL_AGREEMENT",    "2024-01-10",
+         EMILY, _uid(29, 4),      290000, 265000, 265000, 8.62,
+         ["ALTERNATIVE_PRESENTED", "REDUCE_SEATS"], "GOOD",
+         "S&P Global agreed 8.6% discount from initial ask. Added ESG module at no extra charge for Year 1.",
+         "USD", None),
+    ]
+    for (eid, ctr_id, etype, edate, conductor, contact_id,
+         vendor_ask, our_target, agreed, disc_pct,
+         leverage, outcome, notes, currency, linked_scen) in rows:
+        vendor_ask_sql = str(vendor_ask) if vendor_ask is not None else "NULL"
+        our_target_sql = str(our_target) if our_target is not None else "NULL"
+        agreed_sql     = str(agreed)     if agreed     is not None else "NULL"
+        disc_sql       = str(disc_pct)   if disc_pct   is not None else "NULL"
+        outcome_sql    = f"'{outcome}'"  if outcome    else "NULL"
+        linked_sql     = f"'{linked_scen}'" if linked_scen else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO negotiation_events (
+                event_id, tenant_id, contract_id, event_type, event_date,
+                conducted_by, vendor_contact_id,
+                vendor_initial_ask, our_target, agreed_amount,
+                discount_achieved_pct, leverage_used,
+                outcome_assessment, notes, currency_code,
+                linked_scenario_id,
+                created_at, updated_at
+            ) VALUES (
+                '{eid}', '{T}', '{ctr_id}', :etype, :edate,
+                '{conductor}', '{contact_id}',
+                {vendor_ask_sql}, {our_target_sql}, {agreed_sql},
+                {disc_sql}, :leverage,
+                {outcome_sql}, :notes, :currency,
+                {linked_sql},
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"etype": etype, "edate": edate, "leverage": leverage,
+               "notes": notes, "currency": currency})
+
+
+def _seed_approval_chains(conn) -> None:
+    steps_two = json.dumps([
+        {"step_order": 1, "approver_role": "PROCUREMENT_MANAGER", "is_required": True},
+        {"step_order": 2, "approver_role": "FINANCE_REVIEWER",    "is_required": True},
+    ])
+    steps_one = json.dumps([
+        {"step_order": 1, "approver_role": "FINANCE_REVIEWER", "is_required": True},
+    ])
+    conn.execute(text(f"""
+        INSERT INTO approval_chains (
+            chain_id, tenant_id, chain_name, entity_type,
+            value_threshold_min, is_active, steps, threshold_currency,
+            created_at, updated_at
+        ) VALUES
+        ('{CHAIN_SCENARIO}', '{T}', 'Scenario Approval — High Value', 'SCENARIO',
+         100000, true, :steps_two, 'USD', NOW(), NOW()),
+        ('{CHAIN_BUDGET}',   '{T}', 'Budget Approval',                 'BUDGET',
+         0,      true, :steps_one, 'USD', NOW(), NOW()),
+        ('{CHAIN_CONTRACT}', '{T}', 'Contract Renewal Approval',       'CONTRACT',
+         50000,  true, :steps_two, 'USD', NOW(), NOW())
+        ON CONFLICT DO NOTHING
+    """), {"steps_two": steps_two, "steps_one": steps_one})
+
+
+def _seed_approval_requests(conn) -> None:
+    conn.execute(text(f"""
+        INSERT INTO approval_requests (
+            request_id, tenant_id, chain_id, entity_type, entity_id,
+            requested_by, current_step, overall_status, submitted_at,
+            created_at, updated_at
+        ) VALUES
+        ('{REQ_SCENARIO}',  '{T}', '{CHAIN_SCENARIO}', 'SCENARIO', '{SCEN_PLATTS}',
+         '{EMILY}', 1, 'IN_PROGRESS', NOW(), NOW(), NOW()),
+        ('{REQ_BUDGET}',    '{T}', '{CHAIN_BUDGET}',   'BUDGET',   '{_uid(19,1)}',
+         '{DAVID}', 1, 'APPROVED',    '2025-11-01 00:00:00+00', NOW(), NOW()),
+        ('{REQ_SCENARIO2}', '{T}', '{CHAIN_SCENARIO}', 'SCENARIO', '{SCEN_BBG_RENEG}',
+         '{EMILY}', 2, 'APPROVED',    '2025-10-01 00:00:00+00', NOW(), NOW()),
+        ('{REQ_CONTRACT}',  '{T}', '{CHAIN_CONTRACT}', 'CONTRACT', '{CTR_PLATTS}',
+         '{EMILY}', 2, 'IN_PROGRESS', '2026-03-20 09:00:00+00', NOW(), NOW()),
+        -- PENDING: S&P Global seat reduction scenario awaiting first approver
+        ('{REQ_PENDING}',   '{T}', '{CHAIN_SCENARIO}', 'SCENARIO', '{SCEN_SPG_SEATS}',
+         '{EMILY}', 1, 'PENDING',     '2026-03-25 14:00:00+00', NOW(), NOW()),
+        -- REJECTED: FY2025 budget amendment rejected at Finance step
+        ('{REQ_REJECTED}',  '{T}', '{CHAIN_BUDGET}',   'BUDGET',   '{_uid(19,3)}',
+         '{DAVID}', 1, 'REJECTED',    '2025-08-01 09:00:00+00', NOW(), NOW())
+        ON CONFLICT DO NOTHING
+    """))
+
+
+def _seed_approval_decisions(conn) -> None:
+    conn.execute(text(f"""
+        INSERT INTO approval_decisions (
+            decision_id, tenant_id, request_id, step_order,
+            approver_id, decision, comments, decided_at,
+            created_at, updated_at
+        ) VALUES
+        ('{_uid(33, 1)}', '{T}', '{REQ_BUDGET}',    1,
+         '{JOHN}',  'APPROVED',
+         'FY2026 data budget approved. Company-wide allocation locked.',
+         '2025-11-05 00:00:00+00', NOW(), NOW()),
+        ('{_uid(33, 2)}', '{T}', '{REQ_SCENARIO}',  1,
+         '{DAVID}', 'APPROVED',
+         'Scenario approved at procurement level. Pending finance sign-off.',
+         NOW(), NOW(), NOW()),
+        ('{_uid(33, 3)}', '{T}', '{REQ_SCENARIO2}', 1,
+         '{DAVID}', 'APPROVED',
+         'Bloomberg renewal strategy approved at procurement level.',
+         '2025-10-05 00:00:00+00', NOW(), NOW()),
+        ('{_uid(33, 4)}', '{T}', '{REQ_SCENARIO2}', 2,
+         '{JOHN}',  'APPROVED',
+         'Approved. Bloomberg is mission-critical; 10% discount target is achievable based on benchmark data.',
+         '2025-10-10 00:00:00+00', NOW(), NOW()),
+        ('{_uid(33, 5)}', '{T}', '{REQ_CONTRACT}',  1,
+         '{DAVID}', 'APPROVED',
+         'Platts renewal approved at procurement level. Recommending non-renewal pending Energy Desk validation.',
+         '2026-03-21 00:00:00+00', NOW(), NOW()),
+        -- REJECTED decision for REQ_REJECTED (FY2025 budget amendment)
+        ('{_uid(33, 6)}', '{T}', '{REQ_REJECTED}',  1,
+         '{JOHN}',  'REJECTED',
+         'FY2025 budget amendment rejected. Global Commodities BU already at 105% of approved budget. '
+         'Resubmit at FY2026 planning cycle with full business case.',
+         '2025-08-05 00:00:00+00', NOW(), NOW())
+        ON CONFLICT DO NOTHING
+    """))
+
+
+def _seed_attestation_campaigns(conn) -> None:
+    sub_array = f"ARRAY['{SUB_BBG_TERM}', '{SUB_PLATTS_OIL}', '{SUB_SPG}']::varchar[]"
+    sub_prerenew = f"ARRAY['{SUB_PLATTS_OIL}', '{SUB_PLATTS_GAS}', '{SUB_ARGUS}']::varchar[]"
+    bu_array = f"ARRAY['{BU_ENERGY}', '{BU_COMMODITIES}']::varchar[]"
+    conn.execute(text(f"""
+        INSERT INTO attestation_campaigns (
+            campaign_id, tenant_id, campaign_name, campaign_type,
+            created_by, target_subscriptions, target_business_units,
+            due_date, status, response_count, total_recipients,
+            notes, activated_at, created_at, updated_at
+        ) VALUES
+        (
+            '{CAMP_Q1}', '{T}', 'Q1 2026 Quarterly Usage Review',
+            'QUARTERLY_REVIEW', '{DAVID}',
+            {sub_array}, {bu_array},
+            '2026-04-15', 'ACTIVE', 3, 6,
+            'Quarterly usage attestation for core Bloomberg and S&P Global subscriptions.',
+            '2026-03-01 09:00:00+00', NOW(), NOW()
+        ),
+        (
+            '{CAMP_PRERENEW}', '{T}', 'Platts & Argus Pre-Renewal Attestation',
+            'PRE_RENEWAL', '{EMILY}',
+            {sub_prerenew}, NULL,
+            '2026-04-01', 'ACTIVE', 2, 5,
+            'Pre-renewal attestation for Platts and Argus ahead of May 2026 contract expiry.',
+            '2026-03-10 09:00:00+00', NOW(), NOW()
+        ),
+        (
+            '{CAMP_DRAFT}', '{T}', 'Wood Mackenzie & Kpler Annual Value Review',
+            'AD_HOC', '{DAVID}',
+            ARRAY['{SUB_WMAC}', '{SUB_KPLER}']::varchar[], ARRAY['{BU_COMMODITIES}', '{BU_ENERGY}']::varchar[],
+            '2026-05-01', 'DRAFT', 0, 0,
+            'Ad-hoc attestation to validate continued business justification for WoodMac and Kpler ahead of budget planning.',
+            NULL, NOW(), NOW()
+        ),
+        -- CLOSED campaign — Q4 2025 review (100% completion, demonstrates lifecycle end-state)
+        (
+            '{CAMP_CLOSED}', '{T}', 'Q4 2025 Bloomberg & Platts Usage Review',
+            'QUARTERLY_REVIEW', '{DAVID}',
+            ARRAY['{SUB_BBG_TERM}', '{SUB_PLATTS_OIL}']::varchar[],
+            ARRAY['{BU_ENERGY}']::varchar[],
+            '2025-12-15', 'CLOSED', 4, 4,
+            'Q4 2025 quarterly usage attestation. All 4 recipients responded. Results fed into Platts non-renewal decision.',
+            '2025-11-15 09:00:00+00', NOW(), NOW()
+        )
+        ON CONFLICT DO NOTHING
+    """))
+
+
+def _seed_attestation_responses(conn) -> None:
+    rows = [
+        # (resp_id, camp_id, sub_id, respondent, freq, criticality, recommendation, comments)
+        (_uid(34, 1), CAMP_Q1, SUB_BBG_TERM, DAVID,
+         "DAILY",   "MISSION_CRITICAL", "RENEW",
+         "Bloomberg Terminal is essential for daily P&L, cannot operate without it."),
+        (_uid(34, 2), CAMP_Q1, SUB_BBG_TERM, MIKE,
+         "DAILY",   "MISSION_CRITICAL", "RENEW",
+         "Use it every day for crude pricing and FX. Core to trading workflow."),
+        (_uid(34, 3), CAMP_Q1, SUB_PLATTS_OIL, EMILY,
+         "WEEKLY",  "IMPORTANT",        "RENEGOTIATE",
+         "We use Platts Brent for some contractual benchmarks but Bloomberg covers most of it now."),
+        (_uid(34, 4), CAMP_PRERENEW, SUB_PLATTS_OIL, MIKE,
+         "MONTHLY", "NICE_TO_HAVE",     "CANCEL",
+         "Bloomberg Terminal covers all crude price benchmarks I need. "
+         "Platts feels redundant since the Bloomberg Terminal coverage improved."),
+        (_uid(34, 5), CAMP_PRERENEW, SUB_ARGUS, EMILY,
+         "WEEKLY",  "IMPORTANT",        "RENEGOTIATE",
+         "Argus Crude is valuable but expensive. Need 20%+ discount to justify renewal."),
+        # CAMP_CLOSED — Q4 2025 (all 4 responded; informs the Platts non-renewal decision)
+        (_uid(34, 6), CAMP_CLOSED, SUB_BBG_TERM,   DAVID,
+         "DAILY",  "MISSION_CRITICAL",  "RENEW",
+         "Bloomberg Terminal indispensable. Use it for every trade and pricing decision."),
+        (_uid(34, 7), CAMP_CLOSED, SUB_BBG_TERM,   MIKE,
+         "DAILY",  "MISSION_CRITICAL",  "RENEW",
+         "Cannot function without Bloomberg. Real-time crude prices are essential."),
+        (_uid(34, 8), CAMP_CLOSED, SUB_PLATTS_OIL, EMILY,
+         "WEEKLY", "NICE_TO_HAVE",      "CANCEL",
+         "Bloomberg now covers all our Platts use cases. Recommend non-renewal to save $120K."),
+        (_uid(34, 9), CAMP_CLOSED, SUB_PLATTS_OIL, MIKE,
+         "MONTHLY","NICE_TO_HAVE",      "CANCEL",
+         "Haven't used Platts in 3 months. Bloomberg Terminal covers crude pricing completely."),
+    ]
+    for (rid, cid, sid, respondent, freq, criticality, recommendation, comments) in rows:
+        conn.execute(text(f"""
+            INSERT INTO attestation_responses (
+                response_id, tenant_id, campaign_id, subscription_id,
+                respondent_id, usage_frequency, criticality_assessment,
+                renewal_recommendation, comments, responded_at,
+                created_at, updated_at
+            ) VALUES (
+                '{rid}', '{T}', '{cid}', '{sid}',
+                '{respondent}', :freq, :criticality,
+                :recommendation, :comments, NOW(),
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {"freq": freq, "criticality": criticality,
+               "recommendation": recommendation, "comments": comments})
+
+
+def _seed_attestation_recipients(conn) -> None:
+    """
+    attestation_campaign_recipients.assignment_id is NOT NULL FK →
+    subscription_user_assignments. Must run after _seed_user_assignments.
+
+    CAMP_Q1    (total_recipients=6, response_count=3):
+      responded:     David+BBG, Mike+BBG, Emily+PLATTS_OIL
+      not responded: Emily+BBG, Mike+PLATTS_OIL, David+SPG
+
+    CAMP_PRERENEW (total_recipients=5, response_count=2):
+      responded:     Emily+PLATTS_OIL, Mike+PLATTS_OIL
+      not responded: Emily+PLATTS_GAS, David+ARGUS, Mike+ARGUS
+
+    CAMP_DRAFT has no recipients yet (status=DRAFT, not activated).
+    """
+    now_ts = "NOW()"
+    rows = [
+        # ── CAMP_Q1 ───────────────────────────────────────────────────────────
+        # (recip_id, camp_id,       user_id, assignment_id,       sub_id,          email_sent, responded)
+        (_uid(35, 1), CAMP_Q1, DAVID, ASGN_DAVID_BBG,        SUB_BBG_TERM,    now_ts, now_ts),  # responded ✓ (34-1)
+        (_uid(35, 2), CAMP_Q1, EMILY, ASGN_EMILY_BBG,        SUB_BBG_TERM,    now_ts, None),    # NOT responded
+        (_uid(35, 3), CAMP_Q1, MIKE,  ASGN_MIKE_BBG,         SUB_BBG_TERM,    now_ts, now_ts),  # responded ✓ (34-2)
+        (_uid(35, 6), CAMP_Q1, EMILY, ASGN_EMILY_PLATTS,     SUB_PLATTS_OIL,  now_ts, now_ts),  # responded ✓ (34-3)
+        (_uid(35, 7), CAMP_Q1, MIKE,  ASGN_MIKE_PLATTS,      SUB_PLATTS_OIL,  now_ts, None),    # NOT responded
+        (_uid(35, 8), CAMP_Q1, DAVID, ASGN_DAVID_SPG,        SUB_SPG,         now_ts, None),    # NOT responded
+        # ── CAMP_PRERENEW ─────────────────────────────────────────────────────
+        (_uid(35, 4), CAMP_PRERENEW, EMILY, ASGN_EMILY_PLATTS,     SUB_PLATTS_OIL,  now_ts, now_ts),  # responded ✓ (34-4)
+        (_uid(35, 5), CAMP_PRERENEW, MIKE,  ASGN_MIKE_PLATTS,      SUB_PLATTS_OIL,  now_ts, now_ts),  # responded ✓ (34-5)
+        (_uid(35, 9), CAMP_PRERENEW, EMILY, ASGN_EMILY_PLATTS_GAS, SUB_PLATTS_GAS,  now_ts, None),    # NOT responded
+        (_uid(35,10), CAMP_PRERENEW, DAVID, ASGN_DAVID_ARGUS,      SUB_ARGUS,       now_ts, None),    # NOT responded
+        (_uid(35,11), CAMP_PRERENEW, MIKE,  ASGN_MIKE_ARGUS,       SUB_ARGUS,       now_ts, None),    # NOT responded
+        # ── CAMP_CLOSED — Q4 2025 (all 4 responded = 100% completion) ─────────
+        (_uid(35,12), CAMP_CLOSED, DAVID, ASGN_DAVID_BBG,        SUB_BBG_TERM,    now_ts, now_ts),  # responded ✓ (34-6)
+        (_uid(35,13), CAMP_CLOSED, MIKE,  ASGN_MIKE_BBG,         SUB_BBG_TERM,    now_ts, now_ts),  # responded ✓ (34-7)
+        (_uid(35,14), CAMP_CLOSED, EMILY, ASGN_EMILY_PLATTS,     SUB_PLATTS_OIL,  now_ts, now_ts),  # responded ✓ (34-8)
+        (_uid(35,15), CAMP_CLOSED, MIKE,  ASGN_MIKE_PLATTS,      SUB_PLATTS_OIL,  now_ts, now_ts),  # responded ✓ (34-9)
+    ]
+    for (rid, camp_id, user_id, asgn_id, sub_id, email_sent_at, responded_at) in rows:
+        responded_sql = responded_at if responded_at else "NULL"
+        conn.execute(text(f"""
+            INSERT INTO attestation_campaign_recipients (
+                recipient_id, tenant_id, campaign_id, user_id,
+                assignment_id, subscription_id,
+                email_sent_at, responded_at,
+                created_at, updated_at
+            ) VALUES (
+                '{rid}', '{T}', '{camp_id}', '{user_id}',
+                '{asgn_id}', '{sub_id}',
+                {email_sent_at}, {responded_sql},
+                NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """))
+
+
+# ── Orchestration ─────────────────────────────────────────────────────────────
+
+def run(*, wipe_first: bool = True) -> None:
+    engine = create_engine(DATABASE_URL)
+
+    with engine.begin() as conn:
+        # Superuser (mktintel role) bypass policy covers all RLS-protected tables.
+        # SET LOCAL is belt-and-suspenders for any policy checking the session setting.
+        conn.execute(text(f"SET LOCAL app.current_tenant_id = '{T}'"))
+
+        # Step 0: Catalogue lookup — fail fast if ingestion has not run.
+        vendors, products = _lookup_catalogue(conn)
+        roles = _lookup_roles(conn)
+        print(f"Catalogue: {len(vendors)} vendors, {len(products)} products.")
+        print(f"Roles: {list(roles.keys())}")
+
+        # Step 1: Wipe
+        if wipe_first:
+            _wipe(conn, products)
+            print("Wipe complete.")
+
+        # Step 2: Seed — order matches FK dependency graph (Domain_Analysis_Report.md §1)
+
+        # Tenant tier
+        _seed_tenant(conn)
+        _seed_users(conn, roles)
+        _seed_business_units(conn)
+        _seed_tenant_config(conn)
+
+        # Vendor relationship data (tenant-scoped, no subscription FK)
+        _seed_vendor_contacts(conn, vendors)
+        _seed_vendor_relationship_scores(conn, vendors)
+        _seed_tenant_vendor_notes(conn, vendors)
+
+        # Contracts → subscriptions → cost chains
+        _seed_contracts(conn, vendors)
+        _seed_escalation_terms(conn)
+        _seed_clauses(conn)
+        _seed_subscriptions(conn, products)
+        _seed_cost_histories(conn)
+        _seed_user_assignments(conn)   # must precede attestation_recipients
+        _seed_cost_components(conn)
+        _seed_dependencies(conn)
+        _seed_usage_records(conn)
+        _seed_usage_metrics(conn)       # must follow user_assignments
+
+        # Renewal & budget
+        _seed_renewal_milestones(conn)
+        _seed_spend_forecasts(conn)
+        _seed_budget_allocations(conn)
+
+        # FX + benchmarks
+        _seed_fx_rates(conn)
+        _seed_benchmark_profiles(conn)
+        _seed_benchmark_contributions(conn, products)
+        _seed_benchmark_aggregates(conn, products)
+
+        # Overlap intelligence
+        _seed_overlap_analyses(conn, products)
+        _seed_overlap_coverage_details(conn)  # no tenant_id — must follow analyses
+        _seed_overlap_clusters(conn)
+
+        # Scenarios
+        _seed_optimisation_scenarios(conn)
+        _seed_scenario_actions(conn)
+
+        # Negotiation
+        _seed_negotiation_playbooks(conn)
+        _seed_negotiation_outcomes(conn, vendors)
+        _seed_negotiation_events(conn)   # must follow vendor_contacts
+
+        # Approvals
+        _seed_approval_chains(conn)
+        _seed_approval_requests(conn)    # must follow chains + scenarios
+        _seed_approval_decisions(conn)   # must follow requests
+
+        # Attestations — recipients MUST follow user_assignments
+        _seed_attestation_campaigns(conn)
+        _seed_attestation_responses(conn)
+        _seed_attestation_recipients(conn)  # NOT NULL FK → subscription_user_assignments
+
+        print(f"Seed complete — APP_ENV={APP_ENV} / tenant GETC ({T})")
+
+
+if __name__ == "__main__":
+    run()

@@ -227,6 +227,7 @@ class LeverageTacticStat(ApiResponseModel):
 class LeverageEffectivenessRead(ApiResponseModel):
     """Aggregated leverage tactic effectiveness for a tenant."""
     tenant_id: UUID
+    avg_discount_pct: float | None
     tactics: list[LeverageTacticStat]
 
 

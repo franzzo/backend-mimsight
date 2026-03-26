@@ -206,6 +206,11 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
         return self.subscription.contract.vendor_id
 
     @hybrid_property
+    def contract_id(self) -> uuid.UUID:
+        """Denormalized contract ID via subscription."""
+        return self.subscription.contract_id
+
+    @hybrid_property
     def target_vendor_name(self) -> str | None:
         """Denormalized name of the vendor this CONSOLIDATE_VENDOR action consolidates onto."""
         return self.target_vendor.vendor_name if self.target_vendor else None

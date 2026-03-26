@@ -133,6 +133,7 @@ class ScenarioActionRead(ReadBaseModel):
     tenant_id: UUID
     action_type: ScenarioActionType
     subscription_id: UUID
+    contract_id: UUID
     product_name: str
     vendor_name: str
     vendor_id: UUID

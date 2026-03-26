@@ -121,6 +121,14 @@ class RiskScoreRead(ReadBaseModel):
         False, description="True when current contract discount is below vendor's typical range"
     )
 
+    # Negotiation readiness flags (BE-2)
+    has_negotiation_events: bool = Field(
+        False, description="True when at least one negotiation event exists for this contract"
+    )
+    batna_strength: str | None = Field(
+        None, description="BATNA strength category: STRONG, MODERATE, WEAK, or null if not computed"
+    )
+
 
 # ─── Upcoming Contracts ─────────────────────────────────────────────────────
 

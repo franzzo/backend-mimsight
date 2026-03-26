@@ -9,6 +9,7 @@ from app.core.dependencies import get_current_tenant_session
 from app.core.permissions import get_user_business_unit_filter
 from app.core.security import CurrentUser, get_current_user
 from app.domains.costs.schemas import OptimisationOpportunityRead
+from app.domains.negotiation.schemas import NegotiationEventRead
 from app.domains.scenarios import service
 from app.domains.scenarios import tco_service
 from app.domains.tenants import repository as tenant_repo
@@ -368,3 +369,26 @@ async def get_savings_variance(
         session, scenario_id, current_user
     )
     return SavingsVarianceRead(**result)
+
+
+# ─── Scenario-linked Negotiation Events (BE-1) ──────────────────────────────
+
+
+@scenario_router.get(
+    "/{scenario_id}/negotiation-events",
+    response_model=list[NegotiationEventRead],
+)
+async def list_scenario_negotiation_events(
+    scenario_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return negotiation events linked to a specific scenario."""
+    from app.domains.negotiation import service as neg_service
+
+    events = await neg_service.list_events_for_scenario(
+        session, current_user, scenario_id
+    )
+    return events[offset:offset + limit]

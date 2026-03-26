@@ -539,6 +539,24 @@ async def compute_risk_scores(
     today = date.today()
     results: list[RiskScoreRead] = []
 
+    # BE-2: Batch-load negotiation readiness data to avoid N+1
+    from app.domains.negotiation import repository as neg_repo
+    from app.domains.negotiation import service as neg_service
+    contract_ids = [c.contract_id for c in contracts]
+    neg_event_counts = await neg_repo.count_events_for_contracts_batch(
+        session, current_user.tenant_id, contract_ids
+    )
+    # Compute BATNA strength per contract (lightweight — catch errors to avoid breaking risk scores)
+    # TODO: Refactor compute_batna_score to accept a batch of contract_ids
+    # to avoid N+1 query pattern (each call runs 4-5 queries).
+    batna_strengths: dict[UUID, str] = {}
+    for cid in contract_ids:
+        try:
+            batna = await neg_service.compute_batna_score(session, cid, current_user)
+            batna_strengths[cid] = batna.batna_strength.value if hasattr(batna.batna_strength, 'value') else str(batna.batna_strength)
+        except (EntityNotFound, ValueError, LookupError) as exc:
+            logger.debug("BATNA computation skipped for contract %s: %s", cid, exc)
+
     for contract in contracts:
         days_remaining = (contract.contract_end_date - today).days
         total_users = await repo.get_total_users_for_contract(
@@ -627,6 +645,8 @@ async def compute_risk_scores(
                 negotiation_leverage_notes=procurement_intel.negotiation_leverage_notes if procurement_intel else None,
                 procurement_leverage_notes=procurement_intel.procurement_leverage_notes if procurement_intel else None,
                 discount_optimisation_flag=discount_optimisation_flag,
+                has_negotiation_events=neg_event_counts.get(contract.contract_id, 0) > 0,
+                batna_strength=batna_strengths.get(contract.contract_id),
             )
         )
 

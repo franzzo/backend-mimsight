@@ -210,6 +210,43 @@ async def count_events_for_contract(
     return result.scalar_one()
 
 
+async def get_events_by_scenario_id(
+    session: AsyncSession, tenant_id: UUID, scenario_id: UUID
+) -> list[NegotiationEvent]:
+    """Return all negotiation events linked to a specific scenario."""
+    result = await session.execute(
+        select(NegotiationEvent)
+        .where(
+            NegotiationEvent.tenant_id == tenant_id,
+            NegotiationEvent.linked_scenario_id == scenario_id,
+            NegotiationEvent.deleted_at.is_(None),
+        )
+        .order_by(NegotiationEvent.event_date.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def count_events_for_contracts_batch(
+    session: AsyncSession, tenant_id: UUID, contract_ids: list[UUID]
+) -> dict[UUID, int]:
+    """Return {contract_id: event_count} for a batch of contracts in a single query."""
+    if not contract_ids:
+        return {}
+    result = await session.execute(
+        select(
+            NegotiationEvent.contract_id,
+            func.count().label("cnt"),
+        )
+        .where(
+            NegotiationEvent.tenant_id == tenant_id,
+            NegotiationEvent.contract_id.in_(contract_ids),
+            NegotiationEvent.deleted_at.is_(None),
+        )
+        .group_by(NegotiationEvent.contract_id)
+    )
+    return {row.contract_id: row.cnt for row in result.all()}
+
+
 # ─── NegotiationOutcome ──────────────────────────────────────────────────────
 
 

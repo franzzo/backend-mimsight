@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.negotiation import repository as repo
+from app.domains.tenants.service import get_configuration
 from app.domains.negotiation.models import (
     NegotiationEvent,
     NegotiationOutcome,
@@ -496,6 +497,17 @@ async def instantiate_playbook(
 # ─── NegotiationIntelligenceService ──────────────────────────────────────────
 
 
+async def list_events_for_scenario(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    scenario_id: UUID,
+) -> list[NegotiationEvent]:
+    """Return negotiation events linked to a specific scenario via linked_scenario_id."""
+    return await repo.get_events_by_scenario_id(
+        session, current_user.tenant_id, scenario_id
+    )
+
+
 async def list_events(
     session: AsyncSession,
     current_user: CurrentUser,
@@ -833,6 +845,14 @@ async def compute_batna_score(
             if raw_avg is not None:
                 avg_utilisation_pct = float(raw_avg)
 
+    # Load tenant config for thresholds (getattr fallback until columns exist)
+    config = await get_configuration(session, current_user.tenant_id)
+    switching_cost_cap = float(getattr(config, 'batna_switching_cost_cap', None) or 500_000)
+    utilisation_low_threshold = float(getattr(config, 'batna_utilisation_low_pct', None) or 30.0)
+    utilisation_high_threshold = float(getattr(config, 'batna_utilisation_high_pct', None) or 70.0)
+    strength_strong_threshold = float(getattr(config, 'batna_strength_strong', None) or 55)
+    strength_moderate_threshold = float(getattr(config, 'batna_strength_moderate', None) or 25)
+
     # Score computation (0–100, higher = stronger BATNA)
     score = 0.0
 
@@ -851,8 +871,7 @@ async def compute_batna_score(
 
     # Switching cost penalty (0 to −20 points, capped)
     if total_switching_cost is not None and total_switching_cost > 0:
-        # Treat >500k as maximum penalty
-        penalty = min(float(total_switching_cost) / 500_000 * 20.0, 20.0)
+        penalty = min(float(total_switching_cost) / switching_cost_cap * 20.0, 20.0)
         score -= penalty
 
     # High dependency penalty (−10 points)
@@ -864,18 +883,18 @@ async def compute_batna_score(
     #   >70% utilisation → heavily used, risky to exit   → −10
     #   No data         → neutral (0)
     if avg_utilisation_pct is not None:
-        if avg_utilisation_pct < 30.0:
+        if avg_utilisation_pct < utilisation_low_threshold:
             score += 10.0
-        elif avg_utilisation_pct > 70.0:
+        elif avg_utilisation_pct > utilisation_high_threshold:
             score -= 10.0
 
     # Normalize to 0–100
     score = max(0.0, min(score, 100.0))
 
     # Map to BatnaStrength
-    if score >= 55:
+    if score >= strength_strong_threshold:
         strength = BatnaStrength.STRONG
-    elif score >= 25:
+    elif score >= strength_moderate_threshold:
         strength = BatnaStrength.MODERATE
     else:
         strength = BatnaStrength.WEAK
@@ -946,8 +965,16 @@ async def get_leverage_tactic_effectiveness(
         for tactic, uses in sorted(tactic_uses.items(), key=lambda x: -x[1])
     ]
 
+    discounts = [
+        float(o.discount_from_ask_pct)
+        for o in outcomes
+        if o.discount_from_ask_pct is not None
+    ]
+    avg_discount = round(sum(discounts) / len(discounts), 1) if discounts else None
+
     return LeverageEffectivenessRead(
         tenant_id=current_user.tenant_id,
+        avg_discount_pct=avg_discount,
         tactics=tactic_stats,
     )
 

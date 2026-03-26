@@ -178,16 +178,58 @@ Replace with explicit JOINs in repository or `vendor_service` calls in service.
 
 ---
 
+## Three-Tier Data Architecture (HARD RULE — never violate)
+
+Each tool does exactly one job.  Nothing overlaps.
+
+| Tier | Tool | Owns | Never owns |
+|---|---|---|---|
+| 1 | Alembic migrations | DDL (schema) + **10 bootstrap rows** (8 roles in `roles`, 1 row in `tenants`, 1 row in `user_accounts`) | catalogue data, test data |
+| 2 | Ingestion pipeline | all platform catalogue data (vendors, products, taxonomy, coverage) | schema, test data |
+| 3 | `scripts/seed_test_data.py` | tenant-scope test/demo data — wipe-and-reseed anytime | schema, catalogue data |
+
+**Bootstrap migrations (complete — do not add to this list):**
+
+| Migration | What it seeds | Table(s) |
+|---|---|---|
+| `p31a1b2c3d4e5` | 7 system roles | `roles` |
+| `p32a1b2c3d4e5` | platform tenant + config + admin user | `tenants`, `tenant_configurations`, `user_accounts` |
+| `p33a1b2c3d4e5` | platform admin password hash fix | `user_accounts` |
+| `p34a1b2c3d4e5` | DATA_USER role (8th role) | `roles` |
+
+`p34a1b2c3d4e5` is the **last bootstrap DML migration**.  No future migration may INSERT into `roles`, `tenants`, or `user_accounts`.  If a new system role is ever needed, it gets its own migration following the p31/p34 pattern with `ON CONFLICT (role_name) DO NOTHING`.
+
+**What is forever banned from Alembic migrations:**
+- Vendor / product / taxonomy rows (those go through the ingestion pipeline)
+- Tenant test/demo data (that goes in `scripts/seed_test_data.py`)
+- Any wipe-and-reseed of existing rows (p43 was the last — never again)
+
+**`app/seeds/` is dead.** The directory contains only a tombstone `__init__.py`.  Do not create new files there.  Do not resurrect old scripts.
+
+---
+
 ## Railway Deployment Rules
 
-**Any DB data change (UPDATE/INSERT/DELETE) must be an Alembic migration — never a terminal script.**
-Terminal SQL and Python scripts only touch the local PostgreSQL instance.
-Railway has its own separate database that is never touched by local terminal commands.
+**Schema changes (DDL) must be an Alembic migration — never a terminal script.**
+**Test/demo data seed (DML) must use `scripts/seed_test_data.py` — never an Alembic migration.**
 
-Workflow for every DB fix:
+| Concern | Tool | Why |
+|---|---|---|
+| CREATE TABLE / ALTER TABLE / ADD COLUMN | Alembic migration | Tracked in `alembic_version`, runs automatically on deploy via `start.sh` |
+| INSERT/UPDATE test & demo data | `scripts/seed_test_data.py` | Re-runnable without touching migration chain; wipe-first ensures clean state |
+| Platform catalogue (vendors, products, taxonomy) | Ingestion pipeline | Runtime-managed via API; no migration required after initial bootstrap |
+
+Mixing seed data into migrations causes data gaps across phases and requires migration gymnastics that can corrupt `alembic_version`. Keep the two concerns strictly separate.
+
+Workflow for schema changes:
 1. Create migration in `migrations/versions/` with the next revision ID.
 2. Test locally: `uv run alembic upgrade heads` (verify it applies cleanly or is a no-op).
 3. Commit and push — Railway auto-runs `alembic upgrade heads` via `start.sh` on deploy.
+
+Workflow for test/demo data re-seed:
+- Local: `uv run python scripts/seed_test_data.py`
+- Railway: `railway run python scripts/seed_test_data.py` (no redeploy required)
+- The `APP_ENV` guard in the script prevents accidental runs outside `development`, `staging`, or `demo`.
 
 **Multiple heads:** Always `alembic upgrade heads` (plural) — `head` (singular) fails when multiple heads exist.
 `start.sh` already uses `heads` — never revert it. Merge two heads: `down_revision = ("rev1", "rev2")`.
@@ -226,4 +268,4 @@ pytest                                           # run tests
 ```
 
 ---
-**Last Updated:** 2026-03-17 · **Architecture:** Hybrid Properties + DB Taxonomy (Production)
+**Last Updated:** 2026-03-26 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)
