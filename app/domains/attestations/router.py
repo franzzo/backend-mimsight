@@ -280,6 +280,19 @@ async def sync_campaign_usage(
     return result
 
 
+@attestation_router.delete(
+    "/campaigns/{campaign_id}", response_model=MessageResponse
+)
+async def delete_campaign(
+    campaign_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    await service.delete_campaign(session, campaign_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Campaign deleted")
+
+
 @attestation_router.get(
     "/signal/{subscription_id}", response_model=AttestationSignalRead
 )

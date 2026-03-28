@@ -22,11 +22,17 @@ async def list_campaigns(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[AttestationCampaign], int]:
-    base = select(AttestationCampaign).where(AttestationCampaign.tenant_id == tenant_id)
+    base = select(AttestationCampaign).where(
+        AttestationCampaign.tenant_id == tenant_id,
+        AttestationCampaign.deleted_at.is_(None),
+    )
     count_q = (
         select(func.count())
         .select_from(AttestationCampaign)
-        .where(AttestationCampaign.tenant_id == tenant_id)
+        .where(
+            AttestationCampaign.tenant_id == tenant_id,
+            AttestationCampaign.deleted_at.is_(None),
+        )
     )
     total = (await session.execute(count_q)).scalar_one()
     result = await session.execute(
@@ -40,7 +46,8 @@ async def get_campaign_by_id(
 ) -> AttestationCampaign | None:
     result = await session.execute(
         select(AttestationCampaign).where(
-            AttestationCampaign.campaign_id == campaign_id
+            AttestationCampaign.campaign_id == campaign_id,
+            AttestationCampaign.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()

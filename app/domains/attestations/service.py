@@ -139,6 +139,34 @@ async def create_campaign(
     return campaign
 
 
+async def delete_campaign(
+    session: AsyncSession,
+    campaign_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    campaign = await get_campaign(session, campaign_id)
+
+    if campaign.status != AttestationCampaignStatus.DRAFT:
+        raise BusinessRuleViolation(
+            "ATTESTATION-DELETE-NOT-DRAFT",
+            f"Only DRAFT campaigns can be deleted (current status: '{campaign.status.value}').",
+        )
+
+    old = model_to_dict(campaign)
+    campaign.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="attestation_campaign.delete",
+        entity_type="ATTESTATION_CAMPAIGN",
+        entity_id=campaign.campaign_id,
+        old_values=old,
+    )
+
+
 async def update_campaign_status(
     session: AsyncSession,
     campaign_id: UUID,
