@@ -35,16 +35,17 @@ async def load_vendor_switching_conditions(
 
     INCREMENTAL_UPDATE mode:
       - Rows with existing_condition_id IS None → INSERT new condition.
-      - Rows with existing_condition_id IS NOT None → UPDATE non-None fields only
-        (usage_context, switching_difficulty, context_notes).
+      - Rows with existing_condition_id IS NOT None → UPDATE switching_difficulty
+        (always, required field) and context_notes (if provided).
+        usage_context is the upsert match key — not re-written on update.
 
     Returns:
         {"conditions_created": int, "conditions_updated": int, "conditions_skipped": int}
     """
     # ── PERMISSION CHECK — must be the very first check, before any DB reads or writes ──
-    from app.domains.auth.models import UserAccount
+    from app.domains.tenants.models import UserAccount
     user = await session.get(UserAccount, user_id)
-    if not user or user.role.value != "PLATFORM_ADMIN":
+    if not user or user.role.role_name != "PLATFORM_ADMIN":
         raise IngestionError(
             "VENDOR_SWITCHING_CONDITIONS ingestion requires PLATFORM_ADMIN role"
         )
@@ -91,13 +92,11 @@ async def load_vendor_switching_conditions(
                 conditions_skipped += 1
                 continue
 
-            if row.usage_context is not None:
-                setattr(existing, "usage_context", row.usage_context)
-            if row.switching_difficulty is not None:
-                setattr(existing, "switching_difficulty", SwitchingDifficulty(row.switching_difficulty))
+            # usage_context and switching_difficulty are required fields — always present.
+            existing.switching_difficulty = SwitchingDifficulty(row.switching_difficulty)
             if row.context_notes is not None:
-                setattr(existing, "context_notes", row.context_notes)
-            setattr(existing, "updated_by", user_id)
+                existing.context_notes = row.context_notes
+            existing.updated_by = user_id
 
             await session.flush()
             conditions_updated += 1

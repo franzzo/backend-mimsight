@@ -19,22 +19,44 @@ from app.shared.enums import SwitchingDifficulty
 _VALID_SWITCHING_DIFFICULTY = frozenset(e.value for e in SwitchingDifficulty)
 
 
-async def _build_vendor_name_cache(session: AsyncSession) -> dict[str, UUID]:
-    """Pre-load all non-deleted vendors (including inactive) keyed by lowercase name.
+async def _build_vendor_name_cache(
+    session: AsyncSession,
+) -> tuple[dict[str, UUID], frozenset[str]]:
+    """Pre-load all vendors keyed by lowercase name, split into two sets.
 
-    Includes inactive vendors so that analysts can reactivate a deactivated
-    vendor via VENDOR_CATALOG without hitting a duplicate-name unique constraint.
+    Returns:
+        active_cache: lowercase name → vendor_id for all non-deleted vendors
+            (including inactive). Used for upsert key resolution. Inactive
+            vendors are included so analysts can reactivate them via CSV.
+        soft_deleted_names: lowercase names of soft-deleted vendors. Used to
+            surface a user-friendly error instead of letting the INSERT reach
+            the DB and fail with a bare unique constraint violation.
+
+    Why both sets are needed:
+        vendors.vendor_name has a plain (non-partial) unique index. A
+        soft-deleted vendor's name still occupies that index slot. Without
+        this check the validator approves the row as a new INSERT, which then
+        fails at flush() with a PostgreSQL UniqueViolationError — an opaque
+        DB error exposed to the frontend instead of a validation message.
     """
     result = await session.execute(
-        select(Vendor.vendor_name, Vendor.vendor_id).where(Vendor.deleted_at.is_(None))
+        select(Vendor.vendor_name, Vendor.vendor_id, Vendor.deleted_at)
     )
-    return {name.lower(): vid for name, vid in result.all()}
+    active: dict[str, UUID] = {}
+    soft_deleted: set[str] = set()
+    for name, vid, deleted_at in result.all():
+        if deleted_at is None:
+            active[name.lower()] = vid
+        else:
+            soft_deleted.add(name.lower())
+    return active, frozenset(soft_deleted)
 
 
 def _validate_vendor_catalog_row(
     row: dict[str, str],
     row_number: int,
     vendor_name_cache: dict[str, UUID],
+    soft_deleted_vendor_names: frozenset[str],
     errors: list[dict],
     valid_vendor_types: frozenset[str],
     valid_market_segments: frozenset[str],
@@ -54,6 +76,19 @@ def _validate_vendor_catalog_row(
         _add_error(
             errors, row_number, "vendor_name", "REQUIRED",
             "Non-empty text", "", "vendor_name is required",
+        )
+    elif vendor_name.lower() in soft_deleted_vendor_names:
+        # Soft-deleted vendors still occupy the vendors.vendor_name unique index
+        # slot. Allowing this row through as a new INSERT would produce an opaque
+        # PostgreSQL UniqueViolationError at flush() instead of a clear message.
+        _add_error(
+            errors, row_number, "vendor_name", "VALIDATION",
+            "Active vendor name not previously removed", vendor_name,
+            (
+                f"Vendor '{vendor_name}' was previously removed from the catalog. "
+                "To restore it, use the platform admin interface to reactivate the "
+                "existing vendor record rather than re-adding it via CSV."
+            ),
         )
     else:
         validated["vendor_name"] = vendor_name
@@ -134,7 +169,15 @@ def _validate_vendor_catalog_row(
         validated["is_active"] = None  # omitted — use DB default on INSERT, skip on UPDATE
 
     # ── Optional: headquarters_country ──────────────────────────────────────
-    validated["headquarters_country"] = row.get("headquarters_country", "").strip().upper() or None
+    country_val = row.get("headquarters_country", "").strip().upper() or None
+    if country_val is not None and len(country_val) != 2:
+        _add_error(
+            errors, row_number, "headquarters_country", "FORMAT",
+            'ISO 2-letter country code e.g. "GB", "US", "SG"', country_val,
+            f"headquarters_country must be exactly 2 characters (ISO 3166-1 alpha-2), got: '{country_val}'",
+        )
+    else:
+        validated["headquarters_country"] = country_val
 
     # ── Optional: website_url ────────────────────────────────────────────────
     validated["website_url"] = row.get("website_url", "").strip() or None
@@ -244,7 +287,7 @@ async def validate_vendor_catalog_rows(
     Returns:
         (validated_rows, errors) where validated_rows have resolved existing_vendor_id.
     """
-    vendor_name_cache = await _build_vendor_name_cache(session)
+    vendor_name_cache, soft_deleted_vendor_names = await _build_vendor_name_cache(session)
 
     # Pre-load taxonomy codes from DB (replaces module-level enum frozensets)
     valid_vendor_types = frozenset(
@@ -263,7 +306,7 @@ async def validate_vendor_catalog_rows(
     for idx, row in enumerate(rows):
         row_number = idx + 1
         result = _validate_vendor_catalog_row(
-            row, row_number, vendor_name_cache, errors,
+            row, row_number, vendor_name_cache, soft_deleted_vendor_names, errors,
             valid_vendor_types, valid_market_segments, valid_pricing_models,
         )
         if result is not None:

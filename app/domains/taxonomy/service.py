@@ -91,6 +91,29 @@ def _require_platform_admin(current_user: CurrentUser, action: str) -> None:
         )
 
 
+async def _guard_deactivation(
+    session: AsyncSession,
+    dimension: str,
+    obj: object,
+    updates: dict,
+) -> None:
+    """Block deactivation of a taxonomy code that is referenced by catalogue data."""
+    if updates.get("is_active") is not False:
+        return
+    if not getattr(obj, "is_active", True):
+        return  # already inactive
+    from app.shared.reference_checks import check_taxonomy_code_references
+    refs = await check_taxonomy_code_references(session, dimension, obj.code)
+    if refs:
+        ref_summary = "; ".join(
+            f"{r['table']}.{r['column']} ({r['count']} rows)" for r in refs
+        )
+        raise BusinessRuleViolation(
+            "TAXONOMY_CODE_IN_USE",
+            f"Cannot deactivate {dimension} code '{obj.code}' — referenced by: {ref_summary}",
+        )
+
+
 # ─── TaxonomySegment ─────────────────────────────────────────────────────────
 
 async def list_segments(
@@ -133,6 +156,7 @@ async def update_segment(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "segments", obj, updates)
     return await repo.update_segment(session, obj, updates)
 
 
@@ -178,6 +202,7 @@ async def update_subsegment(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "subsegments", obj, updates)
     if "segment_code" in updates and updates["segment_code"] is not None:
         await validate_taxonomy_code(
             session, TaxonomySegment, updates["segment_code"], "segment_code"
@@ -227,6 +252,7 @@ async def update_vendor_type(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "vendor_types", obj, updates)
     return await repo.update_vendor_type(session, obj, updates)
 
 
@@ -272,6 +298,7 @@ async def update_product_category(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "product_categories", obj, updates)
     return await repo.update_product_category(session, obj, updates)
 
 
@@ -317,6 +344,7 @@ async def update_delivery_method(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "delivery_methods", obj, updates)
     return await repo.update_delivery_method(session, obj, updates)
 
 
@@ -362,6 +390,7 @@ async def update_pricing_model(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "pricing_models", obj, updates)
     return await repo.update_pricing_model(session, obj, updates)
 
 
@@ -407,6 +436,7 @@ async def update_criticality(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "criticalities", obj, updates)
     return await repo.update_criticality(session, obj, updates)
 
 
@@ -452,6 +482,7 @@ async def update_embeddedness(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "embeddedness_indicators", obj, updates)
     return await repo.update_embeddedness(session, obj, updates)
 
 
@@ -497,4 +528,5 @@ async def update_usage_context(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
+    await _guard_deactivation(session, "usage_contexts", obj, updates)
     return await repo.update_usage_context(session, obj, updates)

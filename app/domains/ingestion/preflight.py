@@ -1,0 +1,184 @@
+"""Pre-flight taxonomy/reference data validation for ingestion.
+
+Runs BEFORE row-by-row validation. Scans all distinct taxonomy/reference
+values in the uploaded CSV, bulk-checks them against the DB, and fails fast
+with a complete summary of ALL missing values.
+
+This prevents the user from uploading a 500-row CSV only to discover on
+row 1 that a taxonomy code is missing, fixing it, re-uploading, and then
+discovering another missing code on row 2.
+"""
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.shared.enums import TemplateType
+from app.domains.taxonomy import repository as taxonomy_repo
+from app.shared.reference_data import Commodity, DataType, Geography
+
+
+async def run_preflight_check(
+    session: AsyncSession,
+    template_type: TemplateType,
+    rows: list[dict[str, str]],
+) -> list[str]:
+    """Run pre-flight taxonomy/reference data validation.
+
+    Returns a list of human-readable error strings. Empty list = all clear.
+    """
+    if template_type == TemplateType.VENDOR_CATALOG:
+        return await _preflight_vendor_catalog(session, rows)
+    if template_type == TemplateType.PRODUCT_CATALOG:
+        return await _preflight_product_catalog(session, rows)
+    if template_type == TemplateType.PRODUCT_COVERAGE:
+        return await _preflight_product_coverage(session, rows)
+    if template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
+        return await _preflight_vendor_switching(session, rows)
+    return []
+
+
+def _collect_values(rows: list[dict], column: str) -> set[str]:
+    """Collect distinct non-empty stripped values from a CSV column."""
+    values = set()
+    for row in rows:
+        v = row.get(column, "").strip()
+        if v:
+            values.add(v)
+    return values
+
+
+def _collect_array_values(rows: list[dict], column: str) -> set[str]:
+    """Collect distinct non-empty values from a CSV column that contains comma-separated lists."""
+    values = set()
+    for row in rows:
+        raw = row.get(column, "").strip()
+        if raw:
+            for item in raw.split(","):
+                item = item.strip()
+                if item:
+                    values.add(item)
+    return values
+
+
+async def _preflight_vendor_catalog(
+    session: AsyncSession, rows: list[dict]
+) -> list[str]:
+    errors: list[str] = []
+
+    vendor_types = _collect_values(rows, "vendor_type")
+    segments = _collect_values(rows, "primary_segment") | _collect_array_values(rows, "secondary_segments")
+    pricing_values = set()
+    for col in ("pricing_by_market_data", "pricing_by_terminal", "pricing_by_region", "pricing_by_enterprise"):
+        pricing_values |= _collect_values(rows, col)
+
+    if vendor_types:
+        valid = {r.code for r in await taxonomy_repo.list_vendor_types(session, include_inactive=False)}
+        missing = vendor_types - valid
+        if missing:
+            errors.append(f"Unknown vendor_type values: {', '.join(sorted(missing))}")
+
+    if segments:
+        valid = {r.code for r in await taxonomy_repo.list_segments(session, include_inactive=False)}
+        missing = segments - valid
+        if missing:
+            errors.append(f"Unknown segment values: {', '.join(sorted(missing))}")
+
+    if pricing_values:
+        valid = {r.code for r in await taxonomy_repo.list_pricing_models(session, include_inactive=False)}
+        missing = pricing_values - valid
+        if missing:
+            errors.append(f"Unknown pricing_model values: {', '.join(sorted(missing))}")
+
+    return errors
+
+
+async def _preflight_product_catalog(
+    session: AsyncSession, rows: list[dict]
+) -> list[str]:
+    errors: list[str] = []
+
+    product_categories = _collect_values(rows, "product_category")
+    delivery_methods = _collect_array_values(rows, "delivery_method")
+    pricing_models = _collect_values(rows, "pricing_model")
+    criticalities = _collect_values(rows, "product_criticality")
+    embeddedness = _collect_array_values(rows, "embeddedness_indicators")
+    subsegments = _collect_values(rows, "product_subsegment")
+
+    checks = [
+        (product_categories, taxonomy_repo.list_product_categories, "product_category"),
+        (delivery_methods, taxonomy_repo.list_delivery_methods, "delivery_method"),
+        (pricing_models, taxonomy_repo.list_pricing_models, "pricing_model"),
+        (criticalities, taxonomy_repo.list_criticalities, "product_criticality"),
+        (embeddedness, taxonomy_repo.list_embeddedness_indicators, "embeddedness_indicators"),
+        (subsegments, taxonomy_repo.list_subsegments, "product_subsegment"),
+    ]
+
+    for values, repo_fn, field_name in checks:
+        if values:
+            valid = {r.code for r in await repo_fn(session, include_inactive=False)}
+            missing = values - valid
+            if missing:
+                errors.append(f"Unknown {field_name} values: {', '.join(sorted(missing))}")
+
+    return errors
+
+
+async def _preflight_product_coverage(
+    session: AsyncSession, rows: list[dict]
+) -> list[str]:
+    """Check commodity, geography, and data type names exist in reference tables."""
+    errors: list[str] = []
+
+    commodity_names: set[str] = set()
+    geography_names: set[str] = set()
+    datatype_names: set[str] = set()
+
+    for row in rows:
+        coverage_type = row.get("coverage_type", "").strip().upper()
+        item_name = row.get("item_name", "").strip()
+        if not item_name:
+            continue
+        if coverage_type == "COMMODITY":
+            commodity_names.add(item_name.lower())
+        elif coverage_type == "GEOGRAPHY":
+            geography_names.add(item_name.lower())
+        elif coverage_type == "DATATYPE":
+            datatype_names.add(item_name.lower())
+
+    if commodity_names:
+        result = await session.execute(select(Commodity.commodity_name))
+        valid = {name.lower() for (name,) in result.all()}
+        missing = commodity_names - valid
+        if missing:
+            errors.append(f"Unknown commodity names: {', '.join(sorted(missing))}")
+
+    if geography_names:
+        result = await session.execute(select(Geography.geography_name))
+        valid = {name.lower() for (name,) in result.all()}
+        missing = geography_names - valid
+        if missing:
+            errors.append(f"Unknown geography names: {', '.join(sorted(missing))}")
+
+    if datatype_names:
+        result = await session.execute(select(DataType.type_name))
+        valid = {name.lower() for (name,) in result.all()}
+        missing = datatype_names - valid
+        if missing:
+            errors.append(f"Unknown data type names: {', '.join(sorted(missing))}")
+
+    return errors
+
+
+async def _preflight_vendor_switching(
+    session: AsyncSession, rows: list[dict]
+) -> list[str]:
+    errors: list[str] = []
+
+    usage_contexts = _collect_values(rows, "usage_context")
+    if usage_contexts:
+        valid = {r.code for r in await taxonomy_repo.list_usage_contexts(session, include_inactive=False)}
+        missing = usage_contexts - valid
+        if missing:
+            errors.append(f"Unknown usage_context values: {', '.join(sorted(missing))}")
+
+    return errors

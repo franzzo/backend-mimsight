@@ -234,6 +234,15 @@ async def upload_and_validate(
     if header_errors:
         raise IngestionError(f"Invalid file headers: {'; '.join(header_errors)}")
 
+    # Pre-flight: bulk-check all taxonomy/reference values before row-by-row validation
+    from app.domains.ingestion.preflight import run_preflight_check
+    preflight_errors = await run_preflight_check(session, template_type, rows)
+    if preflight_errors:
+        raise IngestionError(
+            "Pre-flight validation failed — missing taxonomy/reference values:\n"
+            + "\n".join(f"  - {e}" for e in preflight_errors)
+        )
+
     # Create batch record — status=UPLOADED
     batch = DataIngestionBatch(
         tenant_id=current_user.tenant_id,

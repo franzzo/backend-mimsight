@@ -69,7 +69,11 @@ _PRODUCT_COVERAGE_COLUMNS: list[ColumnDef] = [
     # ── Optional Metadata ─────────────────────────────────────────────────────
     ColumnDef(
         "notes", False, "text",
-        "Free-text notes about this coverage mapping (most relevant for COMMODITY type)",
+        (
+            "Free-text notes about this coverage mapping. "
+            "COMMODITY only — stored in product_commodity_coverages.notes. "
+            "Ignored for GEOGRAPHY and DATATYPE rows (those tables have no notes column)."
+        ),
         label="Notes",
     ),
 ]

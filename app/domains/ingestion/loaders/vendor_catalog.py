@@ -41,9 +41,9 @@ async def load_vendor_catalog(
         {"vendors_created": int, "vendors_updated": int, "vendors_skipped": int}
     """
     # ── PERMISSION CHECK — must be the very first check, before any DB writes ──
-    from app.domains.auth.models import UserAccount
+    from app.domains.tenants.models import UserAccount
     user = await session.get(UserAccount, user_id)
-    if not user or user.role.value != "PLATFORM_ADMIN":
+    if not user or user.role.role_name != "PLATFORM_ADMIN":
         raise IngestionError("VENDOR_CATALOG ingestion requires PLATFORM_ADMIN role")
 
     # ── FULL_REPLACE GUARD ────────────────────────────────────────────────────

@@ -67,9 +67,9 @@ async def load_product_coverage(
         }
     """
     # ── PERMISSION CHECK ───────────────────────────────────────────────────────
-    from app.domains.auth.models import UserAccount
+    from app.domains.tenants.models import UserAccount
     user = await session.get(UserAccount, user_id)
-    if not user or user.role.value != "PLATFORM_ADMIN":
+    if not user or user.role.role_name != "PLATFORM_ADMIN":
         raise IngestionError("PRODUCT_COVERAGE ingestion requires PLATFORM_ADMIN role")
 
     coverages_created = 0

@@ -184,11 +184,13 @@ Each tool does exactly one job.  Nothing overlaps.
 
 | Tier | Tool | Owns | Never owns |
 |---|---|---|---|
-| 1 | Alembic migrations | DDL (schema) + **10 bootstrap rows** (8 roles in `roles`, 1 row in `tenants`, 1 row in `user_accounts`) | catalogue data, test data |
-| 2 | Ingestion pipeline | all platform catalogue data (vendors, products, taxonomy, coverage) | schema, test data |
+| 1 | Alembic migrations | DDL (schema) + bootstrap rows (roles, platform tenant, admin user) + **taxonomy seed data** | vendor/product catalogue data, test data |
+| 2 | Ingestion pipeline | analyst-managed platform catalogue data (vendors, products, coverage) | schema, taxonomy, test data |
 | 3 | `scripts/seed_test_data.py` | tenant-scope test/demo data — wipe-and-reseed anytime | schema, catalogue data |
 
-**Bootstrap migrations (complete — do not add to this list):**
+**Why taxonomy lives in Alembic (not ingestion):** Taxonomy is reference/configuration data — small, infrequently changed, and managed by PLATFORM_ADMIN via the `/taxonomy/` CRUD API. A flat CSV ingestion template would add significant complexity for no real benefit. Taxonomy rows in migrations are recoverable via `alembic upgrade heads` and are treated the same as bootstrap rows.
+
+**Bootstrap + taxonomy migrations (complete — do not add to this list unless a new taxonomy value is needed):**
 
 | Migration | What it seeds | Table(s) |
 |---|---|---|
@@ -196,11 +198,14 @@ Each tool does exactly one job.  Nothing overlaps.
 | `p32a1b2c3d4e5` | platform tenant + config + admin user | `tenants`, `tenant_configurations`, `user_accounts` |
 | `p33a1b2c3d4e5` | platform admin password hash fix | `user_accounts` |
 | `p34a1b2c3d4e5` | DATA_USER role (8th role) | `roles` |
+| `p0a1b2c3d4e5` | vendor taxonomy + procurement intelligence seed | `vendors`, `taxonomy_*` |
+| `p25a1b2c3d4e5` | taxonomy gap fixes (subsegments, enum extensions) | `taxonomy_*` |
+| `p30a1b2c3d4e5` | taxonomy gap fixes + vendor intelligence | `taxonomy_*`, `vendors` |
 
-`p34a1b2c3d4e5` is the **last bootstrap DML migration**.  No future migration may INSERT into `roles`, `tenants`, or `user_accounts`.  If a new system role is ever needed, it gets its own migration following the p31/p34 pattern with `ON CONFLICT (role_name) DO NOTHING`.
+`p34a1b2c3d4e5` is the **last bootstrap DML migration** for `roles`, `tenants`, and `user_accounts`.  No future migration may INSERT into those tables.  New taxonomy values (new segment, delivery method, etc.) go into a new migration following the p30 pattern with `ON CONFLICT (code) DO NOTHING`.
 
 **What is forever banned from Alembic migrations:**
-- Vendor / product / taxonomy rows (those go through the ingestion pipeline)
+- Vendor / product rows (those go through the VENDOR_CATALOG / PRODUCT_CATALOG ingestion pipeline)
 - Tenant test/demo data (that goes in `scripts/seed_test_data.py`)
 - Any wipe-and-reseed of existing rows (p43 was the last — never again)
 
@@ -217,7 +222,8 @@ Each tool does exactly one job.  Nothing overlaps.
 |---|---|---|
 | CREATE TABLE / ALTER TABLE / ADD COLUMN | Alembic migration | Tracked in `alembic_version`, runs automatically on deploy via `start.sh` |
 | INSERT/UPDATE test & demo data | `scripts/seed_test_data.py` | Re-runnable without touching migration chain; wipe-first ensures clean state |
-| Platform catalogue (vendors, products, taxonomy) | Ingestion pipeline | Runtime-managed via API; no migration required after initial bootstrap |
+| Platform catalogue (vendors, products, coverage) | Ingestion pipeline | Runtime-managed via VENDOR_CATALOG / PRODUCT_CATALOG CSV upload |
+| Taxonomy values (new segment, delivery method, etc.) | Alembic migration | Config-level reference data; managed via `/taxonomy/` API at runtime, seeded via migration for restore |
 
 Mixing seed data into migrations causes data gaps across phases and requires migration gymnastics that can corrupt `alembic_version`. Keep the two concerns strictly separate.
 
@@ -268,4 +274,4 @@ pytest                                           # run tests
 ```
 
 ---
-**Last Updated:** 2026-03-26 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)
+**Last Updated:** 2026-03-27 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)

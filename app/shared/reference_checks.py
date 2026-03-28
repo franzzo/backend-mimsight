@@ -1,0 +1,151 @@
+"""Reference checks: verify taxonomy codes and reference data IDs are not in use.
+
+Used by:
+- Taxonomy service (Gap 1): block deactivation of codes referenced by catalogue data
+- Reference router (Gap 1): block deletion of items referenced by coverage data
+"""
+
+from uuid import UUID
+
+from sqlalchemy import func, literal, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domains.vendors.models import (
+    Vendor,
+    VendorProduct,
+    VendorSwitchingDifficultyCondition,
+)
+from app.shared.reference_data import (
+    Commodity,
+    CommodityCategory,
+    Geography,
+    GeographyRegion,
+)
+
+# ─── Taxonomy code → catalogue data references ──────────────────────────────
+
+# Scalar columns: (Model, column_attribute, column_name)
+_TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
+    "vendor_types": [
+        (Vendor, Vendor.vendor_type, "vendor_type"),
+    ],
+    "segments": [
+        (Vendor, Vendor.primary_segment, "primary_segment"),
+    ],
+    "subsegments": [
+        (VendorProduct, VendorProduct.product_subsegment, "product_subsegment"),
+    ],
+    "product_categories": [
+        (VendorProduct, VendorProduct.product_category, "product_category"),
+    ],
+    "pricing_models": [
+        (Vendor, Vendor.pricing_by_market_data, "pricing_by_market_data"),
+        (Vendor, Vendor.pricing_by_terminal, "pricing_by_terminal"),
+        (Vendor, Vendor.pricing_by_region, "pricing_by_region"),
+        (Vendor, Vendor.pricing_by_enterprise, "pricing_by_enterprise"),
+        (VendorProduct, VendorProduct.pricing_model, "pricing_model"),
+    ],
+    "criticalities": [
+        (VendorProduct, VendorProduct.product_criticality, "product_criticality"),
+    ],
+    "usage_contexts": [
+        (VendorSwitchingDifficultyCondition, VendorSwitchingDifficultyCondition.usage_context, "usage_context"),
+    ],
+    "delivery_methods": [],
+    "embeddedness_indicators": [],
+}
+
+# ARRAY columns: (Model, array_column_attribute, column_name)
+_TAXONOMY_ARRAY_REFS: dict[str, list[tuple]] = {
+    "segments": [
+        (Vendor, Vendor.secondary_segments, "secondary_segments"),
+    ],
+    "delivery_methods": [
+        (VendorProduct, VendorProduct.delivery_method, "delivery_method"),
+    ],
+    "embeddedness_indicators": [
+        (VendorProduct, VendorProduct.embeddedness_indicators, "embeddedness_indicators"),
+    ],
+}
+
+
+async def check_taxonomy_code_references(
+    session: AsyncSession,
+    dimension: str,
+    code: str,
+) -> list[dict]:
+    """Check if a taxonomy code is referenced by active catalogue data.
+
+    Returns list of {"table": str, "column": str, "count": int}.
+    Empty list means safe to deactivate.
+    """
+    refs: list[dict] = []
+
+    for model, col, col_name in _TAXONOMY_SCALAR_REFS.get(dimension, []):
+        q = select(func.count()).select_from(model).where(
+            col == code,
+            model.deleted_at.is_(None),
+        )
+        count = (await session.execute(q)).scalar_one()
+        if count > 0:
+            refs.append({"table": model.__tablename__, "column": col_name, "count": count})
+
+    for model, arr_col, col_name in _TAXONOMY_ARRAY_REFS.get(dimension, []):
+        q = select(func.count()).select_from(model).where(
+            literal(code).any(arr_col),
+            model.deleted_at.is_(None),
+        )
+        count = (await session.execute(q)).scalar_one()
+        if count > 0:
+            refs.append({"table": model.__tablename__, "column": col_name, "count": count})
+
+    return refs
+
+
+# ─── Reference data ID → coverage data references ───────────────────────────
+
+async def check_reference_data_references(
+    session: AsyncSession,
+    entity_type: str,
+    entity_id: UUID,
+) -> list[dict]:
+    """Check if a reference data item is referenced by coverage or child data.
+
+    Returns list of {"table": str, "column": str, "count": int}.
+    Empty list means safe to delete.
+    """
+    from app.domains.vendors.models import (
+        ProductCommodityCoverage,
+        ProductDatatypeCoverage,
+        ProductGeographyCoverage,
+    )
+
+    refs: list[dict] = []
+
+    checks: dict[str, list[tuple]] = {
+        "commodity": [
+            (ProductCommodityCoverage, ProductCommodityCoverage.commodity_id, "commodity_id"),
+        ],
+        "geography": [
+            (ProductGeographyCoverage, ProductGeographyCoverage.geography_id, "geography_id"),
+        ],
+        "data_type": [
+            (ProductDatatypeCoverage, ProductDatatypeCoverage.data_type_id, "data_type_id"),
+        ],
+        "commodity_category": [
+            (Commodity, Commodity.category_id, "category_id"),
+        ],
+        "geography_region": [
+            (Geography, Geography.region_id, "region_id"),
+        ],
+    }
+
+    for model, col, col_name in checks.get(entity_type, []):
+        q = select(func.count()).select_from(model).where(col == entity_id)
+        if hasattr(model, "deleted_at"):
+            q = q.where(model.deleted_at.is_(None))
+        count = (await session.execute(q)).scalar_one()
+        if count > 0:
+            refs.append({"table": model.__tablename__, "column": col_name, "count": count})
+
+    return refs
