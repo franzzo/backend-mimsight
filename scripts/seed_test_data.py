@@ -103,8 +103,9 @@ REQ_CONTRACT   = _uid(24, 4)   # IN_PROGRESS contract renewal approval (Platts)
 SCEN_PLATTS    = _uid(21, 1)
 SCEN_SPG_SEATS = _uid(21, 2)   # DRAFT — Reduce S&P Global seat count 20 → 15
 SCEN_BBG_RENEG = _uid(21, 3)   # APPROVED — Bloomberg renewal renegotiation
-PB_RENEWAL  = _uid(26, 1)
-PB_COMPET   = _uid(26, 2)
+PB_CONSOL   = _uid(26, 1)
+PB_RENEWAL  = _uid(26, 2)
+PB_COMPET   = _uid(26, 3)
 
 # ── Vendor contacts (referenced by negotiation events)
 CONTACT_BBG_AM    = _uid(29, 1)
@@ -1401,18 +1402,41 @@ def _seed_scenario_actions(conn) -> None:
 
 
 def _seed_negotiation_playbooks(conn) -> None:
+    # Steps mirror SYSTEM_PLAYBOOK_TEMPLATES in negotiation/service.py (the
+    # authoritative source).  Field names must match PlaybookStepSchema:
+    #   milestone_offset_days, action, responsible_role, deliverable, notes
+    steps_consolidation = json.dumps([
+        {"milestone_offset_days": -270, "action": "Run overlap analysis and identify consolidation candidates", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Overlap analysis report with consolidation shortlist", "notes": "Use the platform overlap dashboard to pull current scores"},
+        {"milestone_offset_days": -240, "action": "Assess subscription dependencies and switching costs", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Dependency impact assessment per subscription", "notes": "Focus on MISSION_CRITICAL and IMPORTANT dependencies"},
+        {"milestone_offset_days": -210, "action": "Issue RFI to 2\u20133 alternative vendors", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "RFI document and vendor responses", "notes": "Use product comparison data to frame RFI questions"},
+        {"milestone_offset_days": -180, "action": "Present consolidation scenario to business units", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Stakeholder sign-off document", "notes": "Address coverage gaps and transition timelines"},
+        {"milestone_offset_days": -150, "action": "Issue formal RFP to shortlisted vendors", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "RFP responses and scoring matrix", "notes": None},
+        {"milestone_offset_days": -120, "action": "Open negotiations with preferred vendor using volume commitment leverage", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Initial negotiation position paper", "notes": "Leverage consolidated volume; target 15\u201325% discount vs. current split spend"},
+        {"milestone_offset_days": -90, "action": "Finalise contract terms and SLA commitments", "responsible_role": "LEGAL", "deliverable": "Redlined contract draft", "notes": "Ensure MFN, termination-for-convenience, and audit rights clauses"},
+        {"milestone_offset_days": -60, "action": "Plan parallel run period and transition timeline", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Transition plan with cutover dates", "notes": None},
+        {"milestone_offset_days": -30, "action": "Serve notice on cancelled subscriptions", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Notice letters to discontinued vendors", "notes": "Verify notice period obligations per contract clauses"},
+        {"milestone_offset_days": 0, "action": "Execute new consolidated contract and document lessons learned", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Signed contract; negotiation outcome record", "notes": None},
+    ])
     steps_renewal = json.dumps([
-        {"step_order": 1, "action": "Compile usage metrics and benchmark comparison", "days_before_expiry": 120},
-        {"step_order": 2, "action": "Issue RFI to 2 alternative vendors", "days_before_expiry": 90},
-        {"step_order": 3, "action": "Present competitive alternatives to vendor AM", "days_before_expiry": 60},
-        {"step_order": 4, "action": "Request best-and-final offer", "days_before_expiry": 45},
-        {"step_order": 5, "action": "Escalate to sales director if >10% uplift proposed", "days_before_expiry": 30},
+        {"milestone_offset_days": -180, "action": "Review current contract terms and usage data", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Contract review summary", "notes": "Check usage trends for underutilised seats"},
+        {"milestone_offset_days": -150, "action": "Assess relationship score and vendor satisfaction", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Relationship score update", "notes": "Log latest vendor relationship score in the platform"},
+        {"milestone_offset_days": -120, "action": "Benchmark vendor pricing against market alternatives", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Pricing benchmark report", "notes": "Use MARKET_BENCHMARK leverage tactic in negotiations"},
+        {"milestone_offset_days": -90, "action": "Open renewal discussions with vendor account manager", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Initial renewal proposal from vendor", "notes": None},
+        {"milestone_offset_days": -60, "action": "Counter-propose pricing using usage data and benchmark evidence", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Counter-proposal document", "notes": "Use USAGE_DATA and BUDGET_CONSTRAINT leverage tactics"},
+        {"milestone_offset_days": -30, "action": "Finalise renewal terms and legal review", "responsible_role": "LEGAL", "deliverable": "Approved renewal amendment", "notes": None},
+        {"milestone_offset_days": 0, "action": "Sign renewal; record outcome and lessons learned", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Signed renewal; negotiation outcome record", "notes": None},
     ])
     steps_competitive = json.dumps([
-        {"step_order": 1, "action": "Identify minimum 2 qualified alternatives", "days_before_expiry": 150},
-        {"step_order": 2, "action": "Run parallel PoC with primary alternative", "days_before_expiry": 120},
-        {"step_order": 3, "action": "Present PoC results to incumbent — trigger price war", "days_before_expiry": 60},
-        {"step_order": 4, "action": "Evaluate transition costs (data migration, retraining)", "days_before_expiry": 45},
+        {"milestone_offset_days": -270, "action": "Confirm BATNA: validate alternative products can meet requirements", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "BATNA assessment report", "notes": "Use the platform BATNA score endpoint to confirm strength"},
+        {"milestone_offset_days": -240, "action": "Notify incumbent of intent to run competitive process", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Intent-to-bid letter", "notes": "Use INTENT_TO_NOT_RENEW leverage tactic"},
+        {"milestone_offset_days": -210, "action": "Issue RFP to 3\u20134 alternative vendors", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "RFP with detailed scoring criteria", "notes": "Include coverage, SLA, pricing, and support criteria"},
+        {"milestone_offset_days": -180, "action": "Evaluate RFP responses and shortlist to 2 finalists", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Vendor evaluation scorecard", "notes": None},
+        {"milestone_offset_days": -150, "action": "Present competitive alternatives to incumbent; request best offer", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Incumbent best-and-final offer", "notes": "Use COMPETITIVE_ALTERNATIVE leverage tactic"},
+        {"milestone_offset_days": -120, "action": "Run finalist negotiations in parallel", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Final bid comparison matrix", "notes": None},
+        {"milestone_offset_days": -90, "action": "Select preferred vendor; notify unsuccessful bidders", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Award decision memo", "notes": None},
+        {"milestone_offset_days": -60, "action": "Legal contract negotiation with preferred vendor", "responsible_role": "LEGAL", "deliverable": "Executed contract draft", "notes": "Insist on MFN, termination-for-convenience, and price-protection clauses"},
+        {"milestone_offset_days": -30, "action": "Plan parallel run and transition; serve notice on incumbent if switching", "responsible_role": "PROCUREMENT_ANALYST", "deliverable": "Transition plan", "notes": None},
+        {"milestone_offset_days": 0, "action": "Execute new contract; document outcome and lessons learned", "responsible_role": "PROCUREMENT_MANAGER", "deliverable": "Signed contract; negotiation outcome record", "notes": None},
     ])
     conn.execute(text(f"""
         INSERT INTO negotiation_playbooks (
@@ -1420,19 +1444,25 @@ def _seed_negotiation_playbooks(conn) -> None:
             description, is_template, steps, is_active, created_at, updated_at
         ) VALUES
         (
-            '{PB_RENEWAL}', '{T}', NULL, 'CONTRACT_RENEGOTIATION',
+            '{PB_CONSOL}', '{T}', NULL, 'VENDOR_CONSOLIDATION',
+            'Vendor Consolidation Playbook',
+            'Systematic approach for consolidating overlapping vendor subscriptions. Use when overlap analysis reveals >60% coverage duplication.',
+            true, :steps_consolidation, true, NOW(), NOW()
+        ),
+        (
+            '{PB_RENEWAL}', '{T}', NULL, 'STANDARD_RENEWAL',
             'Standard Renewal Playbook',
-            'Default playbook for all annual renewals — 5-step process from 4 months out.',
+            'Standard 6-month renewal process for existing vendor contracts. Suitable for STANDARD and IMPORTANT strategic importance vendors.',
             true, :steps_renewal, true, NOW(), NOW()
         ),
         (
-            '{PB_COMPET}', '{T}', NULL, 'PRODUCT_SUBSTITUTION',
+            '{PB_COMPET}', '{T}', NULL, 'COMPETITIVE_BID',
             'Competitive Bid Playbook',
-            'Use when vendor proposes >7% uplift — run parallel PoC to generate leverage.',
+            'Full competitive bid process when incumbent vendor is not delivering value or when BATNA strength is STRONG. Targets 20\u201335% cost reduction.',
             true, :steps_competitive, true, NOW(), NOW()
         )
         ON CONFLICT DO NOTHING
-    """), {"steps_renewal": steps_renewal, "steps_competitive": steps_competitive})
+    """), {"steps_consolidation": steps_consolidation, "steps_renewal": steps_renewal, "steps_competitive": steps_competitive})
 
 
 def _seed_negotiation_outcomes(conn, vendors: dict) -> None:
