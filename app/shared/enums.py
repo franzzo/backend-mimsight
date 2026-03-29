@@ -607,6 +607,21 @@ class BatnaStrength(str, enum.Enum):
     WEAK = "WEAK"
 
 
+class PlaybookInstanceStatus(str, enum.Enum):
+    """Overall status of an instantiated playbook."""
+    NOT_STARTED = "NOT_STARTED"
+    IN_PROGRESS = "IN_PROGRESS"
+    COMPLETED = "COMPLETED"
+
+
+class StepOutcomeRating(str, enum.Enum):
+    """Outcome rating for an individual playbook step."""
+    ACHIEVED = "ACHIEVED"
+    PARTIALLY_ACHIEVED = "PARTIALLY_ACHIEVED"
+    NOT_ACHIEVED = "NOT_ACHIEVED"
+    DEFERRED = "DEFERRED"
+
+
 # ─── Phase 9A: Approval Workflows, Attestation, Contract Ownership, ROI ───────
 
 class ActionStatus(str, enum.Enum):

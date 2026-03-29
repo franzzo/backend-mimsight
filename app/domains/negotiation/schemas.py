@@ -11,7 +11,9 @@ from app.shared.enums import (
     BatnaStrength,
     NegotiationEventType,
     OutcomeAssessment,
+    PlaybookInstanceStatus,
     PlaybookScenarioType,
+    StepOutcomeRating,
     SwitchingDifficulty,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
@@ -261,7 +263,7 @@ class VendorNegotiationSummary(ApiResponseModel):
     outcomes: list[NegotiationOutcomeRead]
 
 
-# ─── Playbook Instantiation ───────────────────────────────────────────────────
+# ─── Playbook Instantiation (Persisted) ──────────────────────────────────────
 
 
 class InstantiatePlaybookRequest(BaseModel):
@@ -269,22 +271,65 @@ class InstantiatePlaybookRequest(BaseModel):
     contract_id: UUID
 
 
-class InstantiatedPlaybookStepRead(ApiResponseModel):
-    """A single playbook step with its computed action date."""
+class InstantiatedPlaybookStepRead(ReadBaseModel):
+    """A single persisted playbook step with completion tracking."""
+    step_id: UUID
+    step_order: int
     milestone_offset_days: int
     action_date: date | None
     action: str
     responsible_role: str
     deliverable: str | None
     notes: str | None
+    is_completed: bool
+    completed_at: datetime | None
+    completed_by: UUID | None
+    completed_by_name: str | None
+    outcome: str | None
+    outcome_rating: StepOutcomeRating | None
 
 
-class InstantiatedPlaybookRead(ApiResponseModel):
-    """Concrete action timeline produced by applying a playbook to a contract."""
+class InstantiatedPlaybookStepUpdate(BaseModel):
+    """PATCH payload for updating a step's completion and outcome."""
+    is_completed: bool | None = None
+    outcome: str | None = None
+    outcome_rating: StepOutcomeRating | None = None
+
+
+class InstantiatedPlaybookRead(ReadBaseModel):
+    """Persisted playbook instance with all steps and completion state."""
+    instantiated_playbook_id: UUID
+    tenant_id: UUID
     playbook_id: UUID
     playbook_name: str
     scenario_type: PlaybookScenarioType
     contract_id: UUID
     contract_reference: str | None
     contract_end_date: date | None
+    status: PlaybookInstanceStatus
+    total_steps: int
+    completed_steps: int
+    created_by: UUID | None
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
     steps: list[InstantiatedPlaybookStepRead]
+
+
+class InstantiatedPlaybookSummaryRead(ReadBaseModel):
+    """Lightweight summary for list views (no step details)."""
+    instantiated_playbook_id: UUID
+    tenant_id: UUID
+    playbook_id: UUID
+    playbook_name: str
+    scenario_type: PlaybookScenarioType
+    contract_id: UUID
+    contract_reference: str | None
+    contract_end_date: date | None
+    status: PlaybookInstanceStatus
+    total_steps: int
+    completed_steps: int
+    created_by: UUID | None
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime

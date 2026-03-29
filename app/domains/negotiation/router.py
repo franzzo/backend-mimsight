@@ -12,6 +12,8 @@ from app.domains.negotiation.schemas import (
     BatnaScoreRead,
     InstantiatePlaybookRequest,
     InstantiatedPlaybookRead,
+    InstantiatedPlaybookStepUpdate,
+    InstantiatedPlaybookSummaryRead,
     LeverageEffectivenessRead,
     NegotiationEventCreate,
     NegotiationEventRead,
@@ -119,7 +121,7 @@ async def delete_playbook(
 
 
 @negotiation_router.post(
-    "/playbooks/{playbook_id}/instantiate", response_model=InstantiatedPlaybookRead
+    "/playbooks/{playbook_id}/instantiate", response_model=InstantiatedPlaybookRead, status_code=201
 )
 async def instantiate_playbook(
     playbook_id: UUID,
@@ -127,14 +129,103 @@ async def instantiate_playbook(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """Compute a concrete action timeline by applying a playbook to a contract.
+    """Persist a playbook instance applied to a contract.
 
-    Takes the playbook's milestone-relative steps and the contract's end date,
-    returning each step with a computed action_date. Read-only — nothing is stored.
+    Snapshots all steps with computed action dates. The resulting record
+    is a first-class entity that tracks execution progress.
     """
-    return await service.instantiate_playbook(
+    instance = await service.instantiate_playbook(
         session, playbook_id, body.contract_id, current_user
     )
+    await session.commit()
+    return instance
+
+
+# ─── Instantiated Playbook Endpoints ────────────────────────────────────────
+
+
+@negotiation_router.get(
+    "/instantiated-playbooks", response_model=PaginatedResponse[InstantiatedPlaybookSummaryRead]
+)
+async def list_instantiated_playbooks(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    contract_id: UUID | None = None,
+    playbook_id: UUID | None = None,
+    status: str | None = None,
+):
+    """List instantiated playbooks for the current tenant."""
+    items, total = await service.list_instantiated_playbooks(
+        session, current_user,
+        limit=limit, offset=offset,
+        contract_id=contract_id, playbook_id=playbook_id, status=status,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@negotiation_router.get(
+    "/instantiated-playbooks/by-contract/{contract_id}",
+    response_model=list[InstantiatedPlaybookSummaryRead],
+)
+async def get_instantiated_playbooks_by_contract(
+    contract_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get all instantiated playbooks for a specific contract."""
+    return await service.get_instantiated_playbooks_by_contract(
+        session, contract_id, current_user
+    )
+
+
+@negotiation_router.get(
+    "/instantiated-playbooks/by-playbook/{playbook_id}",
+    response_model=list[InstantiatedPlaybookSummaryRead],
+)
+async def get_instantiated_playbooks_by_playbook(
+    playbook_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get all active instances derived from a playbook template."""
+    return await service.get_instantiated_playbooks_by_playbook(
+        session, playbook_id, current_user
+    )
+
+
+@negotiation_router.get(
+    "/instantiated-playbooks/{instance_id}", response_model=InstantiatedPlaybookRead
+)
+async def get_instantiated_playbook(
+    instance_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get a single instantiated playbook with all its steps."""
+    return await service.get_instantiated_playbook(
+        session, instance_id, current_user
+    )
+
+
+@negotiation_router.patch(
+    "/instantiated-playbooks/{instance_id}/steps/{step_index}",
+    response_model=InstantiatedPlaybookRead,
+)
+async def update_instantiated_step(
+    instance_id: UUID,
+    step_index: int,
+    body: InstantiatedPlaybookStepUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Update a step's completion state and outcome."""
+    instance = await service.update_instantiated_step(
+        session, instance_id, step_index, body, current_user
+    )
+    await session.commit()
+    return instance
 
 
 @negotiation_router.get(

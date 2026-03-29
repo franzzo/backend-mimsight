@@ -11,12 +11,16 @@ from app.core.security import CurrentUser
 from app.domains.negotiation import repository as repo
 from app.domains.tenants.service import get_configuration
 from app.domains.negotiation.models import (
+    InstantiatedPlaybook,
+    InstantiatedPlaybookStep,
     NegotiationEvent,
     NegotiationOutcome,
     NegotiationPlaybook,
 )
 from app.domains.negotiation.schemas import (
     BatnaScoreRead,
+    InstantiatedPlaybookRead,
+    InstantiatedPlaybookStepUpdate,
     LeverageEffectivenessRead,
     LeverageTacticStat,
     NegotiationEventCreate,
@@ -30,7 +34,7 @@ from app.domains.negotiation.schemas import (
     VendorSwitchingConditionRef,
 )
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import BatnaStrength, ClauseType, Criticality, OutcomeAssessment
+from app.shared.enums import BatnaStrength, ClauseType, Criticality, OutcomeAssessment, PlaybookInstanceStatus
 
 
 # ─── System Playbook Template Definitions ────────────────────────────────────
@@ -435,22 +439,15 @@ async def instantiate_playbook(
     playbook_id: UUID,
     contract_id: UUID,
     current_user: CurrentUser,
-) -> "InstantiatedPlaybookRead":
-    """Compute a concrete action timeline by applying a playbook to a contract.
+) -> InstantiatedPlaybook:
+    """Persist a playbook instance applied to a contract.
 
-    Each step's action_date is calculated as:
-        contract_end_date + timedelta(days=milestone_offset_days)
-
-    Returns the computed timeline without persisting anything. If the contract
-    has no end date, action_date values are returned as None.
+    Snapshots all steps with computed action dates. The resulting record is a
+    first-class entity that tracks execution progress over time.
     """
     from datetime import timedelta
     from app.domains.contracts.models import Contract
-    from app.domains.negotiation.schemas import (
-        InstantiatedPlaybookRead,
-        InstantiatedPlaybookStepRead,
-        PlaybookStepSchema,
-    )
+    from app.domains.negotiation.schemas import PlaybookStepSchema
 
     playbook = await get_playbook(session, playbook_id, current_user)
 
@@ -466,11 +463,26 @@ async def instantiate_playbook(
         raise EntityNotFound("Contract", contract_id)
 
     end_date = contract.contract_end_date
-    instantiated_steps = []
-    for raw_step in (playbook.steps or []):
+
+    instance = InstantiatedPlaybook(
+        tenant_id=current_user.tenant_id,
+        playbook_id=playbook.playbook_id,
+        contract_id=contract_id,
+        playbook_name=playbook.playbook_name,
+        scenario_type=playbook.scenario_type,
+        contract_reference=contract.contract_reference,
+        contract_end_date=end_date,
+        status=PlaybookInstanceStatus.NOT_STARTED,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+
+    for idx, raw_step in enumerate(playbook.steps or []):
         step = PlaybookStepSchema.model_validate(raw_step)
-        instantiated_steps.append(
-            InstantiatedPlaybookStepRead(
+        instance.steps.append(
+            InstantiatedPlaybookStep(
+                tenant_id=current_user.tenant_id,
+                step_order=idx,
                 milestone_offset_days=step.milestone_offset_days,
                 action_date=(
                     end_date + timedelta(days=step.milestone_offset_days)
@@ -483,15 +495,137 @@ async def instantiate_playbook(
             )
         )
 
-    return InstantiatedPlaybookRead(
-        playbook_id=playbook.playbook_id,
-        playbook_name=playbook.playbook_name,
-        scenario_type=playbook.scenario_type,
-        contract_id=contract_id,
-        contract_reference=contract.contract_reference,
-        contract_end_date=end_date,
-        steps=instantiated_steps,
+    saved = await repo.create_instantiated_playbook(session, instance)
+
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="instantiated_playbook.create",
+        entity_type="INSTANTIATED_PLAYBOOK",
+        entity_id=saved.instantiated_playbook_id,
     )
+
+    return saved
+
+
+async def get_instantiated_playbook(
+    session: AsyncSession,
+    instance_id: UUID,
+    current_user: CurrentUser,
+) -> InstantiatedPlaybook:
+    instance = await repo.get_instantiated_playbook_by_id(
+        session, instance_id, current_user.tenant_id
+    )
+    if not instance:
+        raise EntityNotFound("InstantiatedPlaybook", instance_id)
+    return instance
+
+
+async def list_instantiated_playbooks(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    contract_id: UUID | None = None,
+    playbook_id: UUID | None = None,
+    status: str | None = None,
+) -> tuple[list[InstantiatedPlaybook], int]:
+    return await repo.list_instantiated_playbooks(
+        session,
+        current_user.tenant_id,
+        limit=limit,
+        offset=offset,
+        contract_id=contract_id,
+        playbook_id=playbook_id,
+        status=status,
+    )
+
+
+async def get_instantiated_playbooks_by_contract(
+    session: AsyncSession,
+    contract_id: UUID,
+    current_user: CurrentUser,
+) -> list[InstantiatedPlaybook]:
+    return await repo.get_instantiated_playbooks_by_contract(
+        session, current_user.tenant_id, contract_id
+    )
+
+
+async def get_instantiated_playbooks_by_playbook(
+    session: AsyncSession,
+    playbook_id: UUID,
+    current_user: CurrentUser,
+) -> list[InstantiatedPlaybook]:
+    return await repo.get_instantiated_playbooks_by_playbook(
+        session, current_user.tenant_id, playbook_id
+    )
+
+
+async def update_instantiated_step(
+    session: AsyncSession,
+    instance_id: UUID,
+    step_index: int,
+    body: InstantiatedPlaybookStepUpdate,
+    current_user: CurrentUser,
+) -> InstantiatedPlaybook:
+    """Update a step's completion state and outcome.
+
+    Auto-sets completed_at/completed_by when is_completed transitions to True.
+    Auto-clears them when toggled back to False. Recomputes parent status.
+    """
+    from datetime import datetime, timezone
+
+    instance = await get_instantiated_playbook(session, instance_id, current_user)
+
+    step = await repo.get_instantiated_step(
+        session, instance_id, step_index, current_user.tenant_id
+    )
+    if not step:
+        raise EntityNotFound("InstantiatedPlaybookStep", f"{instance_id}/step/{step_index}")
+
+    updates: dict = {}
+    data = body.model_dump(exclude_unset=True)
+
+    if "is_completed" in data:
+        new_completed = data["is_completed"]
+        if new_completed and not step.is_completed:
+            updates["is_completed"] = True
+            updates["completed_at"] = datetime.now(timezone.utc)
+            updates["completed_by"] = current_user.user_id
+        elif not new_completed and step.is_completed:
+            updates["is_completed"] = False
+            updates["completed_at"] = None
+            updates["completed_by"] = None
+
+    if "outcome" in data:
+        updates["outcome"] = data["outcome"]
+    if "outcome_rating" in data:
+        updates["outcome_rating"] = data["outcome_rating"]
+
+    if updates:
+        await repo.update_instantiated_step(session, step, updates)
+
+    # Recompute parent status
+    await session.refresh(instance)
+    completed_count = sum(1 for s in instance.steps if s.is_completed)
+    total_count = len(instance.steps)
+
+    if completed_count == 0:
+        new_status = PlaybookInstanceStatus.NOT_STARTED
+    elif completed_count >= total_count:
+        new_status = PlaybookInstanceStatus.COMPLETED
+    else:
+        new_status = PlaybookInstanceStatus.IN_PROGRESS
+
+    if instance.status != new_status:
+        instance.status = new_status
+        instance.updated_by = current_user.user_id
+        await session.flush()
+
+    await session.refresh(instance)
+    return instance
 
 
 # ─── NegotiationIntelligenceService ──────────────────────────────────────────

@@ -10,6 +10,8 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.negotiation.models import (
+    InstantiatedPlaybook,
+    InstantiatedPlaybookStep,
     NegotiationEvent,
     NegotiationOutcome,
     NegotiationPlaybook,
@@ -336,3 +338,123 @@ async def get_all_outcomes_for_tenant(
         )
     )
     return list(result.scalars().all())
+
+
+# ─── InstantiatedPlaybook ──────────────────────────────────────────────────
+
+
+async def create_instantiated_playbook(
+    session: AsyncSession, instance: InstantiatedPlaybook
+) -> InstantiatedPlaybook:
+    session.add(instance)
+    await session.flush()
+    result = await session.execute(
+        select(InstantiatedPlaybook).where(
+            InstantiatedPlaybook.instantiated_playbook_id == instance.instantiated_playbook_id
+        )
+    )
+    return result.scalar_one()
+
+
+async def get_instantiated_playbook_by_id(
+    session: AsyncSession, instance_id: UUID, tenant_id: UUID
+) -> InstantiatedPlaybook | None:
+    result = await session.execute(
+        select(InstantiatedPlaybook).where(
+            InstantiatedPlaybook.instantiated_playbook_id == instance_id,
+            InstantiatedPlaybook.tenant_id == tenant_id,
+            InstantiatedPlaybook.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_instantiated_playbooks(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    contract_id: UUID | None = None,
+    playbook_id: UUID | None = None,
+    status: str | None = None,
+) -> tuple[list[InstantiatedPlaybook], int]:
+    base = select(InstantiatedPlaybook).where(
+        InstantiatedPlaybook.tenant_id == tenant_id,
+        InstantiatedPlaybook.deleted_at.is_(None),
+    )
+    count_q = select(func.count()).select_from(InstantiatedPlaybook).where(
+        InstantiatedPlaybook.tenant_id == tenant_id,
+        InstantiatedPlaybook.deleted_at.is_(None),
+    )
+
+    if contract_id is not None:
+        base = base.where(InstantiatedPlaybook.contract_id == contract_id)
+        count_q = count_q.where(InstantiatedPlaybook.contract_id == contract_id)
+
+    if playbook_id is not None:
+        base = base.where(InstantiatedPlaybook.playbook_id == playbook_id)
+        count_q = count_q.where(InstantiatedPlaybook.playbook_id == playbook_id)
+
+    if status:
+        base = base.where(InstantiatedPlaybook.status == status)
+        count_q = count_q.where(InstantiatedPlaybook.status == status)
+
+    total = (await session.execute(count_q)).scalar_one()
+    items = (
+        await session.execute(
+            base.order_by(InstantiatedPlaybook.created_at.desc()).offset(offset).limit(limit)
+        )
+    ).scalars().all()
+    return list(items), total
+
+
+async def get_instantiated_playbooks_by_contract(
+    session: AsyncSession, tenant_id: UUID, contract_id: UUID
+) -> list[InstantiatedPlaybook]:
+    result = await session.execute(
+        select(InstantiatedPlaybook).where(
+            InstantiatedPlaybook.tenant_id == tenant_id,
+            InstantiatedPlaybook.contract_id == contract_id,
+            InstantiatedPlaybook.deleted_at.is_(None),
+        ).order_by(InstantiatedPlaybook.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_instantiated_playbooks_by_playbook(
+    session: AsyncSession, tenant_id: UUID, playbook_id: UUID
+) -> list[InstantiatedPlaybook]:
+    result = await session.execute(
+        select(InstantiatedPlaybook).where(
+            InstantiatedPlaybook.tenant_id == tenant_id,
+            InstantiatedPlaybook.playbook_id == playbook_id,
+            InstantiatedPlaybook.deleted_at.is_(None),
+        ).order_by(InstantiatedPlaybook.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_instantiated_step(
+    session: AsyncSession, instance_id: UUID, step_order: int, tenant_id: UUID
+) -> InstantiatedPlaybookStep | None:
+    result = await session.execute(
+        select(InstantiatedPlaybookStep).where(
+            InstantiatedPlaybookStep.instantiated_playbook_id == instance_id,
+            InstantiatedPlaybookStep.step_order == step_order,
+            InstantiatedPlaybookStep.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def update_instantiated_step(
+    session: AsyncSession,
+    step: InstantiatedPlaybookStep,
+    updates: dict,
+) -> InstantiatedPlaybookStep:
+    for key, val in updates.items():
+        setattr(step, key, val)
+    await session.flush()
+    await session.refresh(step)
+    return step

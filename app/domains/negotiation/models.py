@@ -1,10 +1,10 @@
-"""NegotiationPlaybook, NegotiationEvent, and NegotiationOutcome models."""
+"""NegotiationPlaybook, NegotiationEvent, NegotiationOutcome, and InstantiatedPlaybook models."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -14,7 +14,9 @@ from app.shared.enums import (
     BatnaStrength,
     NegotiationEventType,
     OutcomeAssessment,
+    PlaybookInstanceStatus,
     PlaybookScenarioType,
+    StepOutcomeRating,
 )
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid
 
@@ -256,3 +258,136 @@ class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Bas
     def playbook_name(self) -> str | None:
         """Denormalized playbook name."""
         return self.playbook.playbook_name if self.playbook else None
+
+
+class InstantiatedPlaybook(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
+    """A persisted playbook instance applied to a specific contract.
+
+    Snapshots the playbook steps at instantiation time so edits to the source
+    playbook do not affect already-instantiated copies.
+    """
+    __tablename__ = "instantiated_playbooks"
+
+    instantiated_playbook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    playbook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("negotiation_playbooks.playbook_id"), nullable=False, index=True,
+    )
+    contract_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("contracts.contract_id"), nullable=False, index=True,
+    )
+    playbook_name: Mapped[str] = mapped_column(
+        String(255), nullable=False,
+    )
+    scenario_type: Mapped[PlaybookScenarioType] = mapped_column(nullable=False)
+    contract_reference: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    contract_end_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    status: Mapped[PlaybookInstanceStatus] = mapped_column(
+        nullable=False, default=PlaybookInstanceStatus.NOT_STARTED,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+    playbook: Mapped["NegotiationPlaybook"] = relationship(lazy="selectin")
+    contract: Mapped["Contract"] = relationship(lazy="selectin")  # noqa: F821
+    steps: Mapped[list["InstantiatedPlaybookStep"]] = relationship(
+        back_populates="instantiated_playbook",
+        order_by="InstantiatedPlaybookStep.step_order",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+    )
+    creator: Mapped["UserAccount | None"] = relationship(  # noqa: F821
+        foreign_keys=[created_by], lazy="selectin",
+    )
+
+    @hybrid_property
+    def created_by_name(self) -> str | None:
+        return self.creator.full_name if self.creator else None
+
+    @hybrid_property
+    def total_steps(self) -> int:
+        return len(self.steps) if self.steps else 0
+
+    @hybrid_property
+    def completed_steps(self) -> int:
+        return sum(1 for s in self.steps if s.is_completed) if self.steps else 0
+
+
+class InstantiatedPlaybookStep(TimestampMixin, Base):
+    """A single step in an instantiated playbook with completion tracking.
+
+    Stores a snapshot of the original step data plus completion state.
+    Tenant isolation is inherited from the parent InstantiatedPlaybook via RLS.
+    """
+    __tablename__ = "instantiated_playbook_steps"
+
+    step_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    instantiated_playbook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("instantiated_playbooks.instantiated_playbook_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.tenant_id"), nullable=False, index=True,
+    )
+    step_order: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    # Snapshot of original step data
+    milestone_offset_days: Mapped[int] = mapped_column(
+        Integer, nullable=False,
+    )
+    action_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True,
+    )
+    action: Mapped[str] = mapped_column(
+        Text, nullable=False,
+    )
+    responsible_role: Mapped[str] = mapped_column(
+        String(100), nullable=False,
+    )
+    deliverable: Mapped[str | None] = mapped_column(
+        String(500), nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    # Completion tracking
+    is_completed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    completed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    outcome: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+    )
+    outcome_rating: Mapped[StepOutcomeRating | None] = mapped_column(
+        nullable=True,
+    )
+
+    instantiated_playbook: Mapped["InstantiatedPlaybook"] = relationship(
+        back_populates="steps",
+    )
+    completer: Mapped["UserAccount | None"] = relationship(  # noqa: F821
+        foreign_keys=[completed_by], lazy="selectin",
+    )
+
+    @hybrid_property
+    def completed_by_name(self) -> str | None:
+        return self.completer.full_name if self.completer else None

@@ -143,6 +143,12 @@ CTR_ICIS_OLD = _uid(3, 10)   # TERMINATED — ICIS early-terminated 2021-2022
 # ── Implemented scenario (ScenarioStatus full-spectrum coverage) ──────────────
 SCEN_ICIS_SEATS = _uid(21, 4)  # IMPLEMENTED — ICIS seat reduction 5→3 (realised $28K savings)
 
+# ── Instantiated playbooks ────────────────────────────────────────────────────
+INST_BBG_RENEWAL   = _uid(40, 1)   # Standard Renewal vs Bloomberg   — IN_PROGRESS (4/7 steps done)
+INST_PLATTS_CONSOL = _uid(40, 2)   # Vendor Consolidation vs Platts  — COMPLETED   (10/10 steps done)
+INST_ARGUS_COMPET  = _uid(40, 3)   # Competitive Bid vs Argus Media  — NOT_STARTED (0/10 steps, several past-due)
+INST_ICIS_RENEWAL  = _uid(40, 4)   # Standard Renewal vs ICIS        — IN_PROGRESS (1/7 steps done)
+
 
 # ── Vendor + product names expected from ingestion ────────────────────────────
 _VENDOR_NAMES = [
@@ -255,6 +261,8 @@ def _wipe(conn, products: dict[str, str]) -> None:
         "scenario_actions",
         "negotiation_outcomes",
         "negotiation_events",
+        "instantiated_playbook_steps",
+        "instantiated_playbooks",
         "negotiation_playbooks",
         "overlap_analyses",
         "overlap_clusters",
@@ -1465,6 +1473,341 @@ def _seed_negotiation_playbooks(conn) -> None:
     """), {"steps_consolidation": steps_consolidation, "steps_renewal": steps_renewal, "steps_competitive": steps_competitive})
 
 
+def _seed_instantiated_playbooks(conn) -> None:
+    # Four instances covering all three status states.  Each demos a different
+    # stage of the playbook execution lifecycle:
+    #
+    #   INST_BBG_RENEWAL   — Standard Renewal vs Bloomberg  (IN_PROGRESS, 4/7 steps)
+    #   INST_PLATTS_CONSOL — Vendor Consolidation vs Platts (COMPLETED, 10/10 steps)
+    #   INST_ARGUS_COMPET  — Competitive Bid vs Argus       (NOT_STARTED, 0/10 steps — several past-due)
+    #   INST_ICIS_RENEWAL  — Standard Renewal vs ICIS       (IN_PROGRESS, 1/7 steps)
+    #
+    # Action dates are computed as: contract_end_date + milestone_offset_days.
+    # Completed-at timestamps are deliberate past dates so the audit trail reads
+    # naturally relative to today (2026-03-29).
+
+    # ── Parent instances ──────────────────────────────────────────────────────
+    instances = [
+        # (iid, pb_id, ctr_id, pb_name, scenario_type, ctr_ref, ctr_end,
+        #  status, creator, created_at, updated_at)
+        (INST_BBG_RENEWAL, PB_RENEWAL, CTR_BBG,
+         'Standard Renewal Playbook', 'STANDARD_RENEWAL', 'GETC-BBG-2023', '2026-12-31',
+         'IN_PROGRESS', DAVID, '2026-01-10T09:00:00+00:00', '2026-03-05T16:30:00+00:00'),
+        (INST_PLATTS_CONSOL, PB_CONSOL, CTR_PLATTS,
+         'Vendor Consolidation Playbook', 'VENDOR_CONSOLIDATION', 'GETC-PLT-2023', '2026-05-31',
+         'COMPLETED', EMILY, '2025-08-25T10:00:00+00:00', '2026-03-28T15:00:00+00:00'),
+        (INST_ARGUS_COMPET, PB_COMPET, CTR_ARGUS,
+         'Competitive Bid Playbook', 'COMPETITIVE_BID', 'GETC-ARG-2024', '2026-05-31',
+         'NOT_STARTED', EMILY, '2026-03-28T14:00:00+00:00', '2026-03-28T14:00:00+00:00'),
+        (INST_ICIS_RENEWAL, PB_RENEWAL, CTR_ICIS,
+         'Standard Renewal Playbook', 'STANDARD_RENEWAL', 'GETC-ICIS-2023', '2026-08-31',
+         'IN_PROGRESS', EMILY, '2026-02-20T11:00:00+00:00', '2026-03-10T14:45:00+00:00'),
+    ]
+    for (iid, pb_id, ctr_id, pb_name, scen_type, ctr_ref, ctr_end,
+         status, creator, created_at, updated_at) in instances:
+        conn.execute(text(f"""
+            INSERT INTO instantiated_playbooks (
+                instantiated_playbook_id, tenant_id, playbook_id, contract_id,
+                playbook_name, scenario_type, contract_reference, contract_end_date,
+                status, created_by, updated_by, created_at, updated_at
+            ) VALUES (
+                '{iid}', '{T}', '{pb_id}', '{ctr_id}',
+                :pb_name, :scen_type, :ctr_ref, :ctr_end,
+                :status, '{creator}', '{creator}', :created_at, :updated_at
+            ) ON CONFLICT DO NOTHING
+        """), {"pb_name": pb_name, "scen_type": scen_type, "ctr_ref": ctr_ref,
+               "ctr_end": ctr_end, "status": status,
+               "created_at": created_at, "updated_at": updated_at})
+
+    # ── Steps ─────────────────────────────────────────────────────────────────
+    # Tuple: (step_uuid, inst_id, step_order, offset_days, action_date,
+    #         action, role, deliverable, notes,
+    #         is_completed, completed_at, completed_by,
+    #         outcome, outcome_rating)
+    _steps = [
+
+        # ── INST_BBG_RENEWAL — Standard Renewal vs Bloomberg (IN_PROGRESS 4/7) ──
+        # Contract end: 2026-12-31.  Steps completed early, ahead of action_dates.
+        (_uid(41,  1), INST_BBG_RENEWAL, 0, -180, '2026-07-04',
+         'Review current contract terms and usage data', 'PROCUREMENT_ANALYST',
+         'Contract review summary', 'Check usage trends for underutilised seats',
+         True, '2026-01-15T10:30:00+00:00', EMILY,
+         'Full contract audit complete. Bloomberg Terminal at 85% utilisation; '
+         'Data License at 62% — flagged for renegotiation. CPI cap clause '
+         'identified as primary leverage point.',
+         'ACHIEVED'),
+
+        (_uid(41,  2), INST_BBG_RENEWAL, 1, -150, '2026-08-03',
+         'Assess relationship score and vendor satisfaction', 'PROCUREMENT_ANALYST',
+         'Relationship score update', 'Log latest vendor relationship score in the platform',
+         True, '2026-01-22T09:15:00+00:00', EMILY,
+         'Relationship score logged at 72/100. Bloomberg AM responsive and keen '
+         'to retain GETC as a multi-year customer. No service incidents in 2025.',
+         'ACHIEVED'),
+
+        (_uid(41,  3), INST_BBG_RENEWAL, 2, -120, '2026-09-02',
+         'Benchmark vendor pricing against market alternatives', 'PROCUREMENT_ANALYST',
+         'Pricing benchmark report', 'Use MARKET_BENCHMARK leverage tactic in negotiations',
+         True, '2026-02-10T14:00:00+00:00', EMILY,
+         'Benchmark complete. Bloomberg priced 12% above market median. '
+         'FactSet and Refinitiv confirmed as viable alternatives but lack '
+         'commodity depth for Energy Trading Desk requirements.',
+         'PARTIALLY_ACHIEVED'),
+
+        (_uid(41,  4), INST_BBG_RENEWAL, 3, -90, '2026-10-02',
+         'Open renewal discussions with vendor account manager', 'PROCUREMENT_MANAGER',
+         'Initial renewal proposal from vendor', None,
+         True, '2026-03-05T11:00:00+00:00', DAVID,
+         'Bloomberg AM presented 4.5% uplift proposal. David countered citing '
+         '12% premium vs market median and 62% Data License utilisation. '
+         'Vendor acknowledged data and agreed to escalate internally for approval.',
+         'ACHIEVED'),
+
+        (_uid(41,  5), INST_BBG_RENEWAL, 4, -60, '2026-11-01',
+         'Counter-propose pricing using usage data and benchmark evidence', 'PROCUREMENT_MANAGER',
+         'Counter-proposal document', 'Use USAGE_DATA and BUDGET_CONSTRAINT leverage tactics',
+         False, None, None, None, None),
+
+        (_uid(41,  6), INST_BBG_RENEWAL, 5, -30, '2026-12-01',
+         'Finalise renewal terms and legal review', 'LEGAL',
+         'Approved renewal amendment', None,
+         False, None, None, None, None),
+
+        (_uid(41,  7), INST_BBG_RENEWAL, 6, 0, '2026-12-31',
+         'Sign renewal; record outcome and lessons learned', 'PROCUREMENT_MANAGER',
+         'Signed renewal; negotiation outcome record', None,
+         False, None, None, None, None),
+
+        # ── INST_PLATTS_CONSOL — Vendor Consolidation vs Platts (COMPLETED 10/10) ──
+        # Contract end: 2026-05-31.  All 10 steps completed; last 3 done ahead of schedule.
+        (_uid(41, 11), INST_PLATTS_CONSOL, 0, -270, '2025-09-03',
+         'Run overlap analysis and identify consolidation candidates', 'PROCUREMENT_ANALYST',
+         'Overlap analysis report with consolidation shortlist',
+         'Use the platform overlap dashboard to pull current scores',
+         True, '2025-09-08T09:00:00+00:00', EMILY,
+         'Overlap analysis run. Platts Oil and Argus Crude show 71% coverage '
+         'overlap. Both shortlisted for consolidation review.',
+         'ACHIEVED'),
+
+        (_uid(41, 12), INST_PLATTS_CONSOL, 1, -240, '2025-10-03',
+         'Assess subscription dependencies and switching costs', 'PROCUREMENT_ANALYST',
+         'Dependency impact assessment per subscription',
+         'Focus on MISSION_CRITICAL and IMPORTANT dependencies',
+         True, '2025-10-10T10:30:00+00:00', EMILY,
+         'Energy Desk confirmed Argus Crude covers 90% of Platts Oil use cases. '
+         'Switching cost estimated at 3 months parallel run (~$45K one-off).',
+         'ACHIEVED'),
+
+        (_uid(41, 13), INST_PLATTS_CONSOL, 2, -210, '2025-11-02',
+         'Issue RFI to 2\u20133 alternative vendors', 'PROCUREMENT_MANAGER',
+         'RFI document and vendor responses',
+         'Use product comparison data to frame RFI questions',
+         True, '2025-11-07T14:00:00+00:00', DAVID,
+         'RFI issued to Argus, OPIS, and S&P Global Commodity Insights. '
+         'Argus and OPIS responded with full coverage maps; S&P declined to respond.',
+         'PARTIALLY_ACHIEVED'),
+
+        (_uid(41, 14), INST_PLATTS_CONSOL, 3, -180, '2025-12-02',
+         'Present consolidation scenario to business units', 'PROCUREMENT_MANAGER',
+         'Stakeholder sign-off document',
+         'Address coverage gaps and transition timelines',
+         True, '2025-12-09T11:00:00+00:00', DAVID,
+         'Commodities Desk and Energy Trading signed off on consolidation plan. '
+         'Risk & Compliance requested 90-day parallel run as a coverage risk mitigation.',
+         'ACHIEVED'),
+
+        (_uid(41, 15), INST_PLATTS_CONSOL, 4, -150, '2026-01-01',
+         'Issue formal RFP to shortlisted vendors', 'PROCUREMENT_MANAGER',
+         'RFP responses and scoring matrix', None,
+         True, '2026-01-08T10:00:00+00:00', EMILY,
+         'RFP issued to Argus and OPIS. Argus scored 88/100 on evaluation matrix; '
+         'OPIS 71/100. Argus selected as preferred vendor on coverage and support SLAs.',
+         'ACHIEVED'),
+
+        (_uid(41, 16), INST_PLATTS_CONSOL, 5, -120, '2026-01-31',
+         'Open negotiations with preferred vendor using volume commitment leverage',
+         'PROCUREMENT_MANAGER',
+         'Initial negotiation position paper',
+         'Leverage consolidated volume; target 15\u201325% discount vs. current split spend',
+         True, '2026-02-05T15:30:00+00:00', DAVID,
+         'Negotiation opened. Argus offered 14% volume discount on consolidated '
+         'Crude + Gas bundle. David pushed for 18% citing 3-year commitment intent.',
+         'ACHIEVED'),
+
+        (_uid(41, 17), INST_PLATTS_CONSOL, 6, -90, '2026-03-02',
+         'Finalise contract terms and SLA commitments', 'LEGAL',
+         'Redlined contract draft',
+         'Ensure MFN, termination-for-convenience, and audit rights clauses',
+         True, '2026-03-10T13:00:00+00:00', DAVID,
+         'Contract finalised at 16% discount on consolidated volume. '
+         'MFN clause, 90-day termination-for-convenience, and annual audit rights all secured.',
+         'ACHIEVED'),
+
+        (_uid(41, 18), INST_PLATTS_CONSOL, 7, -60, '2026-04-01',
+         'Plan parallel run period and transition timeline', 'PROCUREMENT_ANALYST',
+         'Transition plan with cutover dates', None,
+         True, '2026-03-20T10:00:00+00:00', EMILY,
+         '60-day parallel run plan drafted and agreed with Energy Desk: '
+         '2026-04-01 to 2026-05-31. Completed ahead of schedule.',
+         'ACHIEVED'),
+
+        (_uid(41, 19), INST_PLATTS_CONSOL, 8, -30, '2026-05-01',
+         'Serve notice on cancelled subscriptions', 'PROCUREMENT_MANAGER',
+         'Notice letters to discontinued vendors',
+         'Verify notice period obligations per contract clauses',
+         True, '2026-03-25T09:30:00+00:00', EMILY,
+         'Formal notice served to Platts on 25 Mar 2026. 60-day contractual notice '
+         'period satisfied. Platts Gas Assessment retained separately under existing terms.',
+         'ACHIEVED'),
+
+        (_uid(41, 20), INST_PLATTS_CONSOL, 9, 0, '2026-05-31',
+         'Execute new consolidated contract and document lessons learned',
+         'PROCUREMENT_MANAGER',
+         'Signed contract; negotiation outcome record', None,
+         True, '2026-03-28T15:00:00+00:00', DAVID,
+         'Argus contract executed early (28 Mar 2026). Net saving: 16% vs prior '
+         'Platts Oil spend (~$29K p.a.). Consolidation completed 2 months ahead of '
+         'schedule. Key lesson: strong Argus onboarding support shortened parallel run.',
+         'ACHIEVED'),
+
+        # ── INST_ARGUS_COMPET — Competitive Bid vs Argus (NOT_STARTED 0/10) ──
+        # Contract end: 2026-05-31.  Instantiated 2026-03-28; steps 0-6 are past-due.
+        # Demos urgency: procurement manager needs to catch up immediately.
+        (_uid(41, 21), INST_ARGUS_COMPET, 0, -270, '2025-09-03',
+         'Confirm BATNA: validate alternative products can meet requirements',
+         'PROCUREMENT_ANALYST',
+         'BATNA assessment report',
+         'Use the platform BATNA score endpoint to confirm strength',
+         False, None, None, None, None),
+
+        (_uid(41, 22), INST_ARGUS_COMPET, 1, -240, '2025-10-03',
+         'Notify incumbent of intent to run competitive process', 'PROCUREMENT_MANAGER',
+         'Intent-to-bid letter', 'Use INTENT_TO_NOT_RENEW leverage tactic',
+         False, None, None, None, None),
+
+        (_uid(41, 23), INST_ARGUS_COMPET, 2, -210, '2025-11-02',
+         'Issue RFP to 3\u20134 alternative vendors', 'PROCUREMENT_MANAGER',
+         'RFP with detailed scoring criteria',
+         'Include coverage, SLA, pricing, and support criteria',
+         False, None, None, None, None),
+
+        (_uid(41, 24), INST_ARGUS_COMPET, 3, -180, '2025-12-02',
+         'Evaluate RFP responses and shortlist to 2 finalists', 'PROCUREMENT_ANALYST',
+         'Vendor evaluation scorecard', None,
+         False, None, None, None, None),
+
+        (_uid(41, 25), INST_ARGUS_COMPET, 4, -150, '2026-01-01',
+         'Present competitive alternatives to incumbent; request best offer',
+         'PROCUREMENT_MANAGER',
+         'Incumbent best-and-final offer', 'Use COMPETITIVE_ALTERNATIVE leverage tactic',
+         False, None, None, None, None),
+
+        (_uid(41, 26), INST_ARGUS_COMPET, 5, -120, '2026-01-31',
+         'Run finalist negotiations in parallel', 'PROCUREMENT_MANAGER',
+         'Final bid comparison matrix', None,
+         False, None, None, None, None),
+
+        (_uid(41, 27), INST_ARGUS_COMPET, 6, -90, '2026-03-02',
+         'Select preferred vendor; notify unsuccessful bidders', 'PROCUREMENT_MANAGER',
+         'Award decision memo', None,
+         False, None, None, None, None),
+
+        (_uid(41, 28), INST_ARGUS_COMPET, 7, -60, '2026-04-01',
+         'Legal contract negotiation with preferred vendor', 'LEGAL',
+         'Executed contract draft',
+         'Insist on MFN, termination-for-convenience, and price-protection clauses',
+         False, None, None, None, None),
+
+        (_uid(41, 29), INST_ARGUS_COMPET, 8, -30, '2026-05-01',
+         'Plan parallel run and transition; serve notice on incumbent if switching',
+         'PROCUREMENT_ANALYST',
+         'Transition plan', None,
+         False, None, None, None, None),
+
+        (_uid(41, 30), INST_ARGUS_COMPET, 9, 0, '2026-05-31',
+         'Execute new contract; document outcome and lessons learned',
+         'PROCUREMENT_MANAGER',
+         'Signed contract; negotiation outcome record', None,
+         False, None, None, None, None),
+
+        # ── INST_ICIS_RENEWAL — Standard Renewal vs ICIS (IN_PROGRESS 1/7) ──
+        # Contract end: 2026-08-31.  Step 0 action_date 2026-03-04 was past-due;
+        # completed on 2026-03-10 (6 days late).  Remaining steps are upcoming.
+        (_uid(41, 31), INST_ICIS_RENEWAL, 0, -180, '2026-03-04',
+         'Review current contract terms and usage data', 'PROCUREMENT_ANALYST',
+         'Contract review summary', 'Check usage trends for underutilised seats',
+         True, '2026-03-10T11:00:00+00:00', EMILY,
+         'ICIS contract reviewed. 3 of 5 seats actively utilised. Chemical Business '
+         'coverage rated essential by Commodities Desk. No strong direct alternative '
+         'identified — BATNA is WEAK, noted for negotiation strategy.',
+         'ACHIEVED'),
+
+        (_uid(41, 32), INST_ICIS_RENEWAL, 1, -150, '2026-04-03',
+         'Assess relationship score and vendor satisfaction', 'PROCUREMENT_ANALYST',
+         'Relationship score update', 'Log latest vendor relationship score in the platform',
+         False, None, None, None, None),
+
+        (_uid(41, 33), INST_ICIS_RENEWAL, 2, -120, '2026-05-03',
+         'Benchmark vendor pricing against market alternatives', 'PROCUREMENT_ANALYST',
+         'Pricing benchmark report', 'Use MARKET_BENCHMARK leverage tactic in negotiations',
+         False, None, None, None, None),
+
+        (_uid(41, 34), INST_ICIS_RENEWAL, 3, -90, '2026-06-02',
+         'Open renewal discussions with vendor account manager', 'PROCUREMENT_MANAGER',
+         'Initial renewal proposal from vendor', None,
+         False, None, None, None, None),
+
+        (_uid(41, 35), INST_ICIS_RENEWAL, 4, -60, '2026-07-02',
+         'Counter-propose pricing using usage data and benchmark evidence',
+         'PROCUREMENT_MANAGER',
+         'Counter-proposal document', 'Use USAGE_DATA and BUDGET_CONSTRAINT leverage tactics',
+         False, None, None, None, None),
+
+        (_uid(41, 36), INST_ICIS_RENEWAL, 5, -30, '2026-08-01',
+         'Finalise renewal terms and legal review', 'LEGAL',
+         'Approved renewal amendment', None,
+         False, None, None, None, None),
+
+        (_uid(41, 37), INST_ICIS_RENEWAL, 6, 0, '2026-08-31',
+         'Sign renewal; record outcome and lessons learned', 'PROCUREMENT_MANAGER',
+         'Signed renewal; negotiation outcome record', None,
+         False, None, None, None, None),
+    ]
+
+    for row in _steps:
+        (step_id, inst_id, step_order, offset_days, action_date,
+         action, role, deliverable, notes,
+         is_completed, completed_at, completed_by,
+         outcome, outcome_rating) = row
+
+        completed_at_sql  = f"'{completed_at}'"  if completed_at  else "NULL"
+        completed_by_sql  = f"'{completed_by}'"  if completed_by  else "NULL"
+        outcome_rating_sql = f"'{outcome_rating}'" if outcome_rating else "NULL"
+        is_completed_sql  = "true" if is_completed else "false"
+
+        conn.execute(text(f"""
+            INSERT INTO instantiated_playbook_steps (
+                step_id, instantiated_playbook_id, tenant_id, step_order,
+                milestone_offset_days, action_date, action, responsible_role,
+                deliverable, notes, is_completed, completed_at, completed_by,
+                outcome, outcome_rating, created_at, updated_at
+            ) VALUES (
+                '{step_id}', '{inst_id}', '{T}', {step_order},
+                {offset_days}, :action_date, :action, :role,
+                :deliverable, :notes, {is_completed_sql},
+                {completed_at_sql}, {completed_by_sql},
+                :outcome, {outcome_rating_sql}, NOW(), NOW()
+            ) ON CONFLICT DO NOTHING
+        """), {
+            "action_date":  action_date,
+            "action":       action,
+            "role":         role,
+            "deliverable":  deliverable,
+            "notes":        notes,
+            "outcome":      outcome,
+        })
+
+
 def _seed_negotiation_outcomes(conn, vendors: dict) -> None:
     rows = [
         # (oid, ctr_id, vname, year, start_pos, target, final, disc_ask, disc_list,
@@ -1822,7 +2165,8 @@ def _seed_attestation_recipients(conn) -> None:
 # ── Orchestration ─────────────────────────────────────────────────────────────
 
 def run(*, wipe_first: bool = True) -> None:
-    engine = create_engine(DATABASE_URL)
+    sync_url = DATABASE_URL.replace("postgresql+asyncpg", "postgresql+psycopg")
+    engine = create_engine(sync_url)
 
     with engine.begin() as conn:
         # Superuser (mktintel role) bypass policy covers all RLS-protected tables.
@@ -1889,6 +2233,7 @@ def run(*, wipe_first: bool = True) -> None:
         _seed_negotiation_playbooks(conn)
         _seed_negotiation_outcomes(conn, vendors)
         _seed_negotiation_events(conn)   # must follow vendor_contacts
+        _seed_instantiated_playbooks(conn)   # must follow negotiation_playbooks + contracts
 
         # Approvals
         _seed_approval_chains(conn)
