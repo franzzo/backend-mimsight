@@ -2165,7 +2165,8 @@ def _seed_attestation_recipients(conn) -> None:
 # ── Orchestration ─────────────────────────────────────────────────────────────
 
 def run(*, wipe_first: bool = True) -> None:
-    sync_url = DATABASE_URL.replace("postgresql+asyncpg", "postgresql+psycopg")
+    import re
+    sync_url = re.sub(r'^postgres(ql)?(\+\w+)?://', 'postgresql+psycopg://', DATABASE_URL)
     engine = create_engine(sync_url)
 
     with engine.begin() as conn:
