@@ -11,6 +11,7 @@ from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.renewals import service
 from app.domains.renewals.schemas import (
+    CalendarContractRead,
     ComputeResponse,
     EscalationTrackingRead,
     MilestoneDetailRead,
@@ -136,6 +137,18 @@ async def get_risk_scores(
         session, current_user, within_days=within_days, limit=limit, offset=offset,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ─── GET /renewals/calendar ─────────────────────────────────────────────────
+
+
+@renewal_router.get("/calendar", response_model=list[CalendarContractRead])
+async def get_calendar_contracts(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """All contracts expiring in the next 12 months for the renewal calendar view."""
+    return await service.get_calendar_contracts(session, current_user)
 
 
 # ─── GET /renewals/upcoming ─────────────────────────────────────────────────

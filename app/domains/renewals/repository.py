@@ -276,6 +276,27 @@ async def get_contracts_expiring_within(
     return list(result.scalars().all()), total
 
 
+async def get_calendar_contracts(
+    session: AsyncSession,
+    *,
+    days: int = 365,
+) -> list[Contract]:
+    """All contracts expiring within N days — no pagination, date-bounded only."""
+    today = date.today()
+    horizon = today + timedelta(days=days)
+    result = await session.execute(
+        select(Contract)
+        .where(
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+            Contract.contract_end_date >= today,
+            Contract.contract_end_date <= horizon,
+        )
+        .order_by(Contract.contract_end_date.asc())
+    )
+    return list(result.scalars().all())
+
+
 async def get_max_contract_value(session: AsyncSession) -> Decimal:
     """Get the maximum annual_contract_value across all active contracts for the tenant."""
     result = await session.execute(

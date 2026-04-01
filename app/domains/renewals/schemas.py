@@ -151,6 +151,27 @@ class UpcomingContractRead(ReadBaseModel):
     total_users: int
 
 
+# ─── Calendar Contracts ─────────────────────────────────────────────────────
+
+
+class CalendarContractRead(ReadBaseModel):
+    contract_id: UUID
+    contract_reference: str | None
+    vendor_id: UUID
+    vendor_name: str
+    contract_status: ContractStatus
+    contract_end_date: date
+    days_remaining: int
+    annual_contract_value: Decimal
+    currency_code: str
+    auto_renewal: bool
+    notice_period_days: int | None
+    notice_deadline_date: date | None
+    total_subscriptions: int
+    total_users: int
+    risk_level: RenewalRiskLevel
+
+
 # ─── Escalation Tracking ────────────────────────────────────────────────────
 
 

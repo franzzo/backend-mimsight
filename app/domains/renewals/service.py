@@ -23,6 +23,7 @@ from app.core.security import CurrentUser
 from app.domains.renewals import repository as repo
 from app.domains.renewals.models import RenewalMilestone
 from app.domains.renewals.schemas import (
+    CalendarContractRead,
     ComputeResponse,
     EscalationTrackingRead,
     MilestoneUpdate,
@@ -653,6 +654,100 @@ async def compute_risk_scores(
     # Sort by composite score descending (highest risk first)
     results.sort(key=lambda r: r.composite_score, reverse=True)
     return results, total
+
+
+# ─── Calendar Contracts ──────────────────────────────────────────────────────
+
+
+async def get_calendar_contracts(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list[CalendarContractRead]:
+    """Return all contracts expiring within the next 12 months for the calendar view.
+
+    Embeds risk_level so the frontend needs only one request — no secondary
+    risk-scores call, no pagination, no limit parameter.
+    """
+    contracts = await repo.get_calendar_contracts(session, days=365)
+    if not contracts:
+        return []
+
+    config = await get_configuration(session, current_user.tenant_id)
+    _wv = getattr(config, "risk_weight_value", None)
+    _wu = getattr(config, "risk_weight_urgency", None)
+    _wn = getattr(config, "risk_weight_notice", None)
+    _wd = getattr(config, "risk_weight_dependency", None)
+    _wa = getattr(config, "risk_weight_alternative", None)
+    w_value = float(_wv) if _wv is not None else 0.25
+    w_urgency = float(_wu) if _wu is not None else 0.25
+    w_notice = float(_wn) if _wn is not None else 0.20
+    w_dependency = float(_wd) if _wd is not None else 0.15
+    w_alternative = float(_wa) if _wa is not None else 0.15
+
+    max_value = await repo.get_max_contract_value(session)
+    today = date.today()
+    results: list[CalendarContractRead] = []
+
+    for contract in contracts:
+        days_remaining = (contract.contract_end_date - today).days
+        total_users = await repo.get_total_users_for_contract(
+            session, contract.contract_id
+        )
+        sub_count = await repo.get_subscription_count_for_contract(
+            session, contract.contract_id
+        )
+        alt_count = await repo.count_alternative_products(
+            session, contract.contract_id
+        )
+        procurement_intel = await vendor_service.get_vendor_procurement_intel(
+            session, contract.vendor_id
+        )
+        switching_difficulty = procurement_intel.switching_difficulty if procurement_intel else None
+
+        value_score = _compute_value_score(contract.annual_contract_value, max_value)
+        urgency_score = _compute_urgency_score(days_remaining)
+        notice_score = _compute_notice_score(contract.auto_renewal, contract.notice_deadline_date)
+        dependency_score = _compute_dependency_score(total_users)
+        alternative_score = _compute_alternative_score(alt_count, switching_difficulty)
+
+        if procurement_intel and procurement_intel.typical_annual_uplift_high is not None:
+            _, avg_escalation_pct, _ = await repo.get_escalation_data_for_contract(
+                session, contract.contract_id
+            )
+            if avg_escalation_pct is not None and avg_escalation_pct > procurement_intel.typical_annual_uplift_high:
+                urgency_score = min(urgency_score + 10.0, 100.0)
+
+        composite = round(
+            value_score * w_value
+            + urgency_score * w_urgency
+            + notice_score * w_notice
+            + dependency_score * w_dependency
+            + alternative_score * w_alternative,
+            2,
+        )
+        vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
+
+        results.append(
+            CalendarContractRead(
+                contract_id=contract.contract_id,
+                contract_reference=contract.contract_reference,
+                vendor_id=contract.vendor_id,
+                vendor_name=vendor_name,
+                contract_status=contract.contract_status,
+                contract_end_date=contract.contract_end_date,
+                days_remaining=days_remaining,
+                annual_contract_value=contract.annual_contract_value,
+                currency_code=contract.currency_code,
+                auto_renewal=contract.auto_renewal,
+                notice_period_days=contract.notice_period_days,
+                notice_deadline_date=contract.notice_deadline_date,
+                total_subscriptions=sub_count,
+                total_users=total_users,
+                risk_level=_classify_risk(composite),
+            )
+        )
+
+    return results
 
 
 # ─── Upcoming Contracts ──────────────────────────────────────────────────────
