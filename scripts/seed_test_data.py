@@ -517,16 +517,16 @@ def _seed_contracts(conn, vendors: dict) -> None:
          450000, 1350000, "USD", "ANNUAL",    False, None, 90, None,       DAVID),
         (CTR_SPG,    "S&P Global",     "GETC-SPG-2024",   "ACTIVE",    "2024-01-01", "2026-12-31",
          280000, 560000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
-        (CTR_PLATTS, "Platts",         "GETC-PLT-2023",   "EXPIRING",  "2023-06-01", "2026-05-31",
-         180000, 540000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-01", EMILY),
+        (CTR_PLATTS, "Platts",         "GETC-PLT-2023",   "EXPIRING",  "2023-06-01", "2026-06-29",
+         180000, 540000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-30", EMILY),
         (CTR_WMAC,   "Wood Mackenzie", "GETC-WMAC-2024",  "ACTIVE",    "2024-03-01", "2027-02-28",
          220000, 660000,  "USD", "ANNUAL",    False, None, 90, None,       DAVID),
         (CTR_KPLER,  "Kpler",          "GETC-KPL-2025",   "ACTIVE",    "2025-01-01", "2027-12-31",
          95000,  190000,  "USD", "SEMI_ANNUAL", False, None, 60, None,    EMILY),
         (CTR_ICIS,   "ICIS",           "GETC-ICIS-2023",  "ACTIVE",    "2023-09-01", "2026-08-31",
          75000,  225000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
-        (CTR_ARGUS,  "Argus Media",    "GETC-ARG-2024",   "EXPIRING",  "2024-06-01", "2026-05-31",
-         85000,  170000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-01", EMILY),
+        (CTR_ARGUS,  "Argus Media",    "GETC-ARG-2024",   "EXPIRING",  "2024-06-01", "2026-06-29",
+         85000,  170000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-30", EMILY),
         # Historical contracts — status coverage (no active subscriptions)
         (CTR_SPG_OLD,  "S&P Global",  "GETC-SPG-2022",   "EXPIRED",   "2022-01-01", "2023-12-31",
          260000, 520000,  "USD", "ANNUAL",    False, None, 60, None,         EMILY),
@@ -603,7 +603,7 @@ def _seed_clauses(conn) -> None:
         (_uid(9, 3),  CTR_SPG,    "AUDIT_RIGHTS",
          "GETC has right to audit seat usage with 30-day notice.", True,  "INFORMATIONAL"),
         (_uid(9, 4),  CTR_PLATTS, "AUTO_RENEWAL",
-         "Contract auto-renews for 12 months if notice not given by 1 April.", False, "CRITICAL"),
+         "Contract auto-renews for 12 months if notice not given by 30 April.", False, "CRITICAL"),
         (_uid(9, 5),  CTR_PLATTS, "PRICE_PROTECTION",
          "No MFN clause. Vendor retains full list-price increase rights.", False, "IMPORTANT"),
         (_uid(9, 6),  CTR_WMAC,   "MFN",
@@ -698,7 +698,7 @@ def _seed_cost_histories(conn) -> None:
         (_uid(5, 14), SUB_ICIS,       "2023-09-01", "2024-08-31",  70000, "EUR", "NEW",        None,  None),
         (_uid(5, 15), SUB_ICIS,       "2024-09-01", "2025-08-31",  75000, "EUR", "RENEWAL",    7.14,  "ABOVE_MARKET"),
         (_uid(5, 16), SUB_ARGUS,      "2024-06-01", "2025-05-31",  82000, "USD", "NEW",        None,  None),
-        (_uid(5, 17), SUB_ARGUS,      "2025-06-01", "2026-05-31",  85000, "USD", "ESCALATION", 3.66,  "NONE"),
+        (_uid(5, 17), SUB_ARGUS,      "2025-06-01", "2026-06-29",  85000, "USD", "ESCALATION", 3.66,  "NONE"),
     ]
     for (chid, sid, pstart, pend, acost, curr, reason, pct, flag) in rows:
         pct_sql  = str(pct)  if pct  is not None else "NULL"
@@ -927,13 +927,13 @@ def _seed_renewal_milestones(conn) -> None:
         (_uid(13, 1), CTR_BBG, "RENEWAL_WINDOW", "2026-10-02", 90,  "PENDING",     DAVID, "MEDIUM"),
         (_uid(13, 2), CTR_BBG, "RENEWAL_WINDOW", "2026-11-01", 60,  "PENDING",     DAVID, "HIGH"),
         (_uid(13, 3), CTR_BBG, "CONTRACT_EXPIRY","2026-12-31", None,"PENDING",     DAVID, "HIGH"),
-        # Platts — EXPIRING, notice deadline 1 Apr 2026 (6 days away)
-        (_uid(13, 4), CTR_PLATTS,"NOTICE_DEADLINE","2026-04-01",None,"PENDING",    EMILY, "CRITICAL"),
-        (_uid(13, 5), CTR_PLATTS,"RENEWAL_WINDOW","2026-03-02", 90,  "ACKNOWLEDGED",EMILY,"CRITICAL"),
-        (_uid(13, 6), CTR_PLATTS,"CONTRACT_EXPIRY","2026-05-31",None,"PENDING",    EMILY, "CRITICAL"),
-        # Argus — also EXPIRING, notice deadline 1 Apr 2026
-        (_uid(13, 7), CTR_ARGUS, "NOTICE_DEADLINE","2026-04-01",None,"PENDING",    EMILY, "HIGH"),
-        (_uid(13, 8), CTR_ARGUS, "CONTRACT_EXPIRY","2026-05-31",None,"PENDING",    EMILY, "HIGH"),
+        # Platts — EXPIRING, notice deadline 30 Apr 2026 (30 days away)
+        (_uid(13, 4), CTR_PLATTS,"NOTICE_DEADLINE","2026-04-30",None,"PENDING",    EMILY, "CRITICAL"),
+        (_uid(13, 5), CTR_PLATTS,"RENEWAL_WINDOW","2026-03-31", 90,  "ACKNOWLEDGED",EMILY,"CRITICAL"),
+        (_uid(13, 6), CTR_PLATTS,"CONTRACT_EXPIRY","2026-06-29",None,"PENDING",    EMILY, "CRITICAL"),
+        # Argus — also EXPIRING, notice deadline 30 Apr 2026
+        (_uid(13, 7), CTR_ARGUS, "NOTICE_DEADLINE","2026-04-30",None,"PENDING",    EMILY, "HIGH"),
+        (_uid(13, 8), CTR_ARGUS, "CONTRACT_EXPIRY","2026-06-29",None,"PENDING",    EMILY, "HIGH"),
         # ICIS — expires Aug 2026
         (_uid(13, 9), CTR_ICIS, "RENEWAL_WINDOW",  "2026-05-31", 90,  "PENDING",   EMILY, "MEDIUM"),
         (_uid(13,10), CTR_ICIS, "CONTRACT_EXPIRY", "2026-08-31", None,"PENDING",   EMILY, "MEDIUM"),
@@ -1484,7 +1484,7 @@ def _seed_instantiated_playbooks(conn) -> None:
     #
     # Action dates are computed as: contract_end_date + milestone_offset_days.
     # Completed-at timestamps are deliberate past dates so the audit trail reads
-    # naturally relative to today (2026-03-29).
+    # naturally relative to today (2026-03-31).
 
     # ── Parent instances ──────────────────────────────────────────────────────
     instances = [
@@ -1494,10 +1494,10 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Standard Renewal Playbook', 'STANDARD_RENEWAL', 'GETC-BBG-2023', '2026-12-31',
          'IN_PROGRESS', DAVID, '2026-01-10T09:00:00+00:00', '2026-03-05T16:30:00+00:00'),
         (INST_PLATTS_CONSOL, PB_CONSOL, CTR_PLATTS,
-         'Vendor Consolidation Playbook', 'VENDOR_CONSOLIDATION', 'GETC-PLT-2023', '2026-05-31',
+         'Vendor Consolidation Playbook', 'VENDOR_CONSOLIDATION', 'GETC-PLT-2023', '2026-06-29',
          'COMPLETED', EMILY, '2025-08-25T10:00:00+00:00', '2026-03-28T15:00:00+00:00'),
         (INST_ARGUS_COMPET, PB_COMPET, CTR_ARGUS,
-         'Competitive Bid Playbook', 'COMPETITIVE_BID', 'GETC-ARG-2024', '2026-05-31',
+         'Competitive Bid Playbook', 'COMPETITIVE_BID', 'GETC-ARG-2024', '2026-06-29',
          'NOT_STARTED', EMILY, '2026-03-28T14:00:00+00:00', '2026-03-28T14:00:00+00:00'),
         (INST_ICIS_RENEWAL, PB_RENEWAL, CTR_ICIS,
          'Standard Renewal Playbook', 'STANDARD_RENEWAL', 'GETC-ICIS-2023', '2026-08-31',
@@ -1579,8 +1579,8 @@ def _seed_instantiated_playbooks(conn) -> None:
          False, None, None, None, None),
 
         # ── INST_PLATTS_CONSOL — Vendor Consolidation vs Platts (COMPLETED 10/10) ──
-        # Contract end: 2026-05-31.  All 10 steps completed; last 3 done ahead of schedule.
-        (_uid(41, 11), INST_PLATTS_CONSOL, 0, -270, '2025-09-03',
+        # Contract end: 2026-06-29.  All 10 steps completed; last 3 done ahead of schedule.
+        (_uid(41, 11), INST_PLATTS_CONSOL, 0, -270, '2025-10-02',
          'Run overlap analysis and identify consolidation candidates', 'PROCUREMENT_ANALYST',
          'Overlap analysis report with consolidation shortlist',
          'Use the platform overlap dashboard to pull current scores',
@@ -1589,7 +1589,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'overlap. Both shortlisted for consolidation review.',
          'ACHIEVED'),
 
-        (_uid(41, 12), INST_PLATTS_CONSOL, 1, -240, '2025-10-03',
+        (_uid(41, 12), INST_PLATTS_CONSOL, 1, -240, '2025-11-01',
          'Assess subscription dependencies and switching costs', 'PROCUREMENT_ANALYST',
          'Dependency impact assessment per subscription',
          'Focus on MISSION_CRITICAL and IMPORTANT dependencies',
@@ -1598,7 +1598,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Switching cost estimated at 3 months parallel run (~$45K one-off).',
          'ACHIEVED'),
 
-        (_uid(41, 13), INST_PLATTS_CONSOL, 2, -210, '2025-11-02',
+        (_uid(41, 13), INST_PLATTS_CONSOL, 2, -210, '2025-12-01',
          'Issue RFI to 2\u20133 alternative vendors', 'PROCUREMENT_MANAGER',
          'RFI document and vendor responses',
          'Use product comparison data to frame RFI questions',
@@ -1607,7 +1607,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Argus and OPIS responded with full coverage maps; S&P declined to respond.',
          'PARTIALLY_ACHIEVED'),
 
-        (_uid(41, 14), INST_PLATTS_CONSOL, 3, -180, '2025-12-02',
+        (_uid(41, 14), INST_PLATTS_CONSOL, 3, -180, '2025-12-31',
          'Present consolidation scenario to business units', 'PROCUREMENT_MANAGER',
          'Stakeholder sign-off document',
          'Address coverage gaps and transition timelines',
@@ -1616,7 +1616,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Risk & Compliance requested 90-day parallel run as a coverage risk mitigation.',
          'ACHIEVED'),
 
-        (_uid(41, 15), INST_PLATTS_CONSOL, 4, -150, '2026-01-01',
+        (_uid(41, 15), INST_PLATTS_CONSOL, 4, -150, '2026-01-30',
          'Issue formal RFP to shortlisted vendors', 'PROCUREMENT_MANAGER',
          'RFP responses and scoring matrix', None,
          True, '2026-01-08T10:00:00+00:00', EMILY,
@@ -1624,7 +1624,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'OPIS 71/100. Argus selected as preferred vendor on coverage and support SLAs.',
          'ACHIEVED'),
 
-        (_uid(41, 16), INST_PLATTS_CONSOL, 5, -120, '2026-01-31',
+        (_uid(41, 16), INST_PLATTS_CONSOL, 5, -120, '2026-03-01',
          'Open negotiations with preferred vendor using volume commitment leverage',
          'PROCUREMENT_MANAGER',
          'Initial negotiation position paper',
@@ -1634,7 +1634,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Crude + Gas bundle. David pushed for 18% citing 3-year commitment intent.',
          'ACHIEVED'),
 
-        (_uid(41, 17), INST_PLATTS_CONSOL, 6, -90, '2026-03-02',
+        (_uid(41, 17), INST_PLATTS_CONSOL, 6, -90, '2026-03-31',
          'Finalise contract terms and SLA commitments', 'LEGAL',
          'Redlined contract draft',
          'Ensure MFN, termination-for-convenience, and audit rights clauses',
@@ -1643,15 +1643,15 @@ def _seed_instantiated_playbooks(conn) -> None:
          'MFN clause, 90-day termination-for-convenience, and annual audit rights all secured.',
          'ACHIEVED'),
 
-        (_uid(41, 18), INST_PLATTS_CONSOL, 7, -60, '2026-04-01',
+        (_uid(41, 18), INST_PLATTS_CONSOL, 7, -60, '2026-04-30',
          'Plan parallel run period and transition timeline', 'PROCUREMENT_ANALYST',
          'Transition plan with cutover dates', None,
          True, '2026-03-20T10:00:00+00:00', EMILY,
          '60-day parallel run plan drafted and agreed with Energy Desk: '
-         '2026-04-01 to 2026-05-31. Completed ahead of schedule.',
+         '2026-04-30 to 2026-06-29. Completed ahead of schedule.',
          'ACHIEVED'),
 
-        (_uid(41, 19), INST_PLATTS_CONSOL, 8, -30, '2026-05-01',
+        (_uid(41, 19), INST_PLATTS_CONSOL, 8, -30, '2026-05-30',
          'Serve notice on cancelled subscriptions', 'PROCUREMENT_MANAGER',
          'Notice letters to discontinued vendors',
          'Verify notice period obligations per contract clauses',
@@ -1660,7 +1660,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'period satisfied. Platts Gas Assessment retained separately under existing terms.',
          'ACHIEVED'),
 
-        (_uid(41, 20), INST_PLATTS_CONSOL, 9, 0, '2026-05-31',
+        (_uid(41, 20), INST_PLATTS_CONSOL, 9, 0, '2026-06-29',
          'Execute new consolidated contract and document lessons learned',
          'PROCUREMENT_MANAGER',
          'Signed contract; negotiation outcome record', None,
@@ -1671,60 +1671,60 @@ def _seed_instantiated_playbooks(conn) -> None:
          'ACHIEVED'),
 
         # ── INST_ARGUS_COMPET — Competitive Bid vs Argus (NOT_STARTED 0/10) ──
-        # Contract end: 2026-05-31.  Instantiated 2026-03-28; steps 0-6 are past-due.
+        # Contract end: 2026-06-29.  Instantiated 2026-03-28; steps 0-5 are past-due.
         # Demos urgency: procurement manager needs to catch up immediately.
-        (_uid(41, 21), INST_ARGUS_COMPET, 0, -270, '2025-09-03',
+        (_uid(41, 21), INST_ARGUS_COMPET, 0, -270, '2025-10-02',
          'Confirm BATNA: validate alternative products can meet requirements',
          'PROCUREMENT_ANALYST',
          'BATNA assessment report',
          'Use the platform BATNA score endpoint to confirm strength',
          False, None, None, None, None),
 
-        (_uid(41, 22), INST_ARGUS_COMPET, 1, -240, '2025-10-03',
+        (_uid(41, 22), INST_ARGUS_COMPET, 1, -240, '2025-11-01',
          'Notify incumbent of intent to run competitive process', 'PROCUREMENT_MANAGER',
          'Intent-to-bid letter', 'Use INTENT_TO_NOT_RENEW leverage tactic',
          False, None, None, None, None),
 
-        (_uid(41, 23), INST_ARGUS_COMPET, 2, -210, '2025-11-02',
+        (_uid(41, 23), INST_ARGUS_COMPET, 2, -210, '2025-12-01',
          'Issue RFP to 3\u20134 alternative vendors', 'PROCUREMENT_MANAGER',
          'RFP with detailed scoring criteria',
          'Include coverage, SLA, pricing, and support criteria',
          False, None, None, None, None),
 
-        (_uid(41, 24), INST_ARGUS_COMPET, 3, -180, '2025-12-02',
+        (_uid(41, 24), INST_ARGUS_COMPET, 3, -180, '2025-12-31',
          'Evaluate RFP responses and shortlist to 2 finalists', 'PROCUREMENT_ANALYST',
          'Vendor evaluation scorecard', None,
          False, None, None, None, None),
 
-        (_uid(41, 25), INST_ARGUS_COMPET, 4, -150, '2026-01-01',
+        (_uid(41, 25), INST_ARGUS_COMPET, 4, -150, '2026-01-30',
          'Present competitive alternatives to incumbent; request best offer',
          'PROCUREMENT_MANAGER',
          'Incumbent best-and-final offer', 'Use COMPETITIVE_ALTERNATIVE leverage tactic',
          False, None, None, None, None),
 
-        (_uid(41, 26), INST_ARGUS_COMPET, 5, -120, '2026-01-31',
+        (_uid(41, 26), INST_ARGUS_COMPET, 5, -120, '2026-03-01',
          'Run finalist negotiations in parallel', 'PROCUREMENT_MANAGER',
          'Final bid comparison matrix', None,
          False, None, None, None, None),
 
-        (_uid(41, 27), INST_ARGUS_COMPET, 6, -90, '2026-03-02',
+        (_uid(41, 27), INST_ARGUS_COMPET, 6, -90, '2026-03-31',
          'Select preferred vendor; notify unsuccessful bidders', 'PROCUREMENT_MANAGER',
          'Award decision memo', None,
          False, None, None, None, None),
 
-        (_uid(41, 28), INST_ARGUS_COMPET, 7, -60, '2026-04-01',
+        (_uid(41, 28), INST_ARGUS_COMPET, 7, -60, '2026-04-30',
          'Legal contract negotiation with preferred vendor', 'LEGAL',
          'Executed contract draft',
          'Insist on MFN, termination-for-convenience, and price-protection clauses',
          False, None, None, None, None),
 
-        (_uid(41, 29), INST_ARGUS_COMPET, 8, -30, '2026-05-01',
+        (_uid(41, 29), INST_ARGUS_COMPET, 8, -30, '2026-05-30',
          'Plan parallel run and transition; serve notice on incumbent if switching',
          'PROCUREMENT_ANALYST',
          'Transition plan', None,
          False, None, None, None, None),
 
-        (_uid(41, 30), INST_ARGUS_COMPET, 9, 0, '2026-05-31',
+        (_uid(41, 30), INST_ARGUS_COMPET, 9, 0, '2026-06-29',
          'Execute new contract; document outcome and lessons learned',
          'PROCUREMENT_MANAGER',
          'Signed contract; negotiation outcome record', None,
@@ -2032,8 +2032,8 @@ def _seed_attestation_campaigns(conn) -> None:
             '{CAMP_PRERENEW}', '{T}', 'Platts & Argus Pre-Renewal Attestation',
             'PRE_RENEWAL', '{EMILY}',
             {sub_prerenew}, NULL,
-            '2026-04-01', 'ACTIVE', 2, 5,
-            'Pre-renewal attestation for Platts and Argus ahead of May 2026 contract expiry.',
+            '2026-04-30', 'ACTIVE', 2, 5,
+            'Pre-renewal attestation for Platts and Argus ahead of June 2026 contract expiry.',
             '2026-03-10 09:00:00+00', NOW(), NOW()
         ),
         (
