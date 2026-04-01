@@ -43,10 +43,58 @@ built at request time from live taxonomy values — never hardcode taxonomy code
 
 ---
 
-## The One Discipline That Keeps DB Taxonomy Safe
+## Three-Layer Data Integrity Stack
+
+Taxonomy ↔ vendor/product integrity is enforced at three independent layers:
+
+**Layer 1 — DB FK constraints (migration p48a1b2c3d4e5)**
+All 10 scalar taxonomy-backed columns have `ON DELETE RESTRICT` FK constraints to their
+respective taxonomy tables. The DB rejects any write with a non-existent code and blocks
+deletion of any taxonomy code that is referenced by vendor/product rows.
+
+| Table | Column | References |
+|---|---|---|
+| `vendors` | `vendor_type` | `taxonomy_vendor_types(code)` |
+| `vendors` | `primary_segment` | `taxonomy_segments(code)` |
+| `vendors` | `pricing_by_market_data` | `taxonomy_pricing_models(code)` |
+| `vendors` | `pricing_by_terminal` | `taxonomy_pricing_models(code)` |
+| `vendors` | `pricing_by_region` | `taxonomy_pricing_models(code)` |
+| `vendors` | `pricing_by_enterprise` | `taxonomy_pricing_models(code)` |
+| `vendor_products` | `product_category` | `taxonomy_product_categories(code)` |
+| `vendor_products` | `product_subsegment` | `taxonomy_subsegments(code)` |
+| `vendor_products` | `product_criticality` | `taxonomy_criticalities(code)` |
+| `vendor_switching_difficulty_conditions` | `usage_context` | `taxonomy_usage_contexts(code)` |
+
+Array columns (`secondary_segments`, `delivery_method`, `embeddedness_indicators`) cannot have
+FK constraints — Postgres does not support FK on ARRAY columns. Those three fields are covered
+by Layer 2 and Layer 3 below.
+
+**Layer 2 — Service-layer write validation**
+`taxonomy_service.validate_taxonomy_code()` and `validate_taxonomy_codes()` fire on every
+create and update through the API — for both scalar and array fields.
+
+**Layer 3 — Deactivation guard**
+`app/shared/reference_checks.py` scans both scalar columns and array columns (using Postgres
+`ANY()`) before any taxonomy code can be deactivated. A code cannot be deactivated while any
+vendor, product, or switching condition references it.
+
+---
+
+## Taxonomy code is immutable once created
+
+`code` is set at CREATE time only — it is never present in any `*Update` schema. It cannot be
+changed via the API. After migration p48, it also cannot be changed via direct DB write if any
+vendor/product row references it (DB FK blocks the UPDATE).
+
+`label`, `description`, and `display_order` are freely changeable at any time with zero impact
+on vendor/product rows — those rows store only the `code`, never the label.
+
+---
+
+## The One Discipline That Keeps Aggregation Queries Safe
 
 Because taxonomy values are managed by platform admins at runtime (not in code), there are no
-Python enum types to catch mistakes at compile time. The entire type safety of this architecture
+Python enum types to catch mistakes at compile time. The type safety of aggregation queries
 rests on one rule:
 
 **Every aggregation query that touches a taxonomy field MUST return a typed `ApiResponseModel`
