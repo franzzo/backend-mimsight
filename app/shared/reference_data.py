@@ -75,6 +75,10 @@ class GeographyRegion(Base):
     region_name: Mapped[str] = mapped_column(
         String(255), nullable=False,
     )
+    # FK to taxonomy_regions.code — enforced NOT NULL (Fix 2, migration p52).
+    taxonomy_region_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_regions.code", ondelete="RESTRICT"), nullable=False,
+    )
 
     geographies: Mapped[list["Geography"]] = relationship(
         back_populates="region", lazy="selectin",

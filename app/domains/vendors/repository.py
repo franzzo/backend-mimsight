@@ -20,6 +20,7 @@ from app.domains.vendors.models import (
     VendorContact,
     VendorProduct,
     VendorRelationshipScore,
+    VendorSecondarySegment,
     VendorSwitchingDifficultyCondition,
 )
 
@@ -781,16 +782,14 @@ async def list_vendors_by_segment(
     offset: int = 0,
 ) -> tuple[list[Vendor], int]:
     """Return vendors whose primary_segment equals segment OR whose
-    secondary_segments array contains segment.
-
-    secondary_segments is stored as ARRAY(String), so .any(value) generates
-    the efficient PostgreSQL expression: segment_value = ANY(secondary_segments).
-    NULL secondary_segments arrays are handled gracefully (ANY(NULL) → NULL,
-    which is treated as no-match in a WHERE clause).
+    vendor_secondary_segments junction table contains segment.
     """
+    secondary_match = select(VendorSecondarySegment.vendor_id).where(
+        VendorSecondarySegment.segment_code == segment
+    )
     filt = or_(
         Vendor.primary_segment == segment,
-        Vendor.secondary_segments.any(segment),
+        Vendor.vendor_id.in_(secondary_match),
     )
     base = select(Vendor).where(
         Vendor.deleted_at.is_(None), Vendor.is_active.is_(True), filt

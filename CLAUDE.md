@@ -198,11 +198,17 @@ Each tool does exactly one job.  Nothing overlaps.
 | `p32a1b2c3d4e5` | platform tenant + config + admin user | `tenants`, `tenant_configurations`, `user_accounts` |
 | `p33a1b2c3d4e5` | platform admin password hash fix | `user_accounts` |
 | `p34a1b2c3d4e5` | DATA_USER role (8th role) | `roles` |
-| `p0a1b2c3d4e5` | vendor taxonomy + procurement intelligence seed | `vendors`, `taxonomy_*` |
-| `p25a1b2c3d4e5` | taxonomy gap fixes (subsegments, enum extensions) | `taxonomy_*` |
-| `p30a1b2c3d4e5` | taxonomy gap fixes + vendor intelligence | `taxonomy_*`, `vendors` |
+| `p0a1b2c3d4e5` | **NO-OP** — vendor data moved to Tier 2 ingestion pipeline | *(nothing)* |
+| `p25a1b2c3d4e5` | taxonomy gap fixes: subsegments (vendorsubsegment enum, 34 values), pricing model enum extensions (MODULE_BASED, BENCHMARK_LICENSING, DATA_FEED_LICENSING, REGIONAL_BASED), usagecontext enum (8 values), vendor pricing dimension columns | `taxonomy_subsegments`, `vendors`, `vendor_products` |
+| `p30a1b2c3d4e5` | taxonomy gap fixes: METALS_MINING segment, METALS_COST_CURVES + CARBON_MARKETS subsegment parent fix, 5 product categories (FORWARD_CURVES, SATELLITE_DERIVED_METRICS, COST_CURVES, TRANSACTION_DATA, AI_ANALYTICS), USAGE_BASED pricing model | `taxonomy_segments`, `taxonomy_subsegments`, `taxonomy_product_categories`, `taxonomy_pricing_models` |
+| `p45a1b2c3d4e5` | MISSION_CRITICAL + IMPORTANT criticality levels (required by PRODUCT_CATALOG ingestion validation) | `taxonomy_criticalities` |
+| `p49a1b2c3d4e5` | taxonomy_market_sectors table + 19 values (Layer C); taxonomy_regions table + 5 values (Layer D); BROKERS_AND_ANALYTICS vendor type (renames ANALYTICS_PLATFORM); drops orphaned vendortype PG enum | `taxonomy_market_sectors` *(new)*, `taxonomy_regions` *(new)*, `taxonomy_vendor_types`, `vendors` |
+| `p50a1b2c3d4e5` | UPSTREAM segment; TEXT_MESSAGE delivery method; RISK_MANAGEMENT criticality; COUNTERPARTY_CONTRACT embeddedness indicator; BIWEEKLY + YEARLY updatefrequency enum values; FK constraints on vendor_products.pricing_model + taxonomy_subsegments.segment_code; varchar(50→100) expansion on FK-referencing columns; geography_regions taxonomy bridge column | `taxonomy_segments`, `taxonomy_delivery_methods`, `taxonomy_criticalities`, `taxonomy_embeddedness_indicators`, `vendor_products`, `vendors`, `geography_regions` |
+| `p51a1b2c3d4e5` | ALL_COMMODITIES + ALL_FINANCIALS market sectors; 8 subsegments (FREIGHT_RATES, OIL_FLOWS, LNG_FLOWS, BIOREFINERY_MONITORING, ENERGY_TRANSITION, SHIPPING_NEWS, MACROECONOMICS, COMMODITY_RESEARCH); HISTORICAL_ARCHIVES delivery method; ONE_YEAR_FORWARD + TWO_YEAR_FORWARD updatefrequency enum values | `taxonomy_market_sectors`, `taxonomy_subsegments`, `taxonomy_delivery_methods` |
 
-`p34a1b2c3d4e5` is the **last bootstrap DML migration** for `roles`, `tenants`, and `user_accounts`.  No future migration may INSERT into those tables.  New taxonomy values (new segment, delivery method, etc.) go into a new migration following the p30 pattern with `ON CONFLICT (code) DO NOTHING`.
+`p34a1b2c3d4e5` is the **last bootstrap DML migration** for `roles`, `tenants`, and `user_accounts`.  No future migration may INSERT into those tables.  New taxonomy values (new segment, delivery method, etc.) go into a new migration following the p51 pattern with `ON CONFLICT (code) DO NOTHING`.
+
+**Current taxonomy totals (as of p51):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=7, product_categories=14, usage_contexts=8. updatefrequency enum=11 values.
 
 **What is forever banned from Alembic migrations:**
 - Vendor / product rows (those go through the VENDOR_CATALOG / PRODUCT_CATALOG ingestion pipeline)
@@ -274,4 +280,4 @@ pytest                                           # run tests
 ```
 
 ---
-**Last Updated:** 2026-03-27 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)
+**Last Updated:** 2026-04-06 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)

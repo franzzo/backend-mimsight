@@ -65,9 +65,9 @@ class TaxonomySubsegmentUpdate(BaseModel):
     segment_code: str | None = None
 
 
-# ─── Taxonomy VendorType ─────────────────────────────────────────────────────
+# ─── Taxonomy Category (CSV Section A) ───────────────────────────────────────
 
-class TaxonomyVendorTypeRead(ReadBaseModel):
+class TaxonomyCategoryRead(ReadBaseModel):
     id: UUID
     code: str
     label: str
@@ -78,14 +78,14 @@ class TaxonomyVendorTypeRead(ReadBaseModel):
     updated_at: datetime
 
 
-class TaxonomyVendorTypeCreate(BaseModel):
+class TaxonomyCategoryCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=100)
     label: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     display_order: int = 0
 
 
-class TaxonomyVendorTypeUpdate(BaseModel):
+class TaxonomyCategoryUpdate(BaseModel):
     label: str | None = Field(None, max_length=255)
     description: str | None = None
     display_order: int | None = None

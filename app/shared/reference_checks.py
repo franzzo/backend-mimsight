@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.vendors.models import (
     Vendor,
     VendorProduct,
+    VendorSecondarySegment,
     VendorSwitchingDifficultyCondition,
 )
 from app.shared.reference_data import (
@@ -31,6 +32,7 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     ],
     "segments": [
         (Vendor, Vendor.primary_segment, "primary_segment"),
+        (VendorSecondarySegment, VendorSecondarySegment.segment_code, "segment_code"),
     ],
     "subsegments": [
         (VendorProduct, VendorProduct.product_subsegment, "product_subsegment"),
@@ -56,10 +58,11 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
 }
 
 # ARRAY columns: (Model, array_column_attribute, column_name)
+# Note: secondary_segments was formerly an ARRAY column here.
+# It is now a junction table (VendorSecondarySegment) with FK enforcement,
+# and is checked via _TAXONOMY_SCALAR_REFS["segments"] above.
 _TAXONOMY_ARRAY_REFS: dict[str, list[tuple]] = {
-    "segments": [
-        (Vendor, Vendor.secondary_segments, "secondary_segments"),
-    ],
+    "segments": [],
     "delivery_methods": [
         (VendorProduct, VendorProduct.delivery_method, "delivery_method"),
     ],
@@ -82,10 +85,9 @@ async def check_taxonomy_code_references(
     refs: list[dict] = []
 
     for model, col, col_name in _TAXONOMY_SCALAR_REFS.get(dimension, []):
-        q = select(func.count()).select_from(model).where(
-            col == code,
-            model.deleted_at.is_(None),
-        )
+        q = select(func.count()).select_from(model).where(col == code)
+        if hasattr(model, "deleted_at"):
+            q = q.where(model.deleted_at.is_(None))
         count = (await session.execute(q)).scalar_one()
         if count > 0:
             refs.append({"table": model.__tablename__, "column": col_name, "count": count})

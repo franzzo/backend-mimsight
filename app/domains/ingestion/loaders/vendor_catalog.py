@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import IngestionError
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.row_models.vendor_catalog import ValidatedVendorCatalogRow
-from app.domains.vendors.models import Vendor
+from sqlalchemy import delete
+
+from app.domains.vendors.models import Vendor, VendorSecondarySegment
 from app.shared.enums import IngestionMode, SwitchingDifficulty
 
 
@@ -68,7 +70,6 @@ async def load_vendor_catalog(
                 vendor_name=row.vendor_name,
                 vendor_type=row.vendor_type,
                 primary_segment=row.primary_segment,
-                secondary_segments=row.secondary_segments,
                 market_sector=row.market_sector,
                 primary_region=row.primary_region,
                 vendor_aliases=row.vendor_aliases,
@@ -99,6 +100,10 @@ async def load_vendor_catalog(
             )
             session.add(vendor)
             await session.flush()
+            if row.secondary_segments:
+                for seg_code in row.secondary_segments:
+                    session.add(VendorSecondarySegment(vendor_id=vendor.vendor_id, segment_code=seg_code))
+                await session.flush()
             vendors_created += 1
 
         elif batch.ingestion_mode == IngestionMode.APPEND:
@@ -125,7 +130,13 @@ async def load_vendor_catalog(
             if row.primary_region is not None:
                 update["primary_region"] = row.primary_region
             if row.secondary_segments is not None:
-                update["secondary_segments"] = row.secondary_segments
+                await session.execute(
+                    delete(VendorSecondarySegment).where(
+                        VendorSecondarySegment.vendor_id == existing.vendor_id
+                    )
+                )
+                for seg_code in row.secondary_segments:
+                    session.add(VendorSecondarySegment(vendor_id=existing.vendor_id, segment_code=seg_code))
             if row.vendor_aliases is not None:
                 update["vendor_aliases"] = row.vendor_aliases
             if row.is_active is not None:

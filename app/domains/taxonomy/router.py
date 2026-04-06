@@ -37,9 +37,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyUsageContextCreate,
     TaxonomyUsageContextRead,
     TaxonomyUsageContextUpdate,
-    TaxonomyVendorTypeCreate,
-    TaxonomyVendorTypeRead,
-    TaxonomyVendorTypeUpdate,
+    TaxonomyCategoryCreate,
+    TaxonomyCategoryRead,
+    TaxonomyCategoryUpdate,
 )
 
 # ─── Segments ────────────────────────────────────────────────────────────────
@@ -139,7 +139,7 @@ async def update_subsegment(
 vendor_type_router = APIRouter(prefix="/taxonomy/vendor-types", tags=["taxonomy"])
 
 
-@vendor_type_router.get("", response_model=list[TaxonomyVendorTypeRead])
+@vendor_type_router.get("", response_model=list[TaxonomyCategoryRead])
 async def list_vendor_types(
     include_inactive: bool = Query(False),
     current_user: CurrentUser = Depends(get_current_user),
@@ -148,9 +148,9 @@ async def list_vendor_types(
     return await service.list_vendor_types(session, include_inactive=include_inactive)
 
 
-@vendor_type_router.post("", response_model=TaxonomyVendorTypeRead, status_code=201)
+@vendor_type_router.post("", response_model=TaxonomyCategoryRead, status_code=201)
 async def create_vendor_type(
-    body: TaxonomyVendorTypeCreate,
+    body: TaxonomyCategoryCreate,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
@@ -159,7 +159,7 @@ async def create_vendor_type(
     return obj
 
 
-@vendor_type_router.get("/{id}", response_model=TaxonomyVendorTypeRead)
+@vendor_type_router.get("/{id}", response_model=TaxonomyCategoryRead)
 async def get_vendor_type(
     id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
@@ -168,10 +168,10 @@ async def get_vendor_type(
     return await service.get_vendor_type(session, id)
 
 
-@vendor_type_router.patch("/{id}", response_model=TaxonomyVendorTypeRead)
+@vendor_type_router.patch("/{id}", response_model=TaxonomyCategoryRead)
 async def update_vendor_type(
     id: UUID,
-    body: TaxonomyVendorTypeUpdate,
+    body: TaxonomyCategoryUpdate,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):

@@ -16,7 +16,7 @@ from app.domains.taxonomy.models import (
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUsageContext,
-    TaxonomyVendorType,
+    TaxonomyCategory,
 )
 from app.domains.taxonomy.schemas import (
     TaxonomyCriticalityCreate,
@@ -35,8 +35,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomySubsegmentUpdate,
     TaxonomyUsageContextCreate,
     TaxonomyUsageContextUpdate,
-    TaxonomyVendorTypeCreate,
-    TaxonomyVendorTypeUpdate,
+    TaxonomyCategoryCreate,
+    TaxonomyCategoryUpdate,
 )
 
 # NOTE: write_audit_log is intentionally omitted here.
@@ -210,26 +210,26 @@ async def update_subsegment(
     return await repo.update_subsegment(session, obj, updates)
 
 
-# ─── TaxonomyVendorType ──────────────────────────────────────────────────────
+# ─── TaxonomyCategory ──────────────────────────────────────────────────────
 
 async def list_vendor_types(
     session: AsyncSession, *, include_inactive: bool = False
-) -> list[TaxonomyVendorType]:
+) -> list[TaxonomyCategory]:
     return await repo.list_vendor_types(session, include_inactive=include_inactive)
 
 
-async def get_vendor_type(session: AsyncSession, id: UUID) -> TaxonomyVendorType:
+async def get_vendor_type(session: AsyncSession, id: UUID) -> TaxonomyCategory:
     obj = await repo.get_vendor_type_by_id(session, id)
     if not obj:
-        raise EntityNotFound("TaxonomyVendorType", id)
+        raise EntityNotFound("TaxonomyCategory", id)
     return obj
 
 
 async def create_vendor_type(
     session: AsyncSession,
-    data: TaxonomyVendorTypeCreate,
+    data: TaxonomyCategoryCreate,
     current_user: CurrentUser,
-) -> TaxonomyVendorType:
+) -> TaxonomyCategory:
     _require_platform_admin(current_user, "Creating taxonomy vendor types")
     existing = await repo.get_vendor_type_by_code(session, data.code)
     if existing:
@@ -237,16 +237,16 @@ async def create_vendor_type(
             "DUPLICATE_TAXONOMY_CODE",
             f"A taxonomy vendor type with code '{data.code}' already exists",
         )
-    obj = TaxonomyVendorType(**data.model_dump())
+    obj = TaxonomyCategory(**data.model_dump())
     return await repo.create_vendor_type(session, obj)
 
 
 async def update_vendor_type(
     session: AsyncSession,
     id: UUID,
-    data: TaxonomyVendorTypeUpdate,
+    data: TaxonomyCategoryUpdate,
     current_user: CurrentUser,
-) -> TaxonomyVendorType:
+) -> TaxonomyCategory:
     _require_platform_admin(current_user, "Updating taxonomy vendor types")
     obj = await get_vendor_type(session, id)
     updates = data.model_dump(exclude_unset=True)

@@ -66,11 +66,18 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     primary_segment: Mapped[str] = mapped_column(
         String(100), nullable=False,
     )
-    # Stored as ARRAY(String) by design — same pattern as VendorProduct.delivery_method.
-    # Enum validation enforced at the Pydantic layer.
-    secondary_segments: Mapped[list[str] | None] = mapped_column(
-        ARRAY(String(50)), nullable=True,
+    # FK-enforced via junction table — see VendorSecondarySegment below.
+    secondary_segment_rows: Mapped[list["VendorSecondarySegment"]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan",
     )
+
+    @hybrid_property
+    def secondary_segments(self) -> list[str] | None:
+        """Read-only view of secondary segment codes from the junction table."""
+        if not self.secondary_segment_rows:
+            return None
+        return [row.segment_code for row in self.secondary_segment_rows]
+
     # ── CSV Taxonomy Layer C & D — filter dimensions ──────────────────────────
     # Validated against taxonomy_market_sectors.code and taxonomy_regions.code
     # at the Pydantic/ingestion layer. FK enforced at DB layer (ON DELETE RESTRICT).
@@ -597,3 +604,23 @@ class VendorSwitchingDifficultyCondition(TimestampMixin, SoftDeleteMixin, Base):
     def vendor_name(self) -> str | None:
         """Denormalized vendor name."""
         return self.vendor.vendor_name if self.vendor else None
+
+
+# ─── VendorSecondarySegment (Fix 1 — junction table) ─────────────────────────
+
+
+class VendorSecondarySegment(Base):
+    """Junction table enforcing FK integrity for vendor secondary segments.
+
+    Replaces the former vendors.secondary_segments ARRAY column.
+    segment_code is constrained to taxonomy_segments.code (ON DELETE RESTRICT).
+    vendor_id cascades on vendor deletion.
+    """
+    __tablename__ = "vendor_secondary_segments"
+
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id", ondelete="CASCADE"), primary_key=True,
+    )
+    segment_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_segments.code", ondelete="RESTRICT"), primary_key=True,
+    )

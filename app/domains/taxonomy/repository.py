@@ -16,7 +16,7 @@ from app.domains.taxonomy.models import (
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUsageContext,
-    TaxonomyVendorType,
+    TaxonomyCategory,
 )
 
 
@@ -154,25 +154,25 @@ async def update_subsegment(
     return obj
 
 
-# ─── TaxonomyVendorType ──────────────────────────────────────────────────────
+# ─── TaxonomyCategory ────────────────────────────────────────────────────────
 
 async def list_vendor_types(
     session: AsyncSession, *, include_inactive: bool = False
-) -> list[TaxonomyVendorType]:
-    q = select(TaxonomyVendorType).where(TaxonomyVendorType.deleted_at.is_(None))
+) -> list[TaxonomyCategory]:
+    q = select(TaxonomyCategory).where(TaxonomyCategory.deleted_at.is_(None))
     if not include_inactive:
-        q = q.where(TaxonomyVendorType.is_active.is_(True))
-    q = q.order_by(TaxonomyVendorType.display_order, TaxonomyVendorType.code)
+        q = q.where(TaxonomyCategory.is_active.is_(True))
+    q = q.order_by(TaxonomyCategory.display_order, TaxonomyCategory.code)
     return list((await session.execute(q)).scalars().all())
 
 
 async def get_vendor_type_by_code(
     session: AsyncSession, code: str
-) -> TaxonomyVendorType | None:
+) -> TaxonomyCategory | None:
     result = await session.execute(
-        select(TaxonomyVendorType).where(
-            TaxonomyVendorType.code == code,
-            TaxonomyVendorType.deleted_at.is_(None),
+        select(TaxonomyCategory).where(
+            TaxonomyCategory.code == code,
+            TaxonomyCategory.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -180,28 +180,28 @@ async def get_vendor_type_by_code(
 
 async def get_vendor_type_by_id(
     session: AsyncSession, id: UUID
-) -> TaxonomyVendorType | None:
+) -> TaxonomyCategory | None:
     result = await session.execute(
-        select(TaxonomyVendorType).where(
-            TaxonomyVendorType.id == id,
-            TaxonomyVendorType.deleted_at.is_(None),
+        select(TaxonomyCategory).where(
+            TaxonomyCategory.id == id,
+            TaxonomyCategory.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
 
 
 async def create_vendor_type(
-    session: AsyncSession, obj: TaxonomyVendorType
-) -> TaxonomyVendorType:
+    session: AsyncSession, obj: TaxonomyCategory
+) -> TaxonomyCategory:
     session.add(obj)
     await session.flush()
-    result = await session.execute(select(TaxonomyVendorType).where(TaxonomyVendorType.id == obj.id))
+    result = await session.execute(select(TaxonomyCategory).where(TaxonomyCategory.id == obj.id))
     return result.scalar_one()
 
 
 async def update_vendor_type(
-    session: AsyncSession, obj: TaxonomyVendorType, data: dict
-) -> TaxonomyVendorType:
+    session: AsyncSession, obj: TaxonomyCategory, data: dict
+) -> TaxonomyCategory:
     for key, value in data.items():
         setattr(obj, key, value)
     await session.flush()

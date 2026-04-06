@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import invalidate_dashboard
@@ -21,7 +21,7 @@ from app.domains.taxonomy.models import (
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUsageContext,
-    TaxonomyVendorType,
+    TaxonomyCategory,
 )
 from app.shared.enums import SwitchingDifficulty
 from app.domains.vendors.models import (
@@ -34,6 +34,7 @@ from app.domains.vendors.models import (
     VendorContact,
     VendorProduct,
     VendorRelationshipScore,
+    VendorSecondarySegment,
     VendorSwitchingDifficultyCondition,
 )
 from app.domains.vendors.schemas import (
@@ -164,7 +165,7 @@ async def create_vendor(
         session, TaxonomySegment, data.primary_segment, "primary_segment"
     )
     await taxonomy_service.validate_taxonomy_code(
-        session, TaxonomyVendorType, data.vendor_type, "vendor_type"
+        session, TaxonomyCategory, data.vendor_type, "vendor_type"
     )
     if data.secondary_segments:
         await taxonomy_service.validate_taxonomy_codes(
@@ -186,8 +187,14 @@ async def create_vendor(
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
         )
-    vendor = Vendor(**data.model_dump())
+    vendor = Vendor(**data.model_dump(exclude={"secondary_segments"}))
     vendor = await repo.create_vendor(session, vendor)
+    if data.secondary_segments:
+        for seg_code in data.secondary_segments:
+            session.add(VendorSecondarySegment(vendor_id=vendor.vendor_id, segment_code=seg_code))
+        await session.flush()
+        result = await session.execute(select(Vendor).where(Vendor.vendor_id == vendor.vendor_id))
+        vendor = result.scalar_one()
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -217,12 +224,14 @@ async def update_vendor(
         )
     if data.vendor_type is not None:
         await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyVendorType, data.vendor_type, "vendor_type"
+            session, TaxonomyCategory, data.vendor_type, "vendor_type"
         )
     if data.secondary_segments:
         await taxonomy_service.validate_taxonomy_codes(
             session, TaxonomySegment, data.secondary_segments, "secondary_segments"
         )
+    # Remove secondary_segments from scalar updates — handled via junction table below.
+    new_secondary_segments = updates.pop("secondary_segments", None)
     if data.pricing_by_market_data is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyPricingModel, data.pricing_by_market_data, "pricing_by_market_data"
@@ -240,6 +249,15 @@ async def update_vendor(
             session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
         )
     vendor = await repo.update_vendor(session, vendor, updates)
+    if new_secondary_segments is not None:
+        await session.execute(
+            delete(VendorSecondarySegment).where(VendorSecondarySegment.vendor_id == vendor.vendor_id)
+        )
+        for seg_code in new_secondary_segments:
+            session.add(VendorSecondarySegment(vendor_id=vendor.vendor_id, segment_code=seg_code))
+        await session.flush()
+        result = await session.execute(select(Vendor).where(Vendor.vendor_id == vendor.vendor_id))
+        vendor = result.scalar_one()
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,

@@ -7,7 +7,7 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 
 | Dimension | DB Table | Repo Function |
 |---|---|---|
-| Vendor Type | `taxonomy_vendor_types` | `taxonomy_repo.list_vendor_types()` |
+| Vendor Type | `taxonomy_categories` | `taxonomy_repo.list_vendor_types()` |
 | Market Segment | `taxonomy_segments` | `taxonomy_repo.list_segments()` |
 | Subsegment | `taxonomy_subsegments` | `taxonomy_repo.list_subsegments()` |
 | Product Category | `taxonomy_product_categories` | `taxonomy_repo.list_product_categories()` |
@@ -54,7 +54,7 @@ deletion of any taxonomy code that is referenced by vendor/product rows.
 
 | Table | Column | References |
 |---|---|---|
-| `vendors` | `vendor_type` | `taxonomy_vendor_types(code)` |
+| `vendors` | `vendor_type` | `taxonomy_categories(code)` |
 | `vendors` | `primary_segment` | `taxonomy_segments(code)` |
 | `vendors` | `pricing_by_market_data` | `taxonomy_pricing_models(code)` |
 | `vendors` | `pricing_by_terminal` | `taxonomy_pricing_models(code)` |
@@ -65,9 +65,13 @@ deletion of any taxonomy code that is referenced by vendor/product rows.
 | `vendor_products` | `product_criticality` | `taxonomy_criticalities(code)` |
 | `vendor_switching_difficulty_conditions` | `usage_context` | `taxonomy_usage_contexts(code)` |
 
-Array columns (`secondary_segments`, `delivery_method`, `embeddedness_indicators`) cannot have
-FK constraints — Postgres does not support FK on ARRAY columns. Those three fields are covered
-by Layer 2 and Layer 3 below.
+Array columns (`delivery_method`, `embeddedness_indicators`) cannot have FK constraints —
+Postgres does not support FK on ARRAY columns. Those two fields are covered by Layer 2 and
+Layer 3 below.
+
+Note: `secondary_segments` was formerly an ARRAY column here. It is now a proper junction
+table (`vendor_secondary_segments`) with full FK enforcement at the DB layer (migration p52).
+It no longer requires Layer 2/3 coverage for integrity — the DB enforces it directly.
 
 **Layer 2 — Service-layer write validation**
 `taxonomy_service.validate_taxonomy_code()` and `validate_taxonomy_codes()` fire on every

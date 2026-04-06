@@ -42,7 +42,7 @@ from app.domains.taxonomy.models import (  # noqa: F401
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUsageContext,
-    TaxonomyVendorType,
+    TaxonomyCategory,
 )
 from app.domains.contracts.models import (  # noqa: F401
     Contract,

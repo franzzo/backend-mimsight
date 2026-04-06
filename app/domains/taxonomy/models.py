@@ -40,9 +40,9 @@ class TaxonomySubsegment(TimestampMixin, SoftDeleteMixin, Base):
     segment_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
-class TaxonomyVendorType(TimestampMixin, SoftDeleteMixin, Base):
-    """Vendor-level type classification."""
-    __tablename__ = "taxonomy_vendor_types"
+class TaxonomyCategory(TimestampMixin, SoftDeleteMixin, Base):
+    """Vendor-level category classification (CSV Section A — Category)."""
+    __tablename__ = "taxonomy_categories"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
     code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
