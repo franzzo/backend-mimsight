@@ -37,7 +37,7 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
         ARRAY(String(255)), nullable=True,
     )
     vendor_type: Mapped[str] = mapped_column(
-        String(50), nullable=False,
+        String(100), nullable=False,
     )
     headquarters_country: Mapped[str | None] = mapped_column(
         String(2), nullable=True,
@@ -64,7 +64,7 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
         Text, nullable=True,
     )
     primary_segment: Mapped[str] = mapped_column(
-        String(50), nullable=False,
+        String(100), nullable=False,
     )
     # Stored as ARRAY(String) by design — same pattern as VendorProduct.delivery_method.
     # Enum validation enforced at the Pydantic layer.
@@ -78,7 +78,7 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
         String(100), nullable=True,
     )
     primary_region: Mapped[str | None] = mapped_column(
-        String(50), nullable=True,
+        String(100), nullable=True,
     )
     # ── Vendor-level pricing structure — multi-dimensional per CSV ────────────
     # CSV Vendor Library has 4 separate pricing columns per vendor.
@@ -149,7 +149,7 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         String(100), nullable=True,
     )
     product_category: Mapped[str] = mapped_column(
-        String(50), nullable=False,
+        String(100), nullable=False,
     )
     product_description: Mapped[str | None] = mapped_column(
         Text, nullable=True,
@@ -160,14 +160,14 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         ARRAY(String(50)), nullable=False,
     )
     # Taxonomy Layer B — subsegment within the vendor's primary segment.
-    # Stored as varchar(50) — validated against taxonomy_subsegments at API boundary.
+    # Stored as varchar(100) — validated against taxonomy_subsegments at API boundary.
     product_subsegment: Mapped[str | None] = mapped_column(
-        String(50), nullable=True,
+        String(100), nullable=True,
     )
     # Taxonomy Layer F — criticality classification.
-    # Stored as varchar(50) — validated against taxonomy_criticalities at API boundary.
+    # Stored as varchar(100) — validated against taxonomy_criticalities at API boundary.
     product_criticality: Mapped[str | None] = mapped_column(
-        String(50), nullable=True,
+        String(100), nullable=True,
     )
     # Same ARRAY(String) pattern as delivery_method — enum validation at Pydantic layer.
     embeddedness_indicators: Mapped[list[str] | None] = mapped_column(
@@ -179,9 +179,10 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     target_user_group: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
-    # Stored as varchar(50) — validated against taxonomy_pricing_models at API boundary.
+    # Stored as varchar(100) — validated against taxonomy_pricing_models at API boundary.
+    # FK enforced at DB layer (ON DELETE RESTRICT) since p50.
     pricing_model: Mapped[str | None] = mapped_column(
-        String(50), nullable=True,
+        String(100), nullable=True,
     )
     indicative_price_range: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
