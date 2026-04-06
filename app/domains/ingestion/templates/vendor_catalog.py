@@ -15,6 +15,8 @@ def _build_vendor_catalog_columns(
     """Build VENDOR_CATALOG column definitions using live taxonomy values from DB."""
     vendor_types = valid_taxonomy.get("vendor_types", [])
     market_segments = valid_taxonomy.get("market_segments", [])
+    market_sectors = valid_taxonomy.get("market_sectors", [])
+    regions = valid_taxonomy.get("regions", [])
     pricing_models = valid_taxonomy.get("pricing_models", [])
     switching_difficulty_values = [e.value for e in SwitchingDifficulty]
 
@@ -45,6 +47,26 @@ def _build_vendor_catalog_columns(
                 'Example: "CHEMICALS_DOWNSTREAM,POWER_GAS"'
             ),
             label="Secondary Segments",
+        ),
+        ColumnDef(
+            "market_sector", False, "text",
+            (
+                "Primary commodity or financial market sector this vendor covers (Layer C). "
+                f"Valid values: {', '.join(market_sectors)}. "
+                'Example: "CRUDE_PRODUCTS"'
+            ),
+            label="Market Sector",
+            enum_values=tuple(market_sectors),
+        ),
+        ColumnDef(
+            "primary_region", False, "text",
+            (
+                "Primary geographic region of vendor coverage (Layer D). "
+                f"Valid values: {', '.join(regions)}. "
+                'Example: "ASIA_PACIFIC"'
+            ),
+            label="Primary Region",
+            enum_values=tuple(regions),
         ),
         ColumnDef(
             "is_active", False, "boolean",

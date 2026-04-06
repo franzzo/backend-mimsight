@@ -71,6 +71,15 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     secondary_segments: Mapped[list[str] | None] = mapped_column(
         ARRAY(String(50)), nullable=True,
     )
+    # ── CSV Taxonomy Layer C & D — filter dimensions ──────────────────────────
+    # Validated against taxonomy_market_sectors.code and taxonomy_regions.code
+    # at the Pydantic/ingestion layer. FK enforced at DB layer (ON DELETE RESTRICT).
+    market_sector: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
+    )
+    primary_region: Mapped[str | None] = mapped_column(
+        String(50), nullable=True,
+    )
     # ── Vendor-level pricing structure — multi-dimensional per CSV ────────────
     # CSV Vendor Library has 4 separate pricing columns per vendor.
     # Stored as varchar(50) — validated against taxonomy_pricing_models at API boundary.

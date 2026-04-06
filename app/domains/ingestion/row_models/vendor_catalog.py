@@ -14,6 +14,8 @@ class ValidatedVendorCatalogRow(BaseModel):
     vendor_type: str
     primary_segment: str
     secondary_segments: list[str] | None = None
+    market_sector: str | None = None           # Taxonomy Layer C — CSV filter dimension
+    primary_region: str | None = None          # Taxonomy Layer D — CSV filter dimension
     vendor_aliases: list[str] | None = None       # split from comma-separated input
     is_active: bool | None = None                 # None = omitted — use DB default on INSERT, skip on UPDATE
     headquarters_country: str | None = None

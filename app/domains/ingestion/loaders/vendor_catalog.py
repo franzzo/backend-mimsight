@@ -69,6 +69,8 @@ async def load_vendor_catalog(
                 vendor_type=row.vendor_type,
                 primary_segment=row.primary_segment,
                 secondary_segments=row.secondary_segments,
+                market_sector=row.market_sector,
+                primary_region=row.primary_region,
                 vendor_aliases=row.vendor_aliases,
                 is_active=row.is_active if row.is_active is not None else True,
                 headquarters_country=row.headquarters_country,
@@ -118,6 +120,10 @@ async def load_vendor_catalog(
             update["primary_segment"] = row.primary_segment
 
             # Optional fields — only include when not None (preserves DB value)
+            if row.market_sector is not None:
+                update["market_sector"] = row.market_sector
+            if row.primary_region is not None:
+                update["primary_region"] = row.primary_region
             if row.secondary_segments is not None:
                 update["secondary_segments"] = row.secondary_segments
             if row.vendor_aliases is not None:

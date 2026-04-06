@@ -29,6 +29,8 @@ class VendorCreate(BaseModel):
     vendor_type: str
     primary_segment: str
     secondary_segments: list[str] | None = None
+    market_sector: str | None = Field(None, max_length=100)
+    primary_region: str | None = Field(None, max_length=50)
     headquarters_country: str | None = Field(None, min_length=2, max_length=2)
     website_url: str | None = Field(None, max_length=500)
     year_founded: int | None = None
@@ -57,6 +59,8 @@ class VendorUpdate(BaseModel):
     vendor_type: str | None = None
     primary_segment: str | None = None
     secondary_segments: list[str] | None = None
+    market_sector: str | None = Field(None, max_length=100)
+    primary_region: str | None = Field(None, max_length=50)
     headquarters_country: str | None = Field(None, min_length=2, max_length=2)
     website_url: str | None = Field(None, max_length=500)
     year_founded: int | None = None
@@ -88,6 +92,8 @@ class VendorRead(ReadBaseModel):
     vendor_type: str
     primary_segment: str
     secondary_segments: list[str] | None
+    market_sector: str | None
+    primary_region: str | None
     headquarters_country: str | None
     website_url: str | None
     year_founded: int | None

@@ -61,6 +61,8 @@ def _validate_vendor_catalog_row(
     valid_vendor_types: frozenset[str],
     valid_market_segments: frozenset[str],
     valid_pricing_models: frozenset[str],
+    valid_market_sectors: frozenset[str],
+    valid_regions: frozenset[str],
 ) -> ValidatedVendorCatalogRow | None:
     """Validate a single VENDOR_CATALOG row.
 
@@ -145,6 +147,34 @@ def _validate_vendor_catalog_row(
             validated["secondary_segments"] = segments
     else:
         validated["secondary_segments"] = None
+
+    # ── Optional: market_sector (Taxonomy Layer C) ───────────────────────────
+    market_sector_raw = row.get("market_sector", "").strip().upper()
+    if market_sector_raw:
+        if market_sector_raw not in valid_market_sectors:
+            _add_error(
+                errors, row_number, "market_sector", "VALIDATION",
+                f"One of: {', '.join(sorted(valid_market_sectors))}", market_sector_raw,
+                f"Invalid market_sector: '{market_sector_raw}'",
+            )
+        else:
+            validated["market_sector"] = market_sector_raw
+    else:
+        validated["market_sector"] = None
+
+    # ── Optional: primary_region (Taxonomy Layer D) ──────────────────────────
+    primary_region_raw = row.get("primary_region", "").strip().upper()
+    if primary_region_raw:
+        if primary_region_raw not in valid_regions:
+            _add_error(
+                errors, row_number, "primary_region", "VALIDATION",
+                f"One of: {', '.join(sorted(valid_regions))}", primary_region_raw,
+                f"Invalid primary_region: '{primary_region_raw}'",
+            )
+        else:
+            validated["primary_region"] = primary_region_raw
+    else:
+        validated["primary_region"] = None
 
     # ── Optional: vendor_aliases (comma-separated free-text names) ───────────
     aliases_raw = row.get("vendor_aliases", "").strip()
@@ -299,6 +329,12 @@ async def validate_vendor_catalog_rows(
     valid_pricing_models = frozenset(
         row.code for row in await taxonomy_repo.list_pricing_models(session)
     )
+    valid_market_sectors = frozenset(
+        row.code for row in await taxonomy_repo.list_market_sectors(session)
+    )
+    valid_regions = frozenset(
+        row.code for row in await taxonomy_repo.list_regions(session)
+    )
 
     validated_rows: list[ValidatedVendorCatalogRow] = []
     errors: list[dict] = []
@@ -308,6 +344,7 @@ async def validate_vendor_catalog_rows(
         result = _validate_vendor_catalog_row(
             row, row_number, vendor_name_cache, soft_deleted_vendor_names, errors,
             valid_vendor_types, valid_market_segments, valid_pricing_models,
+            valid_market_sectors, valid_regions,
         )
         if result is not None:
             validated_rows.append(result)

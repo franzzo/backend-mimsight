@@ -9,8 +9,10 @@ from app.domains.taxonomy.models import (
     TaxonomyCriticality,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
+    TaxonomyMarketSector,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
+    TaxonomyRegion,
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUsageContext,
@@ -535,3 +537,51 @@ async def update_usage_context(
     await session.flush()
     await session.refresh(obj)
     return obj
+
+
+# ─── TaxonomyMarketSector ─────────────────────────────────────────────────────
+
+async def list_market_sectors(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyMarketSector]:
+    q = select(TaxonomyMarketSector).where(TaxonomyMarketSector.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyMarketSector.is_active.is_(True))
+    q = q.order_by(TaxonomyMarketSector.display_order, TaxonomyMarketSector.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_market_sector_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyMarketSector | None:
+    result = await session.execute(
+        select(TaxonomyMarketSector).where(
+            TaxonomyMarketSector.code == code,
+            TaxonomyMarketSector.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+# ─── TaxonomyRegion ───────────────────────────────────────────────────────────
+
+async def list_regions(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyRegion]:
+    q = select(TaxonomyRegion).where(TaxonomyRegion.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyRegion.is_active.is_(True))
+    q = q.order_by(TaxonomyRegion.display_order, TaxonomyRegion.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_region_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyRegion | None:
+    result = await session.execute(
+        select(TaxonomyRegion).where(
+            TaxonomyRegion.code == code,
+            TaxonomyRegion.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
