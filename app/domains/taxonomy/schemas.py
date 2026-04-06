@@ -252,3 +252,30 @@ class TaxonomyUsageContextUpdate(BaseModel):
     description: str | None = None
     display_order: int | None = None
     is_active: bool | None = None
+
+
+# ─── Taxonomy UpdateFrequency ─────────────────────────────────────────────────
+
+class TaxonomyUpdateFrequencyRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyUpdateFrequencyCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyUpdateFrequencyUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None

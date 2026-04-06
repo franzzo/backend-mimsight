@@ -14,9 +14,6 @@ from app.domains.ingestion.row_models.product_catalog import ValidatedProductCat
 from app.domains.ingestion.validators.base import _add_error, _build_lookup_cache, _parse_bool
 from app.domains.vendors.models import VendorProduct
 from app.domains.taxonomy import repository as taxonomy_repo
-from app.shared.enums import UpdateFrequency
-
-_VALID_UPDATE_FREQUENCIES = frozenset(e.value for e in UpdateFrequency)
 
 
 async def _build_product_name_cache(
@@ -47,6 +44,7 @@ def _validate_product_catalog_row(
     valid_product_criticalities: frozenset[str],
     valid_embeddedness_indicators: frozenset[str],
     valid_vendor_subsegments: frozenset[str],
+    valid_update_frequencies: frozenset[str],
 ) -> ValidatedProductCatalogRow | None:
     """Validate a single PRODUCT_CATALOG row.
 
@@ -159,10 +157,10 @@ def _validate_product_catalog_row(
     # ── Optional: update_frequency ───────────────────────────────────────────
     uf_raw = row.get("update_frequency", "").strip().upper()
     if uf_raw:
-        if uf_raw not in _VALID_UPDATE_FREQUENCIES:
+        if uf_raw not in valid_update_frequencies:
             _add_error(
                 errors, row_number, "update_frequency", "VALIDATION",
-                f"One of: {', '.join(sorted(_VALID_UPDATE_FREQUENCIES))}", uf_raw,
+                f"One of: {', '.join(sorted(valid_update_frequencies))}", uf_raw,
                 f"Invalid update_frequency: '{uf_raw}'",
             )
         else:
@@ -296,6 +294,9 @@ async def validate_product_catalog_rows(
     valid_vendor_subsegments = frozenset(
         row.code for row in await taxonomy_repo.list_subsegments(session)
     )
+    valid_update_frequencies = frozenset(
+        row.code for row in await taxonomy_repo.list_update_frequencies(session)
+    )
 
     validated_rows: list[ValidatedProductCatalogRow] = []
     errors: list[dict] = []
@@ -306,6 +307,7 @@ async def validate_product_catalog_rows(
             row, row_number, cache, product_cache, errors,
             valid_product_categories, valid_delivery_methods, valid_pricing_models,
             valid_product_criticalities, valid_embeddedness_indicators, valid_vendor_subsegments,
+            valid_update_frequencies,
         )
         if result is not None:
             validated_rows.append(result)

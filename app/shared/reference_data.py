@@ -1,4 +1,4 @@
-"""System-managed reference data: Commodity, Geography, DataType.
+"""System-managed reference data: Commodity, Geography, DataType (taxonomy_data_types).
 
 These are SHARED across tenants (system-managed), with tenant-level extension
 capability for Commodity via the optional tenant_id FK.
@@ -110,17 +110,17 @@ class Geography(Base):
 # ─── Data Type ───────────────────────────────────────────────────────────────
 
 class DataType(Base):
-    __tablename__ = "data_types"
+    __tablename__ = "taxonomy_data_types"
 
     data_type_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=new_uuid,
     )
-    type_code: Mapped[str] = mapped_column(
+    code: Mapped[str] = mapped_column(
         String(50), unique=True, nullable=False,
     )
-    type_name: Mapped[str] = mapped_column(
+    label: Mapped[str] = mapped_column(
         String(255), nullable=False,
     )
-    type_description: Mapped[str | None] = mapped_column(
+    description: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )

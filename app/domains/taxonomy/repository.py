@@ -15,6 +15,7 @@ from app.domains.taxonomy.models import (
     TaxonomyRegion,
     TaxonomySegment,
     TaxonomySubsegment,
+    TaxonomyUpdateFrequency,
     TaxonomyUsageContext,
     TaxonomyCategory,
 )
@@ -585,3 +586,64 @@ async def get_region_by_code(
         )
     )
     return result.scalar_one_or_none()
+
+
+# ─── TaxonomyUpdateFrequency ──────────────────────────────────────────────────
+
+async def list_update_frequencies(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyUpdateFrequency]:
+    q = select(TaxonomyUpdateFrequency).where(TaxonomyUpdateFrequency.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyUpdateFrequency.is_active.is_(True))
+    q = q.order_by(TaxonomyUpdateFrequency.display_order, TaxonomyUpdateFrequency.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_update_frequency_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyUpdateFrequency | None:
+    result = await session.execute(
+        select(TaxonomyUpdateFrequency).where(
+            TaxonomyUpdateFrequency.code == code,
+            TaxonomyUpdateFrequency.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_update_frequency_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyUpdateFrequency | None:
+    result = await session.execute(
+        select(TaxonomyUpdateFrequency).where(
+            TaxonomyUpdateFrequency.id == id,
+            TaxonomyUpdateFrequency.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_update_frequency(
+    session: AsyncSession, obj: TaxonomyUpdateFrequency
+) -> TaxonomyUpdateFrequency:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyUpdateFrequency).where(TaxonomyUpdateFrequency.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_update_frequency(
+    session: AsyncSession,
+    obj: TaxonomyUpdateFrequency,
+    updates: dict,
+) -> TaxonomyUpdateFrequency:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyUpdateFrequency).where(TaxonomyUpdateFrequency.id == obj.id)
+    )
+    return result.scalar_one()

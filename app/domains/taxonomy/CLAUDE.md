@@ -1,6 +1,6 @@
 # Taxonomy Domain — Architecture Rules
 
-## The 9 Dimensions Live in the DB, Not in Code
+## The 10 Dimensions Live in the DB, Not in Code
 
 Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/taxonomy/` API.
 **Never add a Python enum for these.** New values are added by PLATFORM_ADMIN — no code change needed.
@@ -14,8 +14,9 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 | Delivery Method | `taxonomy_delivery_methods` | `taxonomy_repo.list_delivery_methods()` |
 | Pricing Model | `taxonomy_pricing_models` | `taxonomy_repo.list_pricing_models()` |
 | Product Criticality | `taxonomy_criticalities` | `taxonomy_repo.list_criticalities()` |
-| Embeddedness Indicator | `taxonomy_embeddedness` | `taxonomy_repo.list_embeddedness_indicators()` |
+| Embeddedness Indicator | `taxonomy_embeddedness_indicators` | `taxonomy_repo.list_embeddedness_indicators()` |
 | Usage Context | `taxonomy_usage_contexts` | `taxonomy_repo.list_usage_contexts()` |
+| Update Frequency | `taxonomy_update_frequencies` | `taxonomy_repo.list_update_frequencies()` |
 
 Only remaining enum: `SwitchingDifficulty` (no taxonomy table, used in schema validation).
 
@@ -63,15 +64,21 @@ deletion of any taxonomy code that is referenced by vendor/product rows.
 | `vendor_products` | `product_category` | `taxonomy_product_categories(code)` |
 | `vendor_products` | `product_subsegment` | `taxonomy_subsegments(code)` |
 | `vendor_products` | `product_criticality` | `taxonomy_criticalities(code)` |
+| `vendor_products` | `update_frequency` | `taxonomy_update_frequencies(code)` |
 | `vendor_switching_difficulty_conditions` | `usage_context` | `taxonomy_usage_contexts(code)` |
 
-Array columns (`delivery_method`, `embeddedness_indicators`) cannot have FK constraints —
-Postgres does not support FK on ARRAY columns. Those two fields are covered by Layer 2 and
-Layer 3 below.
+Array columns (`delivery_method`, `embeddedness_indicators`) cannot carry Postgres FK
+constraints natively. They are enforced at all three layers:
+- **L1 (DB):** A BEFORE INSERT OR UPDATE trigger (`trg_validate_vendor_product_taxonomy_arrays`,
+  added in migration p53) rejects any row whose array values are absent or inactive in the
+  corresponding taxonomy table.
+- **L2 (service):** `taxonomy_service.validate_taxonomy_codes()` fires on every API write.
+- **L3 (deactivation guard):** `app/shared/reference_checks.py` blocks deactivation of any
+  code still referenced by a product row.
 
-Note: `secondary_segments` was formerly an ARRAY column here. It is now a proper junction
+Note: `secondary_segments` was formerly an ARRAY column. It is now a proper junction
 table (`vendor_secondary_segments`) with full FK enforcement at the DB layer (migration p52).
-It no longer requires Layer 2/3 coverage for integrity — the DB enforces it directly.
+It no longer requires L2/L3 coverage for integrity — the DB enforces it directly.
 
 **Layer 2 — Service-layer write validation**
 `taxonomy_service.validate_taxonomy_code()` and `validate_taxonomy_codes()` fire on every
@@ -141,7 +148,7 @@ Before completing any session touching taxonomy:
 
 ```bash
 # Check 1: No stale enum class name references
-grep -r "VendorType\|MarketSegment\|UsageContext\|VendorSubsegment\|ProductCriticality\|EmbeddednessIndicator\|ProductCategory\|DeliveryMethod\|PricingModel" backend/app/ \
+grep -r "VendorType\|MarketSegment\|UsageContext\|VendorSubsegment\|ProductCriticality\|EmbeddednessIndicator\|ProductCategory\|DeliveryMethod\|PricingModel\|UpdateFrequency" backend/app/ \
   | grep -v "Taxonomy" | grep -v "^Binary" | grep -v ".pyc"
 # Must return 0 lines
 

@@ -16,7 +16,7 @@ from app.core.exceptions import IngestionError
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.row_models.product_catalog import ValidatedProductCatalogRow
 from app.domains.vendors.models import VendorProduct
-from app.shared.enums import IngestionMode, UpdateFrequency
+from app.shared.enums import IngestionMode
 
 
 async def load_product_catalog(
@@ -80,9 +80,7 @@ async def load_product_catalog(
                 product_code=row.product_code,
                 product_category=row.product_category,
                 delivery_method=delivery_stored,
-                update_frequency=(
-                    UpdateFrequency(row.update_frequency) if row.update_frequency else None
-                ),
+                update_frequency=row.update_frequency or None,
                 pricing_model=row.pricing_model,
                 indicative_price_range=row.indicative_price_range,
                 product_description=row.product_description,
@@ -125,7 +123,7 @@ async def load_product_catalog(
             if row.product_description is not None:
                 update["product_description"] = row.product_description
             if row.update_frequency is not None:
-                update["update_frequency"] = UpdateFrequency(row.update_frequency)
+                update["update_frequency"] = row.update_frequency
             if row.target_user_group is not None:
                 update["target_user_group"] = row.target_user_group
             if row.pricing_model is not None:

@@ -6,7 +6,7 @@ shared table. Loading requires PLATFORM_ADMIN role.
 """
 
 from app.domains.ingestion.templates.base import TAXONOMY_TEMPLATE_FACTORIES, ColumnDef
-from app.shared.enums import TemplateType, UpdateFrequency
+from app.shared.enums import TemplateType
 
 
 def _build_product_catalog_columns(
@@ -19,7 +19,7 @@ def _build_product_catalog_columns(
     product_criticalities = valid_taxonomy.get("product_criticalities", [])
     embeddedness_indicators = valid_taxonomy.get("embeddedness_indicators", [])
     vendor_subsegments = valid_taxonomy.get("vendor_subsegments", [])
-    update_frequency_values = [e.value for e in UpdateFrequency]
+    update_frequency_values = valid_taxonomy.get("update_frequencies", [])
 
     return [
         # ── Identity ─────────────────────────────────────────────────────────────

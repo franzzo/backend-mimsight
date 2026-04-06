@@ -208,7 +208,7 @@ Each tool does exactly one job.  Nothing overlaps.
 
 `p34a1b2c3d4e5` is the **last bootstrap DML migration** for `roles`, `tenants`, and `user_accounts`.  No future migration may INSERT into those tables.  New taxonomy values (new segment, delivery method, etc.) go into a new migration following the p51 pattern with `ON CONFLICT (code) DO NOTHING`.
 
-**Current taxonomy totals (as of p51):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=7, product_categories=14, usage_contexts=8. updatefrequency enum=11 values.
+**Current taxonomy totals (as of p53):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=7, product_categories=14, usage_contexts=8, update_frequencies=11.
 
 **What is forever banned from Alembic migrations:**
 - Vendor / product rows (those go through the VENDOR_CATALOG / PRODUCT_CATALOG ingestion pipeline)

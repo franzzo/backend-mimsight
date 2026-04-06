@@ -15,6 +15,7 @@ from app.domains.taxonomy.models import (
     TaxonomyProductCategory,
     TaxonomySegment,
     TaxonomySubsegment,
+    TaxonomyUpdateFrequency,
     TaxonomyUsageContext,
     TaxonomyCategory,
 )
@@ -33,6 +34,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomySegmentUpdate,
     TaxonomySubsegmentCreate,
     TaxonomySubsegmentUpdate,
+    TaxonomyUpdateFrequencyCreate,
+    TaxonomyUpdateFrequencyUpdate,
     TaxonomyUsageContextCreate,
     TaxonomyUsageContextUpdate,
     TaxonomyCategoryCreate,
@@ -530,3 +533,49 @@ async def update_usage_context(
         return obj
     await _guard_deactivation(session, "usage_contexts", obj, updates)
     return await repo.update_usage_context(session, obj, updates)
+
+
+# ─── TaxonomyUpdateFrequency ──────────────────────────────────────────────────
+
+async def list_update_frequencies(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyUpdateFrequency]:
+    return await repo.list_update_frequencies(session, include_inactive=include_inactive)
+
+
+async def get_update_frequency(session: AsyncSession, id: UUID) -> TaxonomyUpdateFrequency:
+    obj = await repo.get_update_frequency_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyUpdateFrequency", id)
+    return obj
+
+
+async def create_update_frequency(
+    session: AsyncSession,
+    data: TaxonomyUpdateFrequencyCreate,
+    current_user: CurrentUser,
+) -> TaxonomyUpdateFrequency:
+    _require_platform_admin(current_user, "Creating taxonomy update frequencies")
+    existing = await repo.get_update_frequency_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy update frequency with code '{data.code}' already exists",
+        )
+    obj = TaxonomyUpdateFrequency(**data.model_dump())
+    return await repo.create_update_frequency(session, obj)
+
+
+async def update_update_frequency(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyUpdateFrequencyUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyUpdateFrequency:
+    _require_platform_admin(current_user, "Updating taxonomy update frequencies")
+    obj = await get_update_frequency(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "update_frequencies", obj, updates)
+    return await repo.update_update_frequency(session, obj, updates)

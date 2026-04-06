@@ -14,7 +14,6 @@ from app.shared.enums import (
     GeographyCoverageDepth,
     StrategicImportance,
     SwitchingDifficulty,
-    UpdateFrequency,
     VendorNoteType,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
@@ -168,7 +167,7 @@ class ProductCreate(BaseModel):
     product_subsegment: str | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
-    update_frequency: UpdateFrequency | None = None
+    update_frequency: str | None = None
     target_user_group: str | None = None
     pricing_model: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
@@ -183,7 +182,7 @@ class ProductUpdate(BaseModel):
     product_subsegment: str | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
-    update_frequency: UpdateFrequency | None = None
+    update_frequency: str | None = None
     target_user_group: str | None = None
     pricing_model: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
@@ -203,7 +202,7 @@ class ProductRead(ReadBaseModel):
     product_subsegment: str | None
     product_criticality: str | None
     embeddedness_indicators: list[str] | None
-    update_frequency: UpdateFrequency | None
+    update_frequency: str | None
     target_user_group: str | None
     pricing_model: str | None
     indicative_price_range: str | None

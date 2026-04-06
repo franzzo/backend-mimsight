@@ -160,7 +160,7 @@ async def _preflight_product_coverage(
             errors.append(f"Unknown geography names: {', '.join(sorted(missing))}")
 
     if datatype_names:
-        result = await session.execute(select(DataType.type_name))
+        result = await session.execute(select(DataType.label))
         valid = {name.lower() for (name,) in result.all()}
         missing = datatype_names - valid
         if missing:

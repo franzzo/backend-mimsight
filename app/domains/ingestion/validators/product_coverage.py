@@ -49,8 +49,8 @@ async def _build_geography_cache(
 async def _build_datatype_cache(
     session: AsyncSession,
 ) -> dict[str, UUID]:
-    """Pre-load all data types keyed by lower-cased type_name."""
-    result = await session.execute(select(DataType.type_name, DataType.data_type_id))
+    """Pre-load all data types keyed by lower-cased label."""
+    result = await session.execute(select(DataType.label, DataType.data_type_id))
     return {name.lower(): did for name, did in result.all()}
 
 
@@ -222,7 +222,7 @@ def _validate_product_coverage_row(
             if item_id is None:
                 _add_error(
                     errors, row_number, "item_name", "REFERENTIAL_INTEGRITY",
-                    "Existing type_name in the data_types reference table", item_name,
+                    "Existing label in the taxonomy_data_types reference table", item_name,
                     f"Data type '{item_name}' not found in the reference data.",
                 )
 

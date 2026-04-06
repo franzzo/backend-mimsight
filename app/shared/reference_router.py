@@ -68,9 +68,9 @@ class GeographyRead(ApiResponseModel):
 
 class DataTypeRead(ApiResponseModel):
     data_type_id: UUID
-    type_code: str
-    type_name: str
-    type_description: str | None
+    code: str
+    label: str
+    description: str | None
 
 
 class CurrencyRead(ApiResponseModel):
@@ -122,14 +122,14 @@ class GeographyUpdate(BaseModel):
 
 
 class DataTypeCreate(BaseModel):
-    type_code: str = Field(..., min_length=1, max_length=50)
-    type_name: str = Field(..., min_length=1, max_length=255)
-    type_description: str | None = None
+    code: str = Field(..., min_length=1, max_length=50)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
 
 
 class DataTypeUpdate(BaseModel):
-    type_name: str | None = Field(None, max_length=255)
-    type_description: str | None = None
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
 
 
 # ─── Static currency data (ISO 4217) ─────────────────────────────────────────
@@ -537,12 +537,12 @@ async def list_data_types(
     session: AsyncSession = Depends(get_async_session),
 ):
     result = await session.execute(
-        select(DataType).order_by(DataType.type_name)
+        select(DataType).order_by(DataType.label)
     )
     return [
         DataTypeRead(
-            data_type_id=d.data_type_id, type_code=d.type_code,
-            type_name=d.type_name, type_description=d.type_description,
+            data_type_id=d.data_type_id, code=d.code,
+            label=d.label, description=d.description,
         )
         for d in result.scalars().all()
     ]
@@ -556,15 +556,15 @@ async def create_data_type(
 ):
     _require_platform_admin(current_user, "Creating data types")
     existing = await session.execute(
-        select(DataType).where(DataType.type_code == body.type_code)
+        select(DataType).where(DataType.code == body.code)
     )
     if existing.scalar_one_or_none():
         raise BusinessRuleViolation(
-            "DUPLICATE_CODE", f"Data type with code '{body.type_code}' already exists"
+            "DUPLICATE_CODE", f"Data type with code '{body.code}' already exists"
         )
     obj = DataType(
-        type_code=body.type_code, type_name=body.type_name,
-        type_description=body.type_description,
+        code=body.code, label=body.label,
+        description=body.description,
     )
     session.add(obj)
     await session.flush()
@@ -574,8 +574,8 @@ async def create_data_type(
     created = result.scalar_one()
     await session.commit()
     return DataTypeRead(
-        data_type_id=created.data_type_id, type_code=created.type_code,
-        type_name=created.type_name, type_description=created.type_description,
+        data_type_id=created.data_type_id, code=created.code,
+        label=created.label, description=created.description,
     )
 
 
@@ -593,8 +593,8 @@ async def update_data_type(
     updates = body.model_dump(exclude_unset=True)
     if not updates:
         return DataTypeRead(
-            data_type_id=obj.data_type_id, type_code=obj.type_code,
-            type_name=obj.type_name, type_description=obj.type_description,
+            data_type_id=obj.data_type_id, code=obj.code,
+            label=obj.label, description=obj.description,
         )
     for key, value in updates.items():
         setattr(obj, key, value)
@@ -602,8 +602,8 @@ async def update_data_type(
     await session.refresh(obj)
     await session.commit()
     return DataTypeRead(
-        data_type_id=obj.data_type_id, type_code=obj.type_code,
-        type_name=obj.type_name, type_description=obj.type_description,
+        data_type_id=obj.data_type_id, code=obj.code,
+        label=obj.label, description=obj.description,
     )
 
 

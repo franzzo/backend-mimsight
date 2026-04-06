@@ -40,6 +40,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyCategoryCreate,
     TaxonomyCategoryRead,
     TaxonomyCategoryUpdate,
+    TaxonomyUpdateFrequencyCreate,
+    TaxonomyUpdateFrequencyRead,
+    TaxonomyUpdateFrequencyUpdate,
 )
 
 # ─── Segments ────────────────────────────────────────────────────────────────
@@ -452,5 +455,51 @@ async def update_usage_context(
     session: AsyncSession = Depends(get_async_session),
 ):
     obj = await service.update_usage_context(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Update Frequencies ───────────────────────────────────────────────────────
+
+update_frequency_router = APIRouter(prefix="/taxonomy/update-frequencies", tags=["taxonomy"])
+
+
+@update_frequency_router.get("", response_model=list[TaxonomyUpdateFrequencyRead])
+async def list_update_frequencies(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_update_frequencies(session, include_inactive=include_inactive)
+
+
+@update_frequency_router.post("", response_model=TaxonomyUpdateFrequencyRead, status_code=201)
+async def create_update_frequency(
+    body: TaxonomyUpdateFrequencyCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_update_frequency(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@update_frequency_router.get("/{id}", response_model=TaxonomyUpdateFrequencyRead)
+async def get_update_frequency(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_update_frequency(session, id)
+
+
+@update_frequency_router.patch("/{id}", response_model=TaxonomyUpdateFrequencyRead)
+async def update_update_frequency(
+    id: UUID,
+    body: TaxonomyUpdateFrequencyUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_update_frequency(session, id, body, current_user)
     await session.commit()
     return obj

@@ -38,22 +38,6 @@ class SwitchingDifficulty(str, enum.Enum):
     VERY_HIGH = "VERY_HIGH"
 
 
-# ─── Vendor Product ──────────────────────────────────────────────────────────
-
-class UpdateFrequency(str, enum.Enum):
-    REAL_TIME = "REAL_TIME"
-    INTRADAY = "INTRADAY"
-    DAILY = "DAILY"
-    WEEKLY = "WEEKLY"
-    BIWEEKLY = "BIWEEKLY"
-    MONTHLY = "MONTHLY"
-    QUARTERLY = "QUARTERLY"
-    YEARLY = "YEARLY"
-    ONE_YEAR_FORWARD = "ONE_YEAR_FORWARD"
-    TWO_YEAR_FORWARD = "TWO_YEAR_FORWARD"
-    AD_HOC = "AD_HOC"
-
-
 # ─── Product Coverage ────────────────────────────────────────────────────────
 
 class CommodityCoverageDepth(str, enum.Enum):

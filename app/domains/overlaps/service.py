@@ -114,7 +114,7 @@ async def _store_overlap_details(
     # Store shared datatypes with depth comparison
     if result.shared_datatype_ids:
         datatype_names_q = sa_select(
-            DataType.data_type_id, DataType.type_name
+            DataType.data_type_id, DataType.label
         ).where(DataType.data_type_id.in_(result.shared_datatype_ids))
         datatype_result = await session.execute(datatype_names_q)
         for datatype_id, datatype_name in datatype_result.all():
@@ -442,9 +442,9 @@ async def get_overlap_detail(
 
         if shared_datatype_ids:
             dt_result = await session.execute(
-                sa_select(DataType.type_name)
+                sa_select(DataType.label)
                 .where(DataType.data_type_id.in_(shared_datatype_ids))
-                .order_by(DataType.type_name)
+                .order_by(DataType.label)
             )
             shared_data_types = [row[0] for row in dt_result.all()]
 

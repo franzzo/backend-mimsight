@@ -18,7 +18,6 @@ from app.shared.enums import (
     GeographyCoverageDepth,
     StrategicImportance,
     SwitchingDifficulty,
-    UpdateFrequency,
     VendorNoteType,
 )
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
@@ -180,7 +179,11 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     embeddedness_indicators: Mapped[list[str] | None] = mapped_column(
         ARRAY(String(50)), nullable=True,
     )
-    update_frequency: Mapped[UpdateFrequency | None] = mapped_column(
+    # Taxonomy Layer D (product-level) — data publication cadence.
+    # FK enforced at DB layer: ON DELETE RESTRICT to taxonomy_update_frequencies.code.
+    update_frequency: Mapped[str | None] = mapped_column(
+        String(50),
+        ForeignKey("taxonomy_update_frequencies.code", ondelete="RESTRICT"),
         nullable=True,
     )
     target_user_group: Mapped[str | None] = mapped_column(
@@ -329,7 +332,7 @@ class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
         Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
     )
     data_type_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("data_types.data_type_id"), nullable=False, index=True,
+        Uuid, ForeignKey("taxonomy_data_types.data_type_id"), nullable=False, index=True,
     )
     coverage_depth: Mapped[DatatypeCoverageDepth] = mapped_column(
         nullable=False, default=DatatypeCoverageDepth.STANDARD,
@@ -349,8 +352,8 @@ class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
 
     @hybrid_property
     def data_type_name(self) -> str:
-        """Denormalized data type name."""
-        return self.data_type.type_name
+        """Denormalized data type label."""
+        return self.data_type.label
 
 
 # ─── TenantVendorNote ─────────────────────────────────────────────────────────

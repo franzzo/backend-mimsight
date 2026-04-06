@@ -50,6 +50,7 @@ from app.domains.taxonomy.router import (
     product_category_router,
     segment_router,
     subsegment_router,
+    update_frequency_router,
     usage_context_router,
     vendor_type_router,
 )
@@ -202,6 +203,7 @@ def create_app() -> FastAPI:
     app.include_router(criticality_router)
     app.include_router(embeddedness_router)
     app.include_router(usage_context_router)
+    app.include_router(update_frequency_router)
 
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)

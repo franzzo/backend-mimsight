@@ -149,6 +149,7 @@ async def _fetch_valid_taxonomy(
         taxonomy["product_criticalities"] = [r.code for r in await taxonomy_repo.list_criticalities(session)]
         taxonomy["embeddedness_indicators"] = [r.code for r in await taxonomy_repo.list_embeddedness_indicators(session)]
         taxonomy["vendor_subsegments"] = [r.code for r in await taxonomy_repo.list_subsegments(session)]
+        taxonomy["update_frequencies"] = [r.code for r in await taxonomy_repo.list_update_frequencies(session)]
 
     elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
         taxonomy["usage_contexts"] = [r.code for r in await taxonomy_repo.list_usage_contexts(session)]
