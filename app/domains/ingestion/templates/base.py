@@ -105,6 +105,14 @@ def generate_template_xlsx(
     ws = wb.active
     ws.title = template_type.value
 
+    # Hidden helper sheet for long enum lists that exceed Excel's 255-char inline
+    # formula limit. Values are written as a column range and referenced by the
+    # DataValidation formula1 as "Lists!$A$1:$A$N" — no char limit applies to
+    # range references.
+    lists_ws = wb.create_sheet(title="Lists")
+    lists_ws.sheet_state = "hidden"
+    lists_next_col = 1  # next available column in Lists sheet
+
     # Fills
     fill_required = PatternFill(start_color="FFB3B3", end_color="FFB3B3", fill_type="solid")
     fill_optional = PatternFill(start_color="E0E0E0", end_color="E0E0E0", fill_type="solid")
@@ -149,17 +157,26 @@ def generate_template_xlsx(
             dv_enum_vals = col.enum_values
 
         if dv_enum_vals is not None:
-            formula = '"' + ",".join(dv_enum_vals) + '"'
-            if len(formula) <= 255:
-                dv = DataValidation(
-                    type="list",
-                    formula1=formula,
-                    allow_blank=not col.required,
-                )
-                dv.sqref = f"{col_letter}4:{col_letter}10000"
-                ws.add_data_validation(dv)
-            # else: skip dropdown — formula1 exceeds Excel's 255-character limit;
-            # valid values are documented in the description row (Row 3) instead.
+            inline_formula = '"' + ",".join(dv_enum_vals) + '"'
+            if len(inline_formula) <= 255:
+                # Short list — use inline formula directly
+                formula1 = inline_formula
+            else:
+                # Long list — write values to the hidden Lists sheet and reference
+                # the range. Range references have no character limit in Excel.
+                lists_col_letter = get_column_letter(lists_next_col)
+                for row_i, val in enumerate(dv_enum_vals, start=1):
+                    lists_ws.cell(row=row_i, column=lists_next_col, value=val)
+                formula1 = f"Lists!${lists_col_letter}$1:${lists_col_letter}${len(dv_enum_vals)}"
+                lists_next_col += 1
+
+            dv = DataValidation(
+                type="list",
+                formula1=formula1,
+                allow_blank=not col.required,
+            )
+            dv.sqref = f"{col_letter}4:{col_letter}10000"
+            ws.add_data_validation(dv)
 
     # Hide Row 2 — machine key row is invisible to business users;
     # the parser still reads it via openpyxl.

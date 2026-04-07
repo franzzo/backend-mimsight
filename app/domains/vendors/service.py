@@ -59,6 +59,7 @@ from app.domains.vendors.schemas import (
     VendorCreate,
     VendorIdentityRef,
     VendorListItemRead,
+    VendorRead,
     VendorMarketIntelRef,
     VendorProcurementIntelRef,
     VendorRelationshipScoreCreate,
@@ -121,7 +122,7 @@ async def list_vendors(
         commodity_id=commodity_id,
     )
     items = [
-        VendorListItemRead(**vendor.__dict__, product_count=count)
+        VendorListItemRead(**VendorRead.model_validate(vendor).model_dump(), product_count=count)
         for vendor, count in rows
     ]
     return items, total

@@ -188,6 +188,9 @@ def _validate_product_catalog_row(
     # ── Optional: indicative_price_range ─────────────────────────────────────
     validated["indicative_price_range"] = row.get("indicative_price_range", "").strip() or None
 
+    # ── Optional: product_url ─────────────────────────────────────────────────
+    validated["product_url"] = row.get("product_url", "").strip() or None
+
     # ── Optional: product_criticality ────────────────────────────────────────
     pc_raw = row.get("product_criticality", "").strip().upper()
     if pc_raw:

@@ -170,7 +170,7 @@ async def get_vendor(
     )
     # Construct VendorDetailRead with enrichment fields
     return VendorDetailRead(
-        **vendor.__dict__,
+        **VendorRead.model_validate(vendor).model_dump(),
         product_count=enrichment["product_count"],
         tenant_spend=enrichment["tenant_spend"],
         tenant_subscription_count=enrichment["tenant_subscription_count"],

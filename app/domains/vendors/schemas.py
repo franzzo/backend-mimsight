@@ -174,6 +174,7 @@ class ProductCreate(BaseModel):
     target_user_group: str | None = None
     pricing_model: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
+    product_url: str | None = Field(None, max_length=500)
 
 
 class ProductUpdate(BaseModel):
@@ -189,6 +190,7 @@ class ProductUpdate(BaseModel):
     target_user_group: str | None = None
     pricing_model: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
+    product_url: str | None = Field(None, max_length=500)
     is_active: bool | None = None
 
 
@@ -209,6 +211,7 @@ class ProductRead(ReadBaseModel):
     target_user_group: str | None
     pricing_model: str | None
     indicative_price_range: str | None
+    product_url: str | None
     is_active: bool
     created_at: datetime
     updated_at: datetime

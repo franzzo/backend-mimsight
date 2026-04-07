@@ -210,6 +210,9 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     indicative_price_range: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )
+    product_url: Mapped[str | None] = mapped_column(
+        String(500), nullable=True,
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,
     )

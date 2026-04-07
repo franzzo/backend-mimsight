@@ -38,6 +38,11 @@ def _build_product_catalog_columns(
             "Short internal product code or SKU",
             label="Product Code",
         ),
+        ColumnDef(
+            "product_url", False, "text",
+            'URL to the vendor product page e.g. "https://www.vendor.com/product"',
+            label="Product URL",
+        ),
         # ── Classification ────────────────────────────────────────────────────────
         ColumnDef(
             "product_category", True, "text",
@@ -129,6 +134,7 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "update_frequency": "DAILY",
         "pricing_model": "PER_DATASET",
         "indicative_price_range": "$30K-$80K/year",
+        "product_url": "https://www.argusmedia.com/en/oil/argus-crude",
         "product_description": "Daily crude oil price assessments covering global benchmark grades",
         "target_user_group": "Crude Traders, Procurement, Risk",
         "product_criticality": "CONTRACT_BENCHMARK",
@@ -144,6 +150,7 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "update_frequency": "REAL_TIME",
         "pricing_model": "PER_SEAT",
         "indicative_price_range": "$24K-$27K/seat/year",
+        "product_url": "https://www.bloomberg.com/professional/products/bloomberg-terminal/",
         "product_description": "All-in-one terminal for financial data, news, analytics and messaging",
         "target_user_group": "Traders, Portfolio Managers, Risk Managers",
         "product_criticality": "OPERATIONAL_SIGNAL",

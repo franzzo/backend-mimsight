@@ -20,6 +20,7 @@ class ValidatedProductCatalogRow(BaseModel):
     target_user_group: str | None = None
     pricing_model: str | None = None
     indicative_price_range: str | None = None
+    product_url: str | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
     product_subsegment: str | None = None      # Taxonomy Layer B (Gap 1)
