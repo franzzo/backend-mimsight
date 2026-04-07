@@ -190,6 +190,11 @@ def _build_vendor_catalog_columns(
             "Qualitative context on annual uplift (e.g. 'Often tied to scope expansion rather than flat %')",
             label="Typical Annual Uplift Notes",
         ),
+        ColumnDef(
+            "parent_vendor_name", False, "text",
+            "Exact name of the parent vendor (e.g. 'S&P Global' for IHS division). Leave blank if top-level vendor.",
+            label="Parent Vendor Name",
+        ),
     ]
 
 VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
@@ -216,6 +221,7 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "switching_difficulty_notes": "Prices embedded in physical contracts; switching requires renegotiating counterparty agreements",
         "procurement_negotiation_leverage_notes": "Alternative: ICIS for petrochemicals; Platts overlap in crude. Multi-year deal with bundled datasets reduces per-dataset cost by ~12%",
         "typical_annual_uplift_notes": "",
+        "parent_vendor_name": "",
     },
     {
         "vendor_name": "Bloomberg",
@@ -240,6 +246,7 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "switching_difficulty_notes": "Terminal deeply embedded in trading workflows and risk systems",
         "procurement_negotiation_leverage_notes": "Seat reduction and API substitution are primary levers. Enterprise licensing available for >50 seats; negotiate at group level",
         "typical_annual_uplift_notes": "",
+        "parent_vendor_name": "",
     },
 ]
 

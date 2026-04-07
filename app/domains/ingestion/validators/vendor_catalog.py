@@ -296,6 +296,28 @@ def _validate_vendor_catalog_row(
     validated["procurement_negotiation_leverage_notes"] = row.get("procurement_negotiation_leverage_notes", "").strip() or None
     validated["typical_annual_uplift_notes"] = row.get("typical_annual_uplift_notes", "").strip() or None
 
+    # ── Optional: parent_vendor_name → resolved parent_vendor_id ─────────────
+    parent_vendor_name_raw = row.get("parent_vendor_name", "").strip()
+    if parent_vendor_name_raw:
+        parent_vendor_id = vendor_name_cache.get(parent_vendor_name_raw.lower())
+        if parent_vendor_id is None:
+            _add_error(
+                errors, row_number, "parent_vendor_name", "VALIDATION",
+                "Exact name of an existing active vendor", parent_vendor_name_raw,
+                f"Parent vendor '{parent_vendor_name_raw}' not found in the catalog. "
+                "The parent must already exist as an active vendor.",
+            )
+        elif parent_vendor_name_raw.lower() == vendor_name.lower():
+            _add_error(
+                errors, row_number, "parent_vendor_name", "VALIDATION",
+                "A different vendor's name (not this vendor's own name)", parent_vendor_name_raw,
+                "A vendor cannot be its own parent.",
+            )
+        else:
+            validated["parent_vendor_id"] = parent_vendor_id
+    else:
+        validated["parent_vendor_id"] = None
+
     if len(errors) > row_errors_before:
         return None
 

@@ -135,11 +135,13 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
         Boolean, nullable=False, default=True,
     )
 
+    # lazy="noload" — parent_vendor_id (UUID column) is all that's ever serialized.
+    # selectin would chain-load the entire ancestor hierarchy unboundedly.
     parent_vendor: Mapped["Vendor | None"] = relationship(
         "Vendor",
         foreign_keys=[parent_vendor_id],
         remote_side="Vendor.vendor_id",
-        lazy="selectin",
+        lazy="noload",
     )
 
     products: Mapped[list["VendorProduct"]] = relationship(

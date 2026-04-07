@@ -97,6 +97,7 @@ async def load_vendor_catalog(
                 switching_difficulty_notes=row.switching_difficulty_notes,
                 procurement_negotiation_leverage_notes=row.procurement_negotiation_leverage_notes,
                 typical_annual_uplift_notes=row.typical_annual_uplift_notes,
+                parent_vendor_id=row.parent_vendor_id,
             )
             session.add(vendor)
             await session.flush()
@@ -181,6 +182,8 @@ async def load_vendor_catalog(
                 update["procurement_negotiation_leverage_notes"] = row.procurement_negotiation_leverage_notes
             if row.typical_annual_uplift_notes is not None:
                 update["typical_annual_uplift_notes"] = row.typical_annual_uplift_notes
+            if row.parent_vendor_id is not None:
+                update["parent_vendor_id"] = row.parent_vendor_id
 
             for attr, value in update.items():
                 setattr(existing, attr, value)
