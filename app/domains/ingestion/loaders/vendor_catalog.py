@@ -95,8 +95,8 @@ async def load_vendor_catalog(
                     if row.switching_difficulty else None
                 ),
                 switching_difficulty_notes=row.switching_difficulty_notes,
-                negotiation_leverage_notes=row.negotiation_leverage_notes,
-                procurement_leverage_notes=row.procurement_leverage_notes,
+                procurement_negotiation_leverage_notes=row.procurement_negotiation_leverage_notes,
+                typical_annual_uplift_notes=row.typical_annual_uplift_notes,
             )
             session.add(vendor)
             await session.flush()
@@ -177,10 +177,10 @@ async def load_vendor_catalog(
                 update["switching_difficulty"] = SwitchingDifficulty(row.switching_difficulty)
             if row.switching_difficulty_notes is not None:
                 update["switching_difficulty_notes"] = row.switching_difficulty_notes
-            if row.negotiation_leverage_notes is not None:
-                update["negotiation_leverage_notes"] = row.negotiation_leverage_notes
-            if row.procurement_leverage_notes is not None:
-                update["procurement_leverage_notes"] = row.procurement_leverage_notes
+            if row.procurement_negotiation_leverage_notes is not None:
+                update["procurement_negotiation_leverage_notes"] = row.procurement_negotiation_leverage_notes
+            if row.typical_annual_uplift_notes is not None:
+                update["typical_annual_uplift_notes"] = row.typical_annual_uplift_notes
 
             for attr, value in update.items():
                 setattr(existing, attr, value)

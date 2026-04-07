@@ -181,14 +181,14 @@ def _build_vendor_catalog_columns(
             label="Switching Difficulty Notes",
         ),
         ColumnDef(
-            "negotiation_leverage_notes", False, "text",
-            "Notes on negotiation leverage points (e.g. alternatives, usage data)",
-            label="Negotiation Leverage Notes",
+            "procurement_negotiation_leverage_notes", False, "text",
+            "Negotiation and procurement leverage notes (e.g. alternatives, multi-year commitment, bundling tactics)",
+            label="Procurement & Negotiation Leverage Notes",
         ),
         ColumnDef(
-            "procurement_leverage_notes", False, "text",
-            "Broader procurement leverage notes (e.g. multi-year commitment, bundling)",
-            label="Procurement Leverage Notes",
+            "typical_annual_uplift_notes", False, "text",
+            "Qualitative context on annual uplift (e.g. 'Often tied to scope expansion rather than flat %')",
+            label="Typical Annual Uplift Notes",
         ),
     ]
 
@@ -214,8 +214,8 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "typical_annual_uplift_high": "7.00",
         "switching_difficulty": "HIGH",
         "switching_difficulty_notes": "Prices embedded in physical contracts; switching requires renegotiating counterparty agreements",
-        "negotiation_leverage_notes": "Alternative: ICIS for petrochemicals; Platts overlap in crude",
-        "procurement_leverage_notes": "Multi-year deal with bundled datasets reduces per-dataset cost by ~12%",
+        "procurement_negotiation_leverage_notes": "Alternative: ICIS for petrochemicals; Platts overlap in crude. Multi-year deal with bundled datasets reduces per-dataset cost by ~12%",
+        "typical_annual_uplift_notes": "",
     },
     {
         "vendor_name": "Bloomberg",
@@ -238,8 +238,8 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "typical_annual_uplift_high": "8.00",
         "switching_difficulty": "VERY_HIGH",
         "switching_difficulty_notes": "Terminal deeply embedded in trading workflows and risk systems",
-        "negotiation_leverage_notes": "Seat reduction and API substitution are primary levers",
-        "procurement_leverage_notes": "Enterprise licensing available for >50 seats; negotiate at group level",
+        "procurement_negotiation_leverage_notes": "Seat reduction and API substitution are primary levers. Enterprise licensing available for >50 seats; negotiate at group level",
+        "typical_annual_uplift_notes": "",
     },
 ]
 

@@ -80,8 +80,7 @@ class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
-    negotiation_leverage_notes: str | None = None
-    procurement_leverage_notes: str | None = None
+    procurement_negotiation_leverage_notes: str | None = None
     # Market intel
     key_strengths: str | None = None
     key_limitations: str | None = None

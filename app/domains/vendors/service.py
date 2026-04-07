@@ -1094,8 +1094,9 @@ async def get_vendor_procurement_intel(
         typical_annual_uplift_high=vendor.typical_annual_uplift_high,
         switching_difficulty=vendor.switching_difficulty.value if vendor.switching_difficulty else None,
         switching_difficulty_notes=vendor.switching_difficulty_notes,
-        negotiation_leverage_notes=vendor.negotiation_leverage_notes,
-        procurement_leverage_notes=vendor.procurement_leverage_notes,
+        procurement_negotiation_leverage_notes=vendor.procurement_negotiation_leverage_notes,
+        typical_annual_uplift_notes=vendor.typical_annual_uplift_notes,
+        parent_vendor_id=vendor.parent_vendor_id,
     )
 
 

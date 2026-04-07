@@ -253,8 +253,7 @@ async def get_contract(
         )
         for c in conditions
     ]
-    contract.negotiation_leverage_notes = intel.negotiation_leverage_notes if intel else None
-    contract.procurement_leverage_notes = intel.procurement_leverage_notes if intel else None
+    contract.procurement_negotiation_leverage_notes = intel.procurement_negotiation_leverage_notes if intel else None
     contract.typical_discount_range_low = intel.typical_discount_range_low if intel else None
     contract.typical_discount_range_high = intel.typical_discount_range_high if intel else None
     contract.vendor_warnings = warnings

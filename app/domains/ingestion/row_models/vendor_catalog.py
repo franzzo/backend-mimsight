@@ -36,6 +36,7 @@ class ValidatedVendorCatalogRow(BaseModel):
     pricing_by_enterprise: str | None = None
     switching_difficulty: str | None = None
     switching_difficulty_notes: str | None = None
-    negotiation_leverage_notes: str | None = None
-    procurement_leverage_notes: str | None = None
+    procurement_negotiation_leverage_notes: str | None = None
+    typical_annual_uplift_notes: str | None = None
+    parent_vendor_id: UUID | None = None
     existing_vendor_id: UUID | None = None        # resolved during validation for upsert

@@ -33,7 +33,9 @@ class BusinessUnitType(str, enum.Enum):
 
 class SwitchingDifficulty(str, enum.Enum):
     LOW = "LOW"
+    LOW_MEDIUM = "LOW_MEDIUM"
     MEDIUM = "MEDIUM"
+    MEDIUM_HIGH = "MEDIUM_HIGH"
     HIGH = "HIGH"
     VERY_HIGH = "VERY_HIGH"
 

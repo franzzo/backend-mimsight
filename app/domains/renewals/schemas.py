@@ -115,8 +115,7 @@ class RiskScoreRead(ReadBaseModel):
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
     switching_difficulty: str | None = None
-    negotiation_leverage_notes: str | None = None
-    procurement_leverage_notes: str | None = None
+    procurement_negotiation_leverage_notes: str | None = None
     discount_optimisation_flag: bool = Field(
         False, description="True when current contract discount is below vendor's typical range"
     )

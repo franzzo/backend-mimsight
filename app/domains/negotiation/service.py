@@ -330,8 +330,7 @@ async def get_playbook_detail(
             detail_data["typical_discount_range_high"] = procurement_intel.typical_discount_range_high
             detail_data["typical_annual_uplift_low"] = procurement_intel.typical_annual_uplift_low
             detail_data["typical_annual_uplift_high"] = procurement_intel.typical_annual_uplift_high
-            detail_data["negotiation_leverage_notes"] = procurement_intel.negotiation_leverage_notes
-            detail_data["procurement_leverage_notes"] = procurement_intel.procurement_leverage_notes
+            detail_data["procurement_negotiation_leverage_notes"] = procurement_intel.procurement_negotiation_leverage_notes
             detail_data["switching_difficulty"] = procurement_intel.switching_difficulty
 
         market_intel = await vendor_service.get_vendor_market_intel(

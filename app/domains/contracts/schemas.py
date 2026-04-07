@@ -336,8 +336,7 @@ class ContractDetailRead(ContractRead):
     # Vendor procurement enrichment (populated via vendor_service)
     switching_difficulty: str | None = None
     switching_difficulty_conditions: list[ContractSwitchingConditionRef] = []
-    negotiation_leverage_notes: str | None = None
-    procurement_leverage_notes: str | None = None
+    procurement_negotiation_leverage_notes: str | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
     # Advisory warnings (discount/escalation band checks)

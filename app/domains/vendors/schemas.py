@@ -48,8 +48,9 @@ class VendorCreate(BaseModel):
     typical_annual_uplift_high: Decimal | None = None
     switching_difficulty: SwitchingDifficulty | None = None
     switching_difficulty_notes: str | None = None
-    negotiation_leverage_notes: str | None = None
-    procurement_leverage_notes: str | None = None
+    procurement_negotiation_leverage_notes: str | None = None
+    typical_annual_uplift_notes: str | None = None
+    parent_vendor_id: UUID | None = None
 
 
 class VendorUpdate(BaseModel):
@@ -78,8 +79,9 @@ class VendorUpdate(BaseModel):
     typical_annual_uplift_high: Decimal | None = None
     switching_difficulty: SwitchingDifficulty | None = None
     switching_difficulty_notes: str | None = None
-    negotiation_leverage_notes: str | None = None
-    procurement_leverage_notes: str | None = None
+    procurement_negotiation_leverage_notes: str | None = None
+    typical_annual_uplift_notes: str | None = None
+    parent_vendor_id: UUID | None = None
     is_active: bool | None = None
 
 
@@ -111,8 +113,9 @@ class VendorRead(ReadBaseModel):
     typical_annual_uplift_high: Decimal | None
     switching_difficulty: SwitchingDifficulty | None
     switching_difficulty_notes: str | None
-    negotiation_leverage_notes: str | None
-    procurement_leverage_notes: str | None
+    procurement_negotiation_leverage_notes: str | None
+    typical_annual_uplift_notes: str | None
+    parent_vendor_id: UUID | None
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -524,8 +527,9 @@ class VendorProcurementIntelRef(ApiResponseModel):
     typical_annual_uplift_high: Decimal | None
     switching_difficulty: str | None
     switching_difficulty_notes: str | None
-    negotiation_leverage_notes: str | None
-    procurement_leverage_notes: str | None
+    procurement_negotiation_leverage_notes: str | None
+    typical_annual_uplift_notes: str | None
+    parent_vendor_id: UUID | None
 
 
 class VendorMarketIntelRef(ApiResponseModel):

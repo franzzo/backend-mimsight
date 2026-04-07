@@ -121,14 +121,25 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     switching_difficulty_notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
-    negotiation_leverage_notes: Mapped[str | None] = mapped_column(
+    procurement_negotiation_leverage_notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
-    procurement_leverage_notes: Mapped[str | None] = mapped_column(
+    typical_annual_uplift_notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
+    )
+    # Self-referencing FK for vendor divisions (e.g. S&P Global IHS → S&P Global)
+    parent_vendor_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id", ondelete="SET NULL"), nullable=True, index=True,
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,
+    )
+
+    parent_vendor: Mapped["Vendor | None"] = relationship(
+        "Vendor",
+        foreign_keys=[parent_vendor_id],
+        remote_side="Vendor.vendor_id",
+        lazy="selectin",
     )
 
     products: Mapped[list["VendorProduct"]] = relationship(

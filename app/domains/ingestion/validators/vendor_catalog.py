@@ -293,8 +293,8 @@ def _validate_vendor_catalog_row(
 
     # ── Optional: free-text Procurement fields ────────────────────────────────
     validated["switching_difficulty_notes"] = row.get("switching_difficulty_notes", "").strip() or None
-    validated["negotiation_leverage_notes"] = row.get("negotiation_leverage_notes", "").strip() or None
-    validated["procurement_leverage_notes"] = row.get("procurement_leverage_notes", "").strip() or None
+    validated["procurement_negotiation_leverage_notes"] = row.get("procurement_negotiation_leverage_notes", "").strip() or None
+    validated["typical_annual_uplift_notes"] = row.get("typical_annual_uplift_notes", "").strip() or None
 
     if len(errors) > row_errors_before:
         return None
