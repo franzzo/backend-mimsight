@@ -72,6 +72,38 @@ from app.shared.audit import model_to_dict, write_audit_log
 # ─── Vendor ──────────────────────────────────────────────────────────────────
 
 
+async def _check_parent_vendor_cycle(
+    session: AsyncSession,
+    vendor_id: UUID,
+    candidate_parent_id: UUID,
+) -> None:
+    """Raise BusinessRuleViolation if setting candidate_parent_id as the parent
+    of vendor_id would create a circular hierarchy.
+
+    Walks the ancestor chain of candidate_parent_id upward; if vendor_id is
+    encountered at any level, the assignment would form a cycle.
+    """
+    visited: set[UUID] = set()
+    current: UUID | None = candidate_parent_id
+    while current is not None:
+        if current == vendor_id:
+            raise BusinessRuleViolation(
+                "VENDOR-PARENT-CYCLE",
+                "Cannot set parent: this would create a circular vendor hierarchy.",
+            )
+        if current in visited:
+            # Defensive guard: a pre-existing cycle in stored data — stop walking.
+            break
+        visited.add(current)
+        result = await session.execute(
+            select(Vendor.parent_vendor_id).where(
+                Vendor.vendor_id == current,
+                Vendor.deleted_at.is_(None),
+            )
+        )
+        current = result.scalar_one_or_none()
+
+
 async def list_vendors(
     session: AsyncSession,
     *,
@@ -248,6 +280,8 @@ async def update_vendor(
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
         )
+    if "parent_vendor_id" in updates and updates["parent_vendor_id"] is not None:
+        await _check_parent_vendor_cycle(session, vendor_id, updates["parent_vendor_id"])
     vendor = await repo.update_vendor(session, vendor, updates)
     if new_secondary_segments is not None:
         await session.execute(
