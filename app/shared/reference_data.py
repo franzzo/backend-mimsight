@@ -6,11 +6,11 @@ capability for Commodity via the optional tenant_id FK.
 
 import uuid
 
-from sqlalchemy import Boolean, ForeignKey, String, Text, Uuid
+from sqlalchemy import Boolean, Integer, ForeignKey, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.shared.models import new_uuid
+from app.shared.models import SoftDeleteMixin, TimestampMixin, new_uuid
 
 
 # ─── Commodity ───────────────────────────────────────────────────────────────
@@ -109,7 +109,7 @@ class Geography(Base):
 
 # ─── Data Type ───────────────────────────────────────────────────────────────
 
-class DataType(Base):
+class DataType(TimestampMixin, SoftDeleteMixin, Base):
     __tablename__ = "taxonomy_data_types"
 
     data_type_id: Mapped[uuid.UUID] = mapped_column(
@@ -124,3 +124,10 @@ class DataType(Base):
     description: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    @property
+    def id(self) -> uuid.UUID:
+        """Alias so ReadBaseModel's id field maps correctly from from_attributes."""
+        return self.data_type_id

@@ -160,21 +160,10 @@ class TaxonomyUpdateFrequency(TimestampMixin, SoftDeleteMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
-class TaxonomyDataType(TimestampMixin, SoftDeleteMixin, Base):
-    """Taxonomy — data type classifications (non-standard PK: data_type_id uuid)."""
-    __tablename__ = "taxonomy_data_types"
-
-    data_type_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
-    code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
-    label: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-
-    @property
-    def id(self) -> uuid.UUID:
-        """Alias so ReadBaseModel's id field maps correctly from from_attributes."""
-        return self.data_type_id
+# TaxonomyDataType is the existing DataType model from reference_data, extended with
+# taxonomy management fields (is_active, display_order, timestamps, soft-delete).
+# Imported here as TaxonomyDataType so the taxonomy CRUD stack can use it uniformly.
+from app.shared.reference_data import DataType as TaxonomyDataType  # noqa: E402
 
 
 class TaxonomyCapability(TimestampMixin, SoftDeleteMixin, Base):
