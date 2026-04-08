@@ -11,6 +11,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.vendors.models import (
+    ProductDeliveryMethod,
     Vendor,
     VendorProduct,
     VendorSecondarySegment,
@@ -53,7 +54,9 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     "usage_contexts": [
         (VendorSwitchingDifficultyCondition, VendorSwitchingDifficultyCondition.usage_context, "usage_context"),
     ],
-    "delivery_methods": [],
+    "delivery_methods": [
+        (ProductDeliveryMethod, ProductDeliveryMethod.delivery_method_code, "delivery_method_code"),
+    ],
     "embeddedness_indicators": [],
 }
 
@@ -63,9 +66,7 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
 # and is checked via _TAXONOMY_SCALAR_REFS["segments"] above.
 _TAXONOMY_ARRAY_REFS: dict[str, list[tuple]] = {
     "segments": [],
-    "delivery_methods": [
-        (VendorProduct, VendorProduct.delivery_method, "delivery_method"),
-    ],
+    "delivery_methods": [],  # delivery_method[] replaced by product_delivery_methods junction table
     "embeddedness_indicators": [
         (VendorProduct, VendorProduct.embeddedness_indicators, "embeddedness_indicators"),
     ],

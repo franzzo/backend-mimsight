@@ -39,7 +39,6 @@ def _validate_product_catalog_row(
     product_cache: dict[tuple[UUID, str], UUID],
     errors: list[dict],
     valid_product_categories: frozenset[str],
-    valid_delivery_methods: frozenset[str],
     valid_pricing_models: frozenset[str],
     valid_product_criticalities: frozenset[str],
     valid_embeddedness_indicators: frozenset[str],
@@ -113,40 +112,6 @@ def _validate_product_catalog_row(
     if vendor_id is not None and product_name:
         existing_product_id = product_cache.get((vendor_id, product_name.lower()))
     validated["existing_product_id"] = existing_product_id
-
-    # ── Optional: delivery_method (required for new products — enforced below) ─
-    delivery_raw = row.get("delivery_method", "").strip()
-    if delivery_raw:
-        methods = [m.strip().upper() for m in delivery_raw.split(",") if m.strip()]
-        invalid = [m for m in methods if m not in valid_delivery_methods]
-        if invalid:
-            _add_error(
-                errors, row_number, "delivery_method", "VALIDATION",
-                f"Comma-separated values from: {', '.join(sorted(valid_delivery_methods))}",
-                delivery_raw,
-                f"Invalid delivery_method value(s): {', '.join(invalid)}",
-            )
-        else:
-            validated["delivery_method"] = methods
-    else:
-        validated["delivery_method"] = None
-
-    # ── CRITICAL: delivery_method NOT NULL enforcement for new products ────────
-    # Must run after existing_product_id is resolved.
-    if validated.get("existing_product_id") is None and not validated.get("delivery_method"):
-        # Only emit this error if vendor_name + product_name both resolved (to avoid
-        # cascading errors when vendor lookup already failed).
-        if vendor_id is not None and product_name:
-            _add_error(
-                errors, row_number, "delivery_method", "REQUIRED",
-                f"One or more of: {', '.join(sorted(valid_delivery_methods))}",
-                "",
-                (
-                    "delivery_method is required when inserting a new product "
-                    "(the database column is NOT NULL). Provide at least one value "
-                    f"from: {', '.join(sorted(valid_delivery_methods))}"
-                ),
-            )
 
     # ── Optional: product_code ───────────────────────────────────────────────
     validated["product_code"] = row.get("product_code", "").strip() or None
@@ -282,9 +247,6 @@ async def validate_product_catalog_rows(
     valid_product_categories = frozenset(
         row.code for row in await taxonomy_repo.list_product_categories(session)
     )
-    valid_delivery_methods = frozenset(
-        row.code for row in await taxonomy_repo.list_delivery_methods(session)
-    )
     valid_pricing_models = frozenset(
         row.code for row in await taxonomy_repo.list_pricing_models(session)
     )
@@ -308,7 +270,7 @@ async def validate_product_catalog_rows(
         row_number = idx + 1
         result = _validate_product_catalog_row(
             row, row_number, cache, product_cache, errors,
-            valid_product_categories, valid_delivery_methods, valid_pricing_models,
+            valid_product_categories, valid_pricing_models,
             valid_product_criticalities, valid_embeddedness_indicators, valid_vendor_subsegments,
             valid_update_frequencies,
         )

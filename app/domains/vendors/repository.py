@@ -14,6 +14,7 @@ from app.domains.vendors.models import (
     ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
+    ProductDeliveryMethod,
     ProductGeographyCoverage,
     TenantVendorNote,
     Vendor,
@@ -886,4 +887,82 @@ async def soft_delete_switching_condition(
     condition: VendorSwitchingDifficultyCondition,
 ) -> None:
     condition.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+# ─── ProductDeliveryMethod ────────────────────────────────────────────────────
+
+
+async def list_product_delivery_methods(
+    session: AsyncSession,
+    product_id: UUID,
+) -> list[ProductDeliveryMethod]:
+    """Return all active delivery methods for a product."""
+    result = await session.execute(
+        select(ProductDeliveryMethod).where(
+            ProductDeliveryMethod.product_id == product_id,
+            ProductDeliveryMethod.deleted_at.is_(None),
+        ).order_by(ProductDeliveryMethod.delivery_method_code)
+    )
+    return list(result.scalars().all())
+
+
+async def get_product_delivery_method_by_id(
+    session: AsyncSession,
+    delivery_method_id: UUID,
+) -> ProductDeliveryMethod | None:
+    result = await session.execute(
+        select(ProductDeliveryMethod).where(
+            ProductDeliveryMethod.id == delivery_method_id,
+            ProductDeliveryMethod.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_product_delivery_method_by_code(
+    session: AsyncSession,
+    product_id: UUID,
+    delivery_method_code: str,
+) -> ProductDeliveryMethod | None:
+    """Check if a product+delivery_method_code mapping already exists (non-deleted)."""
+    result = await session.execute(
+        select(ProductDeliveryMethod).where(
+            ProductDeliveryMethod.product_id == product_id,
+            ProductDeliveryMethod.delivery_method_code == delivery_method_code,
+            ProductDeliveryMethod.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_product_delivery_method(
+    session: AsyncSession,
+    delivery_method: ProductDeliveryMethod,
+) -> ProductDeliveryMethod:
+    session.add(delivery_method)
+    await session.flush()
+    result = await session.execute(
+        select(ProductDeliveryMethod).where(ProductDeliveryMethod.id == delivery_method.id)
+    )
+    return result.scalar_one()
+
+
+async def update_product_delivery_method(
+    session: AsyncSession,
+    delivery_method: ProductDeliveryMethod,
+    data: dict,
+) -> ProductDeliveryMethod:
+    for key, value in data.items():
+        setattr(delivery_method, key, value)
+    await session.flush()
+    await session.refresh(delivery_method)
+    return delivery_method
+
+
+async def soft_delete_product_delivery_method(
+    session: AsyncSession,
+    delivery_method: ProductDeliveryMethod,
+) -> None:
+    delivery_method.deleted_at = datetime.now(timezone.utc)
     await session.flush()

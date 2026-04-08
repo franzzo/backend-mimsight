@@ -276,7 +276,7 @@ async def get_utilisation_summary(
         bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
         # Product enrichment fields (one-hop to direct FK target)
-        delivery_method = product.delivery_method if product else None
+        delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
         criticality = await vendor_service.get_product_criticality(
             session, product.product_id
         ) if product else None
@@ -369,7 +369,7 @@ async def get_under_utilised(
         ) if product else "Unknown"
         bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
-        delivery_method = product.delivery_method if product else None
+        delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
         criticality = await vendor_service.get_product_criticality(
             session, product.product_id
         ) if product else None
@@ -452,7 +452,7 @@ async def get_dormant_subscriptions(
         ) if product else "Unknown"
         bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
-        delivery_method = product.delivery_method if product else None
+        delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
         criticality = await vendor_service.get_product_criticality(
             session, product.product_id
         ) if product else None
@@ -552,7 +552,7 @@ async def get_usage_decline_alerts(
             )
 
             # Enrichment fields
-            delivery_method = product.delivery_method if product else None
+            delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
             embeddedness = await vendor_service.get_product_embeddedness(
                 session, product.product_id
             ) if product else None

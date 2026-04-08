@@ -173,11 +173,6 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     product_description: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
-    # Stored as ARRAY(String) by design — PostgreSQL ARRAY(enum) has poor Alembic
-    # support. Enum validation is enforced at the Pydantic layer (VendorProductCreate).
-    delivery_method: Mapped[list[str]] = mapped_column(
-        ARRAY(String(50)), nullable=False,
-    )
     # Taxonomy Layer B — subsegment within the vendor's primary segment.
     # Stored as varchar(100) — validated against taxonomy_subsegments at API boundary.
     product_subsegment: Mapped[str | None] = mapped_column(
@@ -232,6 +227,11 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         back_populates="product",
         lazy="selectin",
         primaryjoin="and_(VendorProduct.product_id == ProductDatatypeCoverage.product_id, ProductDatatypeCoverage.deleted_at == None)",
+    )
+    delivery_coverages: Mapped[list["ProductDeliveryMethod"]] = relationship(
+        back_populates="product",
+        lazy="selectin",
+        primaryjoin="and_(VendorProduct.product_id == ProductDeliveryMethod.product_id, ProductDeliveryMethod.deleted_at == None)",
     )
 
     @hybrid_property
@@ -370,6 +370,62 @@ class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
     def data_type_name(self) -> str:
         """Denormalized data type label."""
         return self.data_type.label
+
+
+# ─── ProductDeliveryMethod (junction table replacing delivery_method[]) ──────
+
+
+class ProductDeliveryMethod(SoftDeleteMixin, TimestampMixin, Base):
+    """Junction table for product delivery methods with commercial metadata.
+
+    Replaces the former vendor_products.delivery_method ARRAY column.
+    Carries is_included and add_on_cost per method for embedded risk potential
+    scoring and procurement negotiation intelligence.
+
+    Not tenant-scoped — shared catalog, same as product_datatype_coverages.
+    """
+    __tablename__ = "product_delivery_methods"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendor_products.product_id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    delivery_method_code: Mapped[str] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_delivery_methods.code", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    is_included: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True,
+    )
+    add_on_cost: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+    product: Mapped["VendorProduct"] = relationship(
+        back_populates="delivery_coverages", lazy="selectin",
+    )
+
+    @hybrid_property
+    def product_name(self) -> str | None:
+        """Denormalized product name."""
+        return self.product.product_name if self.product else None
+
+    @hybrid_property
+    def vendor_name(self) -> str | None:
+        """Denormalized vendor name via product."""
+        if self.product and self.product.vendor:
+            return self.product.vendor.vendor_name
+        return None
 
 
 # ─── TenantVendorNote ─────────────────────────────────────────────────────────

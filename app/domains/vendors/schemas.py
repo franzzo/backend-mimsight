@@ -157,6 +157,35 @@ class SegmentOverlapMatrix(ApiResponseModel):
     total_vendors: int
 
 
+# ─── ProductDeliveryMethod ───────────────────────────────────────────────────
+
+
+class ProductDeliveryMethodCreate(BaseModel):
+    delivery_method_code: str
+    is_included: bool = True
+    add_on_cost: Decimal | None = None
+
+
+class ProductDeliveryMethodUpdate(BaseModel):
+    is_included: bool | None = None
+    add_on_cost: Decimal | None = None
+
+
+class ProductDeliveryMethodRead(ReadBaseModel):
+
+    id: UUID
+    product_id: UUID
+    delivery_method_code: str
+    is_included: bool
+    add_on_cost: Decimal | None
+    product_name: str | None
+    vendor_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    created_by: UUID | None
+    updated_by: UUID | None
+
+
 # ─── VendorProduct ──────────────────────────────────────────────────────────
 
 
@@ -166,7 +195,6 @@ class ProductCreate(BaseModel):
     product_code: str | None = Field(None, max_length=100)
     product_category: str
     product_description: str | None = None
-    delivery_method: list[str]
     product_subsegment: str | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
@@ -182,7 +210,6 @@ class ProductUpdate(BaseModel):
     product_code: str | None = Field(None, max_length=100)
     product_category: str | None = None
     product_description: str | None = None
-    delivery_method: list[str] | None = None
     product_subsegment: str | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
@@ -203,7 +230,6 @@ class ProductRead(ReadBaseModel):
     product_code: str | None
     product_category: str
     product_description: str | None
-    delivery_method: list[str]
     product_subsegment: str | None
     product_criticality: str | None
     embeddedness_indicators: list[str] | None
@@ -215,6 +241,7 @@ class ProductRead(ReadBaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    delivery_coverages: list["ProductDeliveryMethodRead"] = []
 
 
 class VendorDetailRead(VendorRead):
@@ -303,6 +330,7 @@ class ProductDetailRead(ProductRead):
     commodity_coverages: list[CommodityCoverageRead] = []
     geography_coverages: list[GeographyCoverageRead] = []
     datatype_coverages: list[DatatypeCoverageRead] = []
+    # delivery_coverages is already included via ProductRead inheritance
 
 
 # ─── TenantVendorNote ───────────────────────────────────────────────────────
@@ -498,9 +526,12 @@ class SwitchingDifficultyConditionRead(ReadBaseModel):
     updated_at: datetime
 
 
-# Forward reference resolution: VendorDetailRead references SwitchingDifficultyConditionRead
-# which is defined later in this file. model_rebuild() resolves it after all classes exist.
+# Forward reference resolution: VendorDetailRead references SwitchingDifficultyConditionRead,
+# and ProductRead references ProductDeliveryMethodRead — both defined later in this file.
+# model_rebuild() resolves them after all classes exist.
 VendorDetailRead.model_rebuild()
+ProductRead.model_rebuild()
+ProductDetailRead.model_rebuild()
 
 
 # === Cross-Domain DTOs ===

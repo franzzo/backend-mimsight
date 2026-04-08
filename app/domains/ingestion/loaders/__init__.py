@@ -15,6 +15,7 @@ from app.domains.ingestion.loaders.product_catalog import load_product_catalog
 from app.domains.ingestion.loaders.vendor_switching_conditions import load_vendor_switching_conditions
 from app.domains.ingestion.loaders.product_coverage import load_product_coverage
 from app.domains.ingestion.loaders.product_capabilities import load_product_capabilities
+from app.domains.ingestion.loaders.product_delivery_methods import load_product_delivery_methods
 
 __all__ = [
     "load_business_units",
@@ -32,4 +33,5 @@ __all__ = [
     "load_vendor_switching_conditions",
     "load_product_coverage",
     "load_product_capabilities",
+    "load_product_delivery_methods",
 ]

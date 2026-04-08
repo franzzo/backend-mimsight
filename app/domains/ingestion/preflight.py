@@ -34,6 +34,8 @@ async def run_preflight_check(
         return await _preflight_product_coverage(session, rows)
     if template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
         return await _preflight_vendor_switching(session, rows)
+    if template_type == TemplateType.PRODUCT_DELIVERY_METHODS:
+        return await _preflight_product_delivery_methods(session, rows)
     return []
 
 
@@ -98,7 +100,6 @@ async def _preflight_product_catalog(
     errors: list[str] = []
 
     product_categories = _collect_values(rows, "product_category")
-    delivery_methods = _collect_array_values(rows, "delivery_method")
     pricing_models = _collect_values(rows, "pricing_model")
     criticalities = _collect_values(rows, "product_criticality")
     embeddedness = _collect_array_values(rows, "embeddedness_indicators")
@@ -106,7 +107,6 @@ async def _preflight_product_catalog(
 
     checks = [
         (product_categories, taxonomy_repo.list_product_categories, "product_category"),
-        (delivery_methods, taxonomy_repo.list_delivery_methods, "delivery_method"),
         (pricing_models, taxonomy_repo.list_pricing_models, "pricing_model"),
         (criticalities, taxonomy_repo.list_criticalities, "product_criticality"),
         (embeddedness, taxonomy_repo.list_embeddedness_indicators, "embeddedness_indicators"),
@@ -180,5 +180,20 @@ async def _preflight_vendor_switching(
         missing = usage_contexts - valid
         if missing:
             errors.append(f"Unknown usage_context values: {', '.join(sorted(missing))}")
+
+    return errors
+
+
+async def _preflight_product_delivery_methods(
+    session: AsyncSession, rows: list[dict]
+) -> list[str]:
+    errors: list[str] = []
+
+    delivery_method_codes = _collect_values(rows, "delivery_method_code")
+    if delivery_method_codes:
+        valid = {r.code for r in await taxonomy_repo.list_delivery_methods(session, include_inactive=False)}
+        missing = delivery_method_codes - valid
+        if missing:
+            errors.append(f"Unknown delivery_method_code values: {', '.join(sorted(missing))}")
 
     return errors

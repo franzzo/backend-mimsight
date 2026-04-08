@@ -24,6 +24,9 @@ from app.domains.vendors.schemas import (
     ProductCapabilityUpdate,
     ProductCoverageRead,
     ProductCreate,
+    ProductDeliveryMethodCreate,
+    ProductDeliveryMethodRead,
+    ProductDeliveryMethodUpdate,
     ProductDetailRead,
     ProductRead,
     ProductUpdate,
@@ -461,6 +464,74 @@ async def list_product_capabilities(
         session, product_id, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ─── Product Delivery Methods (shared catalog, PLATFORM_ADMIN writes) ────────
+
+
+@product_router.get(
+    "/{product_id}/delivery-methods",
+    response_model=list[ProductDeliveryMethodRead],
+)
+async def list_product_delivery_methods(
+    product_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """List all delivery methods for a product."""
+    return await service.list_product_delivery_methods(session, product_id)
+
+
+@product_router.post(
+    "/{product_id}/delivery-methods",
+    response_model=ProductDeliveryMethodRead,
+    status_code=201,
+)
+async def add_product_delivery_method(
+    product_id: UUID,
+    body: ProductDeliveryMethodCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Add a delivery method to a product."""
+    dm = await service.add_product_delivery_method(session, product_id, body, current_user)
+    await session.commit()
+    return dm
+
+
+@product_router.patch(
+    "/{product_id}/delivery-methods/{delivery_method_id}",
+    response_model=ProductDeliveryMethodRead,
+)
+async def update_product_delivery_method(
+    product_id: UUID,
+    delivery_method_id: UUID,
+    body: ProductDeliveryMethodUpdate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Update is_included or add_on_cost for a product delivery method."""
+    dm = await service.update_product_delivery_method(
+        session, delivery_method_id, body, current_user
+    )
+    await session.commit()
+    return dm
+
+
+@product_router.delete(
+    "/{product_id}/delivery-methods/{delivery_method_id}",
+    response_model=MessageResponse,
+)
+async def delete_product_delivery_method(
+    product_id: UUID,
+    delivery_method_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Soft-delete a delivery method from a product."""
+    await service.delete_product_delivery_method(session, delivery_method_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Product delivery method removed")
 
 
 # ─── Capability Router (shared data) ────────────────────────────────────────

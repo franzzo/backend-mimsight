@@ -15,6 +15,7 @@ from app.domains.ingestion.row_models.product_catalog import ValidatedProductCat
 from app.domains.ingestion.row_models.vendor_switching_conditions import ValidatedVendorSwitchingConditionRow
 from app.domains.ingestion.row_models.product_coverage import ValidatedProductCoverageRow
 from app.domains.ingestion.row_models.product_capabilities import ValidatedProductCapabilityRow
+from app.domains.ingestion.row_models.product_delivery_methods import ValidatedProductDeliveryMethodRow
 
 __all__ = [
     "ValidatedBusinessUnitRow",
@@ -32,4 +33,5 @@ __all__ = [
     "ValidatedVendorSwitchingConditionRow",
     "ValidatedProductCoverageRow",
     "ValidatedProductCapabilityRow",
+    "ValidatedProductDeliveryMethodRow",
 ]

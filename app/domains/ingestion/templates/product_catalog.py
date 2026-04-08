@@ -14,7 +14,6 @@ def _build_product_catalog_columns(
 ) -> list[ColumnDef]:
     """Build PRODUCT_CATALOG column definitions using live taxonomy values from DB."""
     product_categories = valid_taxonomy.get("product_categories", [])
-    delivery_methods = valid_taxonomy.get("delivery_methods", [])
     pricing_models = valid_taxonomy.get("pricing_models", [])
     product_criticalities = valid_taxonomy.get("product_criticalities", [])
     embeddedness_indicators = valid_taxonomy.get("embeddedness_indicators", [])
@@ -51,17 +50,6 @@ def _build_product_catalog_columns(
             enum_values=tuple(product_categories),
         ),
         # ── Delivery & Pricing ───────────────────────────────────────────────────
-        ColumnDef(
-            "delivery_method", True, "text",
-            (
-                "Required when inserting a new product (NOT NULL in database); "
-                "may be omitted when updating an existing product (existing value is preserved). "
-                "Comma-separated list of delivery methods. "
-                f"Valid values: {', '.join(delivery_methods)}. "
-                'Example: "API,EXCEL_ADDIN"'
-            ),
-            label="Delivery Method",
-        ),
         ColumnDef(
             "update_frequency", False, "text",
             ", ".join(update_frequency_values),
@@ -130,7 +118,6 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "product_name": "Argus Crude",
         "product_code": "ARG-CRU-001",
         "product_category": "PRICE_ASSESSMENT",
-        "delivery_method": "WEB_PLATFORM,API,EXCEL_ADDIN",
         "update_frequency": "DAILY",
         "pricing_model": "PER_DATASET",
         "indicative_price_range": "$30K-$80K/year",
@@ -146,7 +133,6 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "product_name": "Bloomberg Terminal",
         "product_code": "BBG-TERM",
         "product_category": "TERMINAL_PLATFORM",
-        "delivery_method": "TERMINAL,EXCEL_ADDIN,MOBILE_APP",
         "update_frequency": "REAL_TIME",
         "pricing_model": "PER_SEAT",
         "indicative_price_range": "$24K-$27K/seat/year",

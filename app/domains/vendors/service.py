@@ -28,6 +28,7 @@ from app.domains.vendors.models import (
     ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
+    ProductDeliveryMethod,
     ProductGeographyCoverage,
     TenantVendorNote,
     Vendor,
@@ -44,6 +45,8 @@ from app.domains.vendors.schemas import (
     ProductCapabilityCreate,
     ProductCapabilityUpdate,
     ProductCreate,
+    ProductDeliveryMethodCreate,
+    ProductDeliveryMethodUpdate,
     ProductUpdate,
     RelationshipSummaryEntry,
     RelationshipSummaryRead,
@@ -351,9 +354,6 @@ async def create_product(
     await taxonomy_service.validate_taxonomy_code(
         session, TaxonomyProductCategory, data.product_category, "product_category"
     )
-    await taxonomy_service.validate_taxonomy_codes(
-        session, TaxonomyDeliveryMethod, data.delivery_method, "delivery_method"
-    )
     if data.product_subsegment is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomySubsegment, data.product_subsegment, "product_subsegment"
@@ -366,8 +366,7 @@ async def create_product(
         await taxonomy_service.validate_taxonomy_codes(
             session, TaxonomyEmbeddedness, data.embeddedness_indicators, "embeddedness_indicators"
         )
-    product_data = data.model_dump()
-    product = VendorProduct(**product_data)
+    product = VendorProduct(**data.model_dump())
     product = await repo.create_product(session, product)
     await write_audit_log(
         session,
@@ -395,10 +394,6 @@ async def update_product(
     if data.product_category is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyProductCategory, data.product_category, "product_category"
-        )
-    if data.delivery_method is not None:
-        await taxonomy_service.validate_taxonomy_codes(
-            session, TaxonomyDeliveryMethod, data.delivery_method, "delivery_method"
         )
     if data.product_subsegment is not None:
         await taxonomy_service.validate_taxonomy_code(
@@ -720,6 +715,109 @@ async def delete_product_capability(
         action="product_capability.delete",
         entity_type="PRODUCT_CAPABILITY",
         entity_id=capability_id,
+    )
+
+
+# ─── ProductDeliveryMethod (junction table CRUD) ─────────────────────────────
+
+
+async def list_product_delivery_methods(
+    session: AsyncSession,
+    product_id: UUID,
+) -> list[ProductDeliveryMethod]:
+    await get_product(session, product_id)
+    return await repo.list_product_delivery_methods(session, product_id)
+
+
+async def get_product_delivery_method(
+    session: AsyncSession,
+    delivery_method_id: UUID,
+) -> ProductDeliveryMethod:
+    dm = await repo.get_product_delivery_method_by_id(session, delivery_method_id)
+    if not dm:
+        raise EntityNotFound("ProductDeliveryMethod", delivery_method_id)
+    return dm
+
+
+async def add_product_delivery_method(
+    session: AsyncSession,
+    product_id: UUID,
+    data: ProductDeliveryMethodCreate,
+    current_user: CurrentUser,
+) -> ProductDeliveryMethod:
+    await get_product(session, product_id)
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomyDeliveryMethod, data.delivery_method_code, "delivery_method_code"
+    )
+    existing = await repo.get_product_delivery_method_by_code(
+        session, product_id, data.delivery_method_code
+    )
+    if existing:
+        raise BusinessRuleViolation(
+            "DELIVERY-METHOD-DUP",
+            f"Delivery method '{data.delivery_method_code}' already exists for product {product_id}",
+        )
+    dm = ProductDeliveryMethod(
+        product_id=product_id,
+        delivery_method_code=data.delivery_method_code,
+        is_included=data.is_included,
+        add_on_cost=data.add_on_cost,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    dm = await repo.create_product_delivery_method(session, dm)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="product_delivery_method.create",
+        entity_type="PRODUCT_DELIVERY_METHOD",
+        entity_id=dm.id,
+        new_values=model_to_dict(dm),
+    )
+    return dm
+
+
+async def update_product_delivery_method(
+    session: AsyncSession,
+    delivery_method_id: UUID,
+    data: ProductDeliveryMethodUpdate,
+    current_user: CurrentUser,
+) -> ProductDeliveryMethod:
+    dm = await get_product_delivery_method(session, delivery_method_id)
+    old = model_to_dict(dm)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return dm
+    updates["updated_by"] = current_user.user_id
+    dm = await repo.update_product_delivery_method(session, dm, updates)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="product_delivery_method.update",
+        entity_type="PRODUCT_DELIVERY_METHOD",
+        entity_id=delivery_method_id,
+        old_values=old,
+        new_values=model_to_dict(dm),
+    )
+    return dm
+
+
+async def delete_product_delivery_method(
+    session: AsyncSession,
+    delivery_method_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    dm = await get_product_delivery_method(session, delivery_method_id)
+    await repo.soft_delete_product_delivery_method(session, dm)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="product_delivery_method.delete",
+        entity_type="PRODUCT_DELIVERY_METHOD",
+        entity_id=delivery_method_id,
     )
 
 

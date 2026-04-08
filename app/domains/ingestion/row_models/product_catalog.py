@@ -13,7 +13,6 @@ class ValidatedProductCatalogRow(BaseModel):
     vendor_id: UUID            # resolved during validation
     product_name: str
     product_category: str
-    delivery_method: list[str] | None = None   # None = omitted by analyst; required for new products
     product_code: str | None = None
     product_description: str | None = None
     update_frequency: str | None = None

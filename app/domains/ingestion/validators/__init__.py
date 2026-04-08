@@ -15,6 +15,7 @@ from app.domains.ingestion.validators.product_catalog import validate_product_ca
 from app.domains.ingestion.validators.vendor_switching_conditions import validate_vendor_switching_condition_rows
 from app.domains.ingestion.validators.product_coverage import validate_product_coverage_rows
 from app.domains.ingestion.validators.product_capabilities import validate_product_capability_rows
+from app.domains.ingestion.validators.product_delivery_methods import validate_product_delivery_method_rows
 
 __all__ = [
     "validate_business_unit_rows",
@@ -32,4 +33,5 @@ __all__ = [
     "validate_vendor_switching_condition_rows",
     "validate_product_coverage_rows",
     "validate_product_capability_rows",
+    "validate_product_delivery_method_rows",
 ]

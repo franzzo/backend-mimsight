@@ -64,14 +64,6 @@ async def load_product_catalog(
     for row in rows:
         if row.existing_product_id is None:
             # ── INSERT new VendorProduct ──────────────────────────────────────
-            # delivery_method is guaranteed non-None by validator for new rows.
-            # Guard defensively so a validator bug fails loudly rather than
-            # silently inserting a product with an empty delivery_method array.
-            if row.delivery_method is None:
-                raise IngestionError(
-                    f"Row {row.row_number}: delivery_method is None for new product — validator bug"
-                )
-            delivery_stored = list(row.delivery_method)
             embeddedness_stored = row.embeddedness_indicators or None
 
             product = VendorProduct(
@@ -79,7 +71,6 @@ async def load_product_catalog(
                 product_name=row.product_name,
                 product_code=row.product_code,
                 product_category=row.product_category,
-                delivery_method=delivery_stored,
                 update_frequency=row.update_frequency or None,
                 pricing_model=row.pricing_model,
                 indicative_price_range=row.indicative_price_range,
@@ -113,8 +104,6 @@ async def load_product_catalog(
             update["product_category"] = row.product_category
 
             # Array/list fields — only include when not None (preserve DB value)
-            if row.delivery_method is not None:
-                update["delivery_method"] = [v for v in row.delivery_method]
             if row.embeddedness_indicators is not None:
                 update["embeddedness_indicators"] = row.embeddedness_indicators
 

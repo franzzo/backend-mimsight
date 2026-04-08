@@ -34,6 +34,7 @@ from app.domains.ingestion.loaders import (
     load_vendor_switching_conditions,
     load_product_coverage,
     load_product_capabilities,
+    load_product_delivery_methods,
 )
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.parsers import parse_upload_bytes, validate_headers
@@ -53,6 +54,7 @@ from app.domains.ingestion.row_models import (
     ValidatedVendorSwitchingConditionRow,
     ValidatedProductCoverageRow,
     ValidatedProductCapabilityRow,
+    ValidatedProductDeliveryMethodRow,
 )
 from app.domains.ingestion.templates import (
     generate_template_csv,
@@ -77,6 +79,7 @@ from app.domains.ingestion.validators import (
     validate_vendor_switching_condition_rows,
     validate_product_coverage_rows,
     validate_product_capability_rows,
+    validate_product_delivery_method_rows,
 )
 from app.domains.tenants.models import TenantConfiguration
 from app.shared.audit import write_audit_log
@@ -144,7 +147,6 @@ async def _fetch_valid_taxonomy(
 
     elif template_type == TemplateType.PRODUCT_CATALOG:
         taxonomy["product_categories"] = [r.code for r in await taxonomy_repo.list_product_categories(session)]
-        taxonomy["delivery_methods"] = [r.code for r in await taxonomy_repo.list_delivery_methods(session)]
         taxonomy["pricing_models"] = [r.code for r in await taxonomy_repo.list_pricing_models(session)]
         taxonomy["product_criticalities"] = [r.code for r in await taxonomy_repo.list_criticalities(session)]
         taxonomy["embeddedness_indicators"] = [r.code for r in await taxonomy_repo.list_embeddedness_indicators(session)]
@@ -303,6 +305,7 @@ async def upload_and_validate(
             | list[ValidatedVendorSwitchingConditionRow]
             | list[ValidatedProductCoverageRow]
             | list[ValidatedProductCapabilityRow]
+            | list[ValidatedProductDeliveryMethodRow]
         )
         errors: list[dict]
         try:
@@ -336,6 +339,8 @@ async def upload_and_validate(
                 validated_rows, errors = await validate_product_coverage_rows(session, rows)
             elif template_type == TemplateType.PRODUCT_CAPABILITIES:
                 validated_rows, errors = await validate_product_capability_rows(session, rows)
+            elif template_type == TemplateType.PRODUCT_DELIVERY_METHODS:
+                validated_rows, errors = await validate_product_delivery_method_rows(session, rows)
             else:
                 raise IngestionError(f"Unsupported template type: {template_type.value}")
         except Exception:
@@ -659,6 +664,9 @@ async def load_batch(
     elif batch.template_type == TemplateType.PRODUCT_CAPABILITIES:
         capability_rows = [ValidatedProductCapabilityRow(**r) for r in raw_rows_to_load]
         result = await load_product_capabilities(session, capability_rows, batch, user_id)
+    elif batch.template_type == TemplateType.PRODUCT_DELIVERY_METHODS:
+        dm_rows = [ValidatedProductDeliveryMethodRow(**r) for r in raw_rows_to_load]
+        result = await load_product_delivery_methods(session, dm_rows, batch, user_id)
     else:
         raise IngestionError(
             f"Loading for template type '{batch.template_type.value}' "

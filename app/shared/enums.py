@@ -295,6 +295,7 @@ class TemplateType(str, enum.Enum):
     VENDOR_SWITCHING_CONDITIONS = "VENDOR_SWITCHING_CONDITIONS"
     PRODUCT_COVERAGE = "PRODUCT_COVERAGE"
     PRODUCT_CAPABILITIES = "PRODUCT_CAPABILITIES"
+    PRODUCT_DELIVERY_METHODS = "PRODUCT_DELIVERY_METHODS"
 
 
 class IngestionBatchStatus(str, enum.Enum):
@@ -486,21 +487,14 @@ class ReportStatus(str, enum.Enum):
 # ─── Product Capabilities (Phase 4) ─────────────────────────────────────────
 
 class CapabilityType(str, enum.Enum):
-    """Product capability types."""
-    FORWARD_CURVE = "FORWARD_CURVE"
-    HISTORICAL_ARCHIVE = "HISTORICAL_ARCHIVE"
-    EXCEL_INTEGRATION = "EXCEL_INTEGRATION"
-    API_ACCESS = "API_ACCESS"
+    """Product capability types (feature flags only — delivery channels live in product_delivery_methods)."""
     CUSTOM_ALERTS = "CUSTOM_ALERTS"
     PORTFOLIO_TOOLS = "PORTFOLIO_TOOLS"
-    MOBILE_ACCESS = "MOBILE_ACCESS"
     COLLABORATION = "COLLABORATION"
     EXPORT_FORMATS = "EXPORT_FORMATS"
     WHITE_LABELING = "WHITE_LABELING"
-    REAL_TIME_DATA = "REAL_TIME_DATA"
     CHARTING = "CHARTING"
     SCREENING = "SCREENING"
-    ANALYTICS = "ANALYTICS"
 
 
 # ─── Overlap Coverage Detail (Phase 4) ──────────────────────────────────────
