@@ -13,6 +13,7 @@ from app.core.security import CurrentUser
 from app.domains.vendors import repository as repo
 from app.domains.taxonomy import service as taxonomy_service
 from app.domains.taxonomy.models import (
+    TaxonomyCapability,
     TaxonomyCriticality,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
@@ -659,6 +660,10 @@ async def create_product_capability(
 ) -> ProductCapability:
     # Validate product exists
     await get_product(session, data.product_id)
+    # Validate capability_code is an active taxonomy value
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomyCapability, data.capability_code, "capability_code"
+    )
     capability = ProductCapability(**data.model_dump())
     capability = await repo.create_product_capability(session, capability)
     await write_audit_log(
@@ -684,6 +689,10 @@ async def update_product_capability(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return capability
+    if "capability_code" in updates and updates["capability_code"] is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyCapability, updates["capability_code"], "capability_code"
+        )
     capability = await repo.update_product_capability(session, capability, updates)
     await write_audit_log(
         session,

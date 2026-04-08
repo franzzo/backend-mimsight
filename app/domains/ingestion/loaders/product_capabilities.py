@@ -19,7 +19,7 @@ from app.core.exceptions import IngestionError
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.row_models.product_capabilities import ValidatedProductCapabilityRow
 from app.domains.vendors.models import ProductCapability
-from app.shared.enums import CapabilityType, IngestionMode
+from app.shared.enums import IngestionMode
 from app.shared.models import utcnow
 
 
@@ -129,7 +129,7 @@ def _build_capability(
     """Construct a new ProductCapability ORM object from a validated row."""
     return ProductCapability(
         product_id=row.product_id,
-        capability_type=CapabilityType(row.capability_type),
+        capability_code=row.capability_code,
         capability_detail=row.capability_detail,
         is_included=row.is_included,
         add_on_cost=row.add_on_cost,

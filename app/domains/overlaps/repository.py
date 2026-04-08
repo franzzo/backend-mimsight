@@ -585,10 +585,10 @@ async def get_capability_comparison(
     Returns dict with product_a_only, product_b_only, and shared capability lists.
     Cross-domain query (ProductCapability) kept in repository layer per boundary rules.
     """
-    stmt_a = select(ProductCapability.capability_type).where(
+    stmt_a = select(ProductCapability.capability_code).where(
         ProductCapability.product_id == product_a_id
     )
-    stmt_b = select(ProductCapability.capability_type).where(
+    stmt_b = select(ProductCapability.capability_code).where(
         ProductCapability.product_id == product_b_id
     )
 
@@ -596,7 +596,7 @@ async def get_capability_comparison(
     caps_b = set((await session.execute(stmt_b)).scalars().all())
 
     return {
-        "product_a_only": [c.value for c in caps_a - caps_b],
-        "product_b_only": [c.value for c in caps_b - caps_a],
-        "shared": [c.value for c in caps_a & caps_b],
+        "product_a_only": list(caps_a - caps_b),
+        "product_b_only": list(caps_b - caps_a),
+        "shared": list(caps_a & caps_b),
     }

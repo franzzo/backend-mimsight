@@ -7,9 +7,7 @@ Requires PLATFORM_ADMIN role (shared catalog, not tenant-scoped).
 """
 
 from app.domains.ingestion.templates.base import TEMPLATE_REGISTRY, ColumnDef
-from app.shared.enums import CapabilityType, TemplateType
-
-_CAPABILITY_TYPE_VALUES = tuple(e.value for e in CapabilityType)
+from app.shared.enums import TemplateType
 
 _PRODUCT_CAPABILITIES_COLUMNS: list[ColumnDef] = [
     # ── Product Identity ──────────────────────────────────────────────────────
@@ -25,10 +23,9 @@ _PRODUCT_CAPABILITIES_COLUMNS: list[ColumnDef] = [
     ),
     # ── Capability ────────────────────────────────────────────────────────────
     ColumnDef(
-        "capability_type", True, "text",
-        ", ".join(_CAPABILITY_TYPE_VALUES),
-        label="Capability Type",
-        enum_values=_CAPABILITY_TYPE_VALUES,
+        "capability_code", True, "text",
+        "Active capability code from /taxonomy/capabilities (e.g. CUSTOM_ALERTS, CHARTING, SCREENING)",
+        label="Capability Code",
     ),
     ColumnDef(
         "capability_detail", False, "text",
@@ -51,32 +48,32 @@ _PRODUCT_CAPABILITIES_EXAMPLES: list[dict[str, str]] = [
     {
         "vendor_name": "Argus Media",
         "product_name": "Argus Crude",
-        "capability_type": "API_ACCESS",
-        "capability_detail": "REST API with JSON/CSV output; 1,000 calls/day limit on standard plan",
+        "capability_code": "EXPORT_FORMATS",
+        "capability_detail": "CSV and JSON export; 1,000 API calls/day on standard plan",
         "is_included": "TRUE",
         "add_on_cost": "",
     },
     {
         "vendor_name": "Argus Media",
         "product_name": "Argus Crude",
-        "capability_type": "HISTORICAL_ARCHIVE",
-        "capability_detail": "Full history from 1992 available on request",
+        "capability_code": "CUSTOM_ALERTS",
+        "capability_detail": "Price threshold alerts via email",
         "is_included": "FALSE",
         "add_on_cost": "5000.00",
     },
     {
         "vendor_name": "Bloomberg",
         "product_name": "Bloomberg Terminal",
-        "capability_type": "FORWARD_CURVE",
-        "capability_detail": "Consensus forward curves across all major commodity groups",
+        "capability_code": "CHARTING",
+        "capability_detail": "Advanced charting across all asset classes",
         "is_included": "TRUE",
         "add_on_cost": "",
     },
     {
         "vendor_name": "Bloomberg",
         "product_name": "Bloomberg Terminal",
-        "capability_type": "EXCEL_INTEGRATION",
-        "capability_detail": "Bloomberg Excel Add-In (BDH/BDP/BDS functions)",
+        "capability_code": "PORTFOLIO_TOOLS",
+        "capability_detail": "Portfolio analytics and attribution tools",
         "is_included": "TRUE",
         "add_on_cost": "",
     },

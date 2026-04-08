@@ -4,15 +4,19 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import BusinessRuleViolation, EntityNotFound
+from app.core.exceptions import BusinessRuleViolation, DomainException, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.taxonomy import repository as repo
 from app.domains.taxonomy.models import (
+    TaxonomyCapability,
     TaxonomyCriticality,
+    TaxonomyDataType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
+    TaxonomyMarketSector,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
+    TaxonomyRegion,
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUpdateFrequency,
@@ -20,16 +24,24 @@ from app.domains.taxonomy.models import (
     TaxonomyCategory,
 )
 from app.domains.taxonomy.schemas import (
+    TaxonomyCapabilityCreate,
+    TaxonomyCapabilityUpdate,
     TaxonomyCriticalityCreate,
     TaxonomyCriticalityUpdate,
+    TaxonomyDataTypeCreate,
+    TaxonomyDataTypeUpdate,
     TaxonomyDeliveryMethodCreate,
     TaxonomyDeliveryMethodUpdate,
     TaxonomyEmbeddednessCreate,
     TaxonomyEmbeddednessUpdate,
+    TaxonomyMarketSectorCreate,
+    TaxonomyMarketSectorUpdate,
     TaxonomyPricingModelCreate,
     TaxonomyPricingModelUpdate,
     TaxonomyProductCategoryCreate,
     TaxonomyProductCategoryUpdate,
+    TaxonomyRegionCreate,
+    TaxonomyRegionUpdate,
     TaxonomySegmentCreate,
     TaxonomySegmentUpdate,
     TaxonomySubsegmentCreate,
@@ -579,3 +591,194 @@ async def update_update_frequency(
         return obj
     await _guard_deactivation(session, "update_frequencies", obj, updates)
     return await repo.update_update_frequency(session, obj, updates)
+
+
+# ─── TaxonomyDataType ────────────────────────────────────────────────────────
+
+async def list_data_types(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyDataType]:
+    return await repo.list_data_types(session, include_inactive=include_inactive)
+
+
+async def get_data_type(session: AsyncSession, id: UUID) -> TaxonomyDataType:
+    obj = await repo.get_data_type_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyDataType", id)
+    return obj
+
+
+async def create_data_type(
+    session: AsyncSession,
+    data: TaxonomyDataTypeCreate,
+    current_user: CurrentUser,
+) -> TaxonomyDataType:
+    _require_platform_admin(current_user, "Creating taxonomy data types")
+    existing = await repo.get_data_type_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy data type with code '{data.code}' already exists",
+        )
+    obj = TaxonomyDataType(**data.model_dump())
+    return await repo.create_data_type(session, obj)
+
+
+async def update_data_type(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyDataTypeUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyDataType:
+    from app.shared.reference_checks import check_reference_data_references
+    _require_platform_admin(current_user, "Updating taxonomy data types")
+    obj = await get_data_type(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    if updates.get("is_active") is False and obj.is_active:
+        refs = await check_reference_data_references(session, "data_type", obj.data_type_id)
+        if refs:
+            details = "; ".join(f"{r['table']}.{r['column']}: {r['count']} rows" for r in refs)
+            raise DomainException(
+                f"Cannot deactivate data type '{obj.code}': still referenced by {details}"
+            )
+    return await repo.update_data_type(session, obj, updates)
+
+
+# ─── TaxonomyMarketSector ─────────────────────────────────────────────────────
+
+async def list_market_sectors(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyMarketSector]:
+    return await repo.list_market_sectors(session, include_inactive=include_inactive)
+
+
+async def get_market_sector(session: AsyncSession, id: UUID) -> TaxonomyMarketSector:
+    obj = await repo.get_market_sector_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyMarketSector", id)
+    return obj
+
+
+async def create_market_sector(
+    session: AsyncSession,
+    data: TaxonomyMarketSectorCreate,
+    current_user: CurrentUser,
+) -> TaxonomyMarketSector:
+    _require_platform_admin(current_user, "Creating taxonomy market sectors")
+    existing = await repo.get_market_sector_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy market sector with code '{data.code}' already exists",
+        )
+    obj = TaxonomyMarketSector(**data.model_dump())
+    return await repo.create_market_sector(session, obj)
+
+
+async def update_market_sector(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyMarketSectorUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyMarketSector:
+    _require_platform_admin(current_user, "Updating taxonomy market sectors")
+    obj = await get_market_sector(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "market_sectors", obj, updates)
+    return await repo.update_market_sector(session, obj, updates)
+
+
+# ─── TaxonomyRegion ───────────────────────────────────────────────────────────
+
+async def list_regions(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyRegion]:
+    return await repo.list_regions(session, include_inactive=include_inactive)
+
+
+async def get_region(session: AsyncSession, id: UUID) -> TaxonomyRegion:
+    obj = await repo.get_region_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyRegion", id)
+    return obj
+
+
+async def create_region(
+    session: AsyncSession,
+    data: TaxonomyRegionCreate,
+    current_user: CurrentUser,
+) -> TaxonomyRegion:
+    _require_platform_admin(current_user, "Creating taxonomy regions")
+    existing = await repo.get_region_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy region with code '{data.code}' already exists",
+        )
+    obj = TaxonomyRegion(**data.model_dump())
+    return await repo.create_region(session, obj)
+
+
+async def update_region(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyRegionUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyRegion:
+    _require_platform_admin(current_user, "Updating taxonomy regions")
+    obj = await get_region(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "regions", obj, updates)
+    return await repo.update_region(session, obj, updates)
+
+
+# ─── TaxonomyCapability ───────────────────────────────────────────────────────
+
+async def list_capabilities(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyCapability]:
+    return await repo.list_capabilities(session, include_inactive=include_inactive)
+
+
+async def get_capability(session: AsyncSession, id: UUID) -> TaxonomyCapability:
+    obj = await repo.get_capability_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyCapability", id)
+    return obj
+
+
+async def create_capability(
+    session: AsyncSession,
+    data: TaxonomyCapabilityCreate,
+    current_user: CurrentUser,
+) -> TaxonomyCapability:
+    _require_platform_admin(current_user, "Creating taxonomy capabilities")
+    existing = await repo.get_capability_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy capability with code '{data.code}' already exists",
+        )
+    obj = TaxonomyCapability(**data.model_dump())
+    return await repo.create_capability(session, obj)
+
+
+async def update_capability(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyCapabilityUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyCapability:
+    _require_platform_admin(current_user, "Updating taxonomy capabilities")
+    obj = await get_capability(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "capabilities", obj, updates)
+    return await repo.update_capability(session, obj, updates)

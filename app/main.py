@@ -43,11 +43,15 @@ from app.domains.attestations.router import attestation_router
 from app.domains.benchmarks.router import benchmark_router
 from app.shared.reference_router import router as reference_router
 from app.domains.taxonomy.router import (
+    capability_router as taxonomy_capability_router,
     criticality_router,
+    data_type_router,
     delivery_method_router,
     embeddedness_router,
+    market_sector_router,
     pricing_model_router,
     product_category_router,
+    region_router,
     segment_router,
     subsegment_router,
     update_frequency_router,
@@ -204,6 +208,10 @@ def create_app() -> FastAPI:
     app.include_router(embeddedness_router)
     app.include_router(usage_context_router)
     app.include_router(update_frequency_router)
+    app.include_router(data_type_router)
+    app.include_router(market_sector_router)
+    app.include_router(region_router)
+    app.include_router(taxonomy_capability_router)
 
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)

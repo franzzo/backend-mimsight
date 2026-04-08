@@ -11,6 +11,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.vendors.models import (
+    ProductCapability,
     ProductDeliveryMethod,
     Vendor,
     VendorProduct,
@@ -57,7 +58,20 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     "delivery_methods": [
         (ProductDeliveryMethod, ProductDeliveryMethod.delivery_method_code, "delivery_method_code"),
     ],
+    "capabilities": [
+        (ProductCapability, ProductCapability.capability_code, "capability_code"),
+    ],
     "embeddedness_indicators": [],
+    "update_frequencies": [
+        (VendorProduct, VendorProduct.update_frequency, "update_frequency"),
+    ],
+    "market_sectors": [
+        (Vendor, Vendor.market_sector, "market_sector"),
+    ],
+    "regions": [
+        (Vendor, Vendor.primary_region, "primary_region"),
+        (GeographyRegion, GeographyRegion.taxonomy_region_code, "taxonomy_region_code"),
+    ],
 }
 
 # ARRAY columns: (Model, array_column_attribute, column_name)

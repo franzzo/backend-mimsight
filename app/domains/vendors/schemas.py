@@ -7,7 +7,6 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.shared.enums import (
-    CapabilityType,
     CommodityCoverageDepth,
     ContactRole,
     DatatypeCoverageDepth,
@@ -359,14 +358,14 @@ class TenantVendorNoteRead(ReadBaseModel):
 
 class ProductCapabilityCreate(BaseModel):
     product_id: UUID
-    capability_type: CapabilityType
+    capability_code: str
     capability_detail: str | None = None
     is_included: bool = True
     add_on_cost: Decimal | None = None
 
 
 class ProductCapabilityUpdate(BaseModel):
-    capability_type: CapabilityType | None = None
+    capability_code: str | None = None
     capability_detail: str | None = None
     is_included: bool | None = None
     add_on_cost: Decimal | None = None
@@ -376,7 +375,7 @@ class ProductCapabilityRead(ReadBaseModel):
 
     capability_id: UUID
     product_id: UUID
-    capability_type: CapabilityType
+    capability_code: str
     capability_detail: str | None
     is_included: bool
     add_on_cost: Decimal | None

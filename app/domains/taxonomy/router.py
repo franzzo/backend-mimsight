@@ -13,21 +13,33 @@ from app.core.database import get_async_session
 from app.core.security import CurrentUser, get_current_user
 from app.domains.taxonomy import service
 from app.domains.taxonomy.schemas import (
+    TaxonomyCapabilityCreate,
+    TaxonomyCapabilityRead,
+    TaxonomyCapabilityUpdate,
     TaxonomyCriticalityCreate,
     TaxonomyCriticalityRead,
     TaxonomyCriticalityUpdate,
+    TaxonomyDataTypeCreate,
+    TaxonomyDataTypeRead,
+    TaxonomyDataTypeUpdate,
     TaxonomyDeliveryMethodCreate,
     TaxonomyDeliveryMethodRead,
     TaxonomyDeliveryMethodUpdate,
     TaxonomyEmbeddednessCreate,
     TaxonomyEmbeddednessRead,
     TaxonomyEmbeddednessUpdate,
+    TaxonomyMarketSectorCreate,
+    TaxonomyMarketSectorRead,
+    TaxonomyMarketSectorUpdate,
     TaxonomyPricingModelCreate,
     TaxonomyPricingModelRead,
     TaxonomyPricingModelUpdate,
     TaxonomyProductCategoryCreate,
     TaxonomyProductCategoryRead,
     TaxonomyProductCategoryUpdate,
+    TaxonomyRegionCreate,
+    TaxonomyRegionRead,
+    TaxonomyRegionUpdate,
     TaxonomySegmentCreate,
     TaxonomySegmentRead,
     TaxonomySegmentUpdate,
@@ -501,5 +513,189 @@ async def update_update_frequency(
     session: AsyncSession = Depends(get_async_session),
 ):
     obj = await service.update_update_frequency(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Capabilities ─────────────────────────────────────────────────────────────
+
+capability_router = APIRouter(prefix="/taxonomy/capabilities", tags=["taxonomy"])
+
+
+@capability_router.get("", response_model=list[TaxonomyCapabilityRead])
+async def list_capabilities(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_capabilities(session, include_inactive=include_inactive)
+
+
+@capability_router.post("", response_model=TaxonomyCapabilityRead, status_code=201)
+async def create_capability(
+    body: TaxonomyCapabilityCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_capability(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@capability_router.get("/{id}", response_model=TaxonomyCapabilityRead)
+async def get_capability(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_capability(session, id)
+
+
+@capability_router.patch("/{id}", response_model=TaxonomyCapabilityRead)
+async def update_capability(
+    id: UUID,
+    body: TaxonomyCapabilityUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_capability(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Data Types ───────────────────────────────────────────────────────────────
+
+data_type_router = APIRouter(prefix="/taxonomy/data-types", tags=["taxonomy"])
+
+
+@data_type_router.get("", response_model=list[TaxonomyDataTypeRead])
+async def list_data_types(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_data_types(session, include_inactive=include_inactive)
+
+
+@data_type_router.post("", response_model=TaxonomyDataTypeRead, status_code=201)
+async def create_data_type(
+    body: TaxonomyDataTypeCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_data_type(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@data_type_router.get("/{id}", response_model=TaxonomyDataTypeRead)
+async def get_data_type(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_data_type(session, id)
+
+
+@data_type_router.patch("/{id}", response_model=TaxonomyDataTypeRead)
+async def update_data_type(
+    id: UUID,
+    body: TaxonomyDataTypeUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_data_type(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Market Sectors ───────────────────────────────────────────────────────────
+
+market_sector_router = APIRouter(prefix="/taxonomy/market-sectors", tags=["taxonomy"])
+
+
+@market_sector_router.get("", response_model=list[TaxonomyMarketSectorRead])
+async def list_market_sectors(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_market_sectors(session, include_inactive=include_inactive)
+
+
+@market_sector_router.post("", response_model=TaxonomyMarketSectorRead, status_code=201)
+async def create_market_sector(
+    body: TaxonomyMarketSectorCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_market_sector(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@market_sector_router.get("/{id}", response_model=TaxonomyMarketSectorRead)
+async def get_market_sector(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_market_sector(session, id)
+
+
+@market_sector_router.patch("/{id}", response_model=TaxonomyMarketSectorRead)
+async def update_market_sector(
+    id: UUID,
+    body: TaxonomyMarketSectorUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_market_sector(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Regions ──────────────────────────────────────────────────────────────────
+
+region_router = APIRouter(prefix="/taxonomy/regions", tags=["taxonomy"])
+
+
+@region_router.get("", response_model=list[TaxonomyRegionRead])
+async def list_regions(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_regions(session, include_inactive=include_inactive)
+
+
+@region_router.post("", response_model=TaxonomyRegionRead, status_code=201)
+async def create_region(
+    body: TaxonomyRegionCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_region(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@region_router.get("/{id}", response_model=TaxonomyRegionRead)
+async def get_region(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_region(session, id)
+
+
+@region_router.patch("/{id}", response_model=TaxonomyRegionRead)
+async def update_region(
+    id: UUID,
+    body: TaxonomyRegionUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_region(session, id, body, current_user)
     await session.commit()
     return obj

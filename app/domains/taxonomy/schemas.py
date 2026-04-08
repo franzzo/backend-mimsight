@@ -279,3 +279,111 @@ class TaxonomyUpdateFrequencyUpdate(BaseModel):
     description: str | None = None
     display_order: int | None = None
     is_active: bool | None = None
+
+
+# ─── Taxonomy DataType ────────────────────────────────────────────────────────
+
+class TaxonomyDataTypeRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyDataTypeCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=50)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyDataTypeUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy MarketSector ────────────────────────────────────────────────────
+
+class TaxonomyMarketSectorRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyMarketSectorCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyMarketSectorUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy Region ──────────────────────────────────────────────────────────
+
+class TaxonomyRegionRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyRegionCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyRegionUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy Capability ──────────────────────────────────────────────────────
+
+class TaxonomyCapabilityRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyCapabilityCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyCapabilityUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None

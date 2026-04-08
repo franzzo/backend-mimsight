@@ -16,10 +16,8 @@ from app.domains.ingestion.validators.base import (
     _parse_bool,
     _parse_decimal,
 )
+from app.domains.taxonomy import repository as taxonomy_repo
 from app.domains.vendors.models import ProductCapability
-from app.shared.enums import CapabilityType
-
-_VALID_CAPABILITY_TYPES = frozenset(e.value for e in CapabilityType)
 
 
 # ─── Pre-load helpers ─────────────────────────────────────────────────────────
@@ -28,15 +26,15 @@ _VALID_CAPABILITY_TYPES = frozenset(e.value for e in CapabilityType)
 async def _build_existing_capability_cache(
     session: AsyncSession,
 ) -> dict[tuple[UUID, str], UUID]:
-    """Pre-load non-deleted capabilities keyed by (product_id, capability_type)."""
+    """Pre-load non-deleted capabilities keyed by (product_id, capability_code)."""
     result = await session.execute(
         select(
             ProductCapability.product_id,
-            ProductCapability.capability_type,
+            ProductCapability.capability_code,
             ProductCapability.capability_id,
         ).where(ProductCapability.deleted_at.is_(None))
     )
-    return {(pid, ct.value): cid for pid, ct, cid in result.all()}
+    return {(pid, ct): cid for pid, ct, cid in result.all()}
 
 
 # ─── Per-row validator ────────────────────────────────────────────────────────
@@ -48,6 +46,7 @@ def _validate_product_capability_row(
     cache,  # _LookupCache
     existing_capability_cache: dict[tuple[UUID, str], UUID],
     errors: list[dict],
+    valid_capabilities: frozenset[str],
 ) -> ValidatedProductCapabilityRow | None:
     """Validate a single PRODUCT_CAPABILITIES row.
 
@@ -110,22 +109,22 @@ def _validate_product_capability_row(
                 product_id = product.product_id
                 validated["product_id"] = product_id
 
-    # ── Required: capability_type ─────────────────────────────────────────────
-    ct_raw = row.get("capability_type", "").strip().upper()
+    # ── Required: capability_code ─────────────────────────────────────────────
+    ct_raw = row.get("capability_code", "").strip().upper()
     if not ct_raw:
         _add_error(
-            errors, row_number, "capability_type", "REQUIRED",
-            f"One of: {', '.join(sorted(_VALID_CAPABILITY_TYPES))}", "",
-            "capability_type is required",
+            errors, row_number, "capability_code", "REQUIRED",
+            f"One of: {', '.join(sorted(valid_capabilities))}", "",
+            "capability_code is required",
         )
-    elif ct_raw not in _VALID_CAPABILITY_TYPES:
+    elif ct_raw not in valid_capabilities:
         _add_error(
-            errors, row_number, "capability_type", "VALIDATION",
-            f"One of: {', '.join(sorted(_VALID_CAPABILITY_TYPES))}", ct_raw,
-            f"Invalid capability_type: '{ct_raw}'",
+            errors, row_number, "capability_code", "VALIDATION",
+            f"One of: {', '.join(sorted(valid_capabilities))}", ct_raw,
+            f"Invalid capability_code: '{ct_raw}'",
         )
     else:
-        validated["capability_type"] = ct_raw
+        validated["capability_code"] = ct_raw
 
     # ── Required: is_included ─────────────────────────────────────────────────
     is_included_raw = row.get("is_included", "").strip()
@@ -172,7 +171,7 @@ def _validate_product_capability_row(
 
     # ── Resolve existing_capability_id for upsert ─────────────────────────────
     existing_capability_id: UUID | None = None
-    if product_id is not None and ct_raw in _VALID_CAPABILITY_TYPES:
+    if product_id is not None and ct_raw in valid_capabilities:
         existing_capability_id = existing_capability_cache.get((product_id, ct_raw))
     validated["existing_capability_id"] = existing_capability_id
 
@@ -200,6 +199,7 @@ async def validate_product_capability_rows(
     """
     cache = await _build_lookup_cache(session)
     existing_capability_cache = await _build_existing_capability_cache(session)
+    valid_capabilities = frozenset(r.code for r in await taxonomy_repo.list_capabilities(session))
 
     validated_rows: list[ValidatedProductCapabilityRow] = []
     errors: list[dict] = []
@@ -207,7 +207,7 @@ async def validate_product_capability_rows(
     for idx, row in enumerate(rows):
         row_number = idx + 1
         result = _validate_product_capability_row(
-            row, row_number, cache, existing_capability_cache, errors,
+            row, row_number, cache, existing_capability_cache, errors, valid_capabilities,
         )
         if result is not None:
             validated_rows.append(result)

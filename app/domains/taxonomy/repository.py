@@ -6,7 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.taxonomy.models import (
+    TaxonomyCapability,
     TaxonomyCriticality,
+    TaxonomyDataType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
     TaxonomyMarketSector,
@@ -564,6 +566,41 @@ async def get_market_sector_by_code(
     return result.scalar_one_or_none()
 
 
+async def get_market_sector_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyMarketSector | None:
+    result = await session.execute(
+        select(TaxonomyMarketSector).where(
+            TaxonomyMarketSector.id == id,
+            TaxonomyMarketSector.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_market_sector(
+    session: AsyncSession, obj: TaxonomyMarketSector
+) -> TaxonomyMarketSector:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyMarketSector).where(TaxonomyMarketSector.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_market_sector(
+    session: AsyncSession, obj: TaxonomyMarketSector, updates: dict
+) -> TaxonomyMarketSector:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyMarketSector).where(TaxonomyMarketSector.id == obj.id)
+    )
+    return result.scalar_one()
+
+
 # ─── TaxonomyRegion ───────────────────────────────────────────────────────────
 
 async def list_regions(
@@ -586,6 +623,41 @@ async def get_region_by_code(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def get_region_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyRegion | None:
+    result = await session.execute(
+        select(TaxonomyRegion).where(
+            TaxonomyRegion.id == id,
+            TaxonomyRegion.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_region(
+    session: AsyncSession, obj: TaxonomyRegion
+) -> TaxonomyRegion:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyRegion).where(TaxonomyRegion.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_region(
+    session: AsyncSession, obj: TaxonomyRegion, updates: dict
+) -> TaxonomyRegion:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyRegion).where(TaxonomyRegion.id == obj.id)
+    )
+    return result.scalar_one()
 
 
 # ─── TaxonomyUpdateFrequency ──────────────────────────────────────────────────
@@ -645,5 +717,123 @@ async def update_update_frequency(
     await session.flush()
     result = await session.execute(
         select(TaxonomyUpdateFrequency).where(TaxonomyUpdateFrequency.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyDataType ────────────────────────────────────────────────────────
+
+async def list_data_types(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyDataType]:
+    q = select(TaxonomyDataType).where(TaxonomyDataType.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyDataType.is_active.is_(True))
+    q = q.order_by(TaxonomyDataType.display_order, TaxonomyDataType.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_data_type_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyDataType | None:
+    result = await session.execute(
+        select(TaxonomyDataType).where(
+            TaxonomyDataType.code == code,
+            TaxonomyDataType.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_data_type_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyDataType | None:
+    result = await session.execute(
+        select(TaxonomyDataType).where(
+            TaxonomyDataType.data_type_id == id,
+            TaxonomyDataType.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_data_type(
+    session: AsyncSession, obj: TaxonomyDataType
+) -> TaxonomyDataType:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyDataType).where(TaxonomyDataType.data_type_id == obj.data_type_id)
+    )
+    return result.scalar_one()
+
+
+async def update_data_type(
+    session: AsyncSession, obj: TaxonomyDataType, updates: dict
+) -> TaxonomyDataType:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyDataType).where(TaxonomyDataType.data_type_id == obj.data_type_id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyCapability ───────────────────────────────────────────────────────
+
+async def list_capabilities(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyCapability]:
+    q = select(TaxonomyCapability).where(TaxonomyCapability.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyCapability.is_active.is_(True))
+    q = q.order_by(TaxonomyCapability.display_order, TaxonomyCapability.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_capability_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyCapability | None:
+    result = await session.execute(
+        select(TaxonomyCapability).where(
+            TaxonomyCapability.code == code,
+            TaxonomyCapability.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_capability_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyCapability | None:
+    result = await session.execute(
+        select(TaxonomyCapability).where(
+            TaxonomyCapability.id == id,
+            TaxonomyCapability.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_capability(
+    session: AsyncSession, obj: TaxonomyCapability
+) -> TaxonomyCapability:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyCapability).where(TaxonomyCapability.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_capability(
+    session: AsyncSession, obj: TaxonomyCapability, updates: dict
+) -> TaxonomyCapability:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyCapability).where(TaxonomyCapability.id == obj.id)
     )
     return result.scalar_one()

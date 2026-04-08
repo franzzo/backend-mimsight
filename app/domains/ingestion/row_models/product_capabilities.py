@@ -14,7 +14,7 @@ class ValidatedProductCapabilityRow(BaseModel):
     product_name: str                   # kept for error messages
     vendor_id: UUID                     # resolved during validation
     product_id: UUID                    # resolved during validation
-    capability_type: str                # CapabilityType enum value
+    capability_code: str                # taxonomy_capabilities.code FK value
     capability_detail: str | None = None
     is_included: bool
     add_on_cost: Decimal | None = None

@@ -11,7 +11,6 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.enums import (
-    CapabilityType,
     CommodityCoverageDepth,
     ContactRole,
     DatatypeCoverageDepth,
@@ -472,7 +471,9 @@ class ProductCapability(SoftDeleteMixin, TimestampMixin, Base):
     product_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
     )
-    capability_type: Mapped[CapabilityType] = mapped_column(
+    capability_code: Mapped[str] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_capabilities.code", ondelete="RESTRICT"),
         nullable=False,
     )
     capability_detail: Mapped[str | None] = mapped_column(

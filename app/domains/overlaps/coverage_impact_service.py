@@ -683,10 +683,10 @@ async def _compare_capabilities(
         }
     """
     # Get capabilities for both products
-    stmt_current = select(ProductCapability.capability_type).where(
+    stmt_current = select(ProductCapability.capability_code).where(
         ProductCapability.product_id == current_product_id
     )
-    stmt_alternative = select(ProductCapability.capability_type).where(
+    stmt_alternative = select(ProductCapability.capability_code).where(
         ProductCapability.product_id == alternative_product_id
     )
 
@@ -694,9 +694,9 @@ async def _compare_capabilities(
     alt_caps = set((await session.execute(stmt_alternative)).scalars().all())
 
     return {
-        "current_only": [c.value for c in current_caps - alt_caps],
-        "alternative_only": [c.value for c in alt_caps - current_caps],
-        "shared": [c.value for c in current_caps & alt_caps],
+        "current_only": list(current_caps - alt_caps),
+        "alternative_only": list(alt_caps - current_caps),
+        "shared": list(current_caps & alt_caps),
     }
 
 

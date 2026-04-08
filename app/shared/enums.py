@@ -484,19 +484,6 @@ class ReportStatus(str, enum.Enum):
     FAILED = "FAILED"
 
 
-# ─── Product Capabilities (Phase 4) ─────────────────────────────────────────
-
-class CapabilityType(str, enum.Enum):
-    """Product capability types (feature flags only — delivery channels live in product_delivery_methods)."""
-    CUSTOM_ALERTS = "CUSTOM_ALERTS"
-    PORTFOLIO_TOOLS = "PORTFOLIO_TOOLS"
-    COLLABORATION = "COLLABORATION"
-    EXPORT_FORMATS = "EXPORT_FORMATS"
-    WHITE_LABELING = "WHITE_LABELING"
-    CHARTING = "CHARTING"
-    SCREENING = "SCREENING"
-
-
 # ─── Overlap Coverage Detail (Phase 4) ──────────────────────────────────────
 
 class OverlapDimension(str, enum.Enum):
