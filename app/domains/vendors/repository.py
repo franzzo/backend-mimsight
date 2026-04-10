@@ -45,6 +45,7 @@ PRODUCT_SORT_COLUMNS = {
 async def list_vendors(
     session: AsyncSession,
     *,
+    tenant_id: UUID | None = None,
     limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
@@ -54,12 +55,14 @@ async def list_vendors(
     commodity_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
-) -> tuple[list[tuple[Vendor, int]], int]:
-    """List active vendors with per-vendor product counts.
+) -> tuple[list[tuple[Vendor, int, float | None]], int]:
+    """List active vendors with per-vendor product counts and tenant spend.
 
-    Uses a correlated subquery so product_count is fetched in the same round-trip
-    as the vendor rows — no N+1 queries.
+    Uses correlated subqueries so product_count and tenant_spend are fetched in the
+    same round-trip as the vendor rows — no N+1 queries.
     """
+    from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+
     product_count_subq = (
         select(func.count(VendorProduct.product_id))
         .where(
@@ -70,8 +73,28 @@ async def list_vendors(
         .scalar_subquery()
     )
 
+    # Correlated subquery: sum active subscription spend for this vendor + tenant
+    if tenant_id is not None:
+        tenant_spend_subq = (
+            select(func.coalesce(func.sum(Subscription.annual_cost), 0))
+            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            .where(
+                VendorProduct.vendor_id == Vendor.vendor_id,
+                Subscription.tenant_id == tenant_id,
+                Subscription.deleted_at.is_(None),
+                VendorProduct.deleted_at.is_(None),
+            )
+            .scalar_subquery()
+        )
+    else:
+        tenant_spend_subq = None
+
+    cols = [Vendor, product_count_subq.label("product_count")]
+    if tenant_spend_subq is not None:
+        cols.append(tenant_spend_subq.label("tenant_spend"))
+
     base = (
-        select(Vendor, product_count_subq.label("product_count"))
+        select(*cols)
         .where(Vendor.deleted_at.is_(None), Vendor.is_active.is_(True))
     )
     count_q = select(func.count()).select_from(Vendor).where(
@@ -131,7 +154,140 @@ async def list_vendors(
     if limit is not None:
         q = q.limit(limit).offset(offset)
     result = await session.execute(q)
-    return [(row.Vendor, row.product_count) for row in result.all()], total
+    rows = result.all()
+    if tenant_spend_subq is not None:
+        return [(row.Vendor, row.product_count, float(row.tenant_spend) if row.tenant_spend else None) for row in rows], total
+    return [(row.Vendor, row.product_count, None) for row in rows], total
+
+
+async def list_portfolio_vendors(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    limit: int | None = 50,
+    offset: int = 0,
+    search: str | None = None,
+    vendor_type: str | None = None,
+    primary_segment: str | None = None,
+    switching_difficulty: SwitchingDifficulty | None = None,
+    commodity_id: UUID | None = None,
+) -> tuple[list[tuple[Vendor, int, float | None]], int]:
+    """List vendors the tenant actively subscribes to, with product counts and spend.
+
+    Membership is defined as: at least one active Subscription → VendorProduct → Vendor.
+    Uses an EXISTS subquery — semantically correct (membership, not spend-based).
+    tenant_spend is still computed as a correlated subquery for display purposes.
+    """
+    from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+
+    product_count_subq = (
+        select(func.count(VendorProduct.product_id))
+        .where(
+            VendorProduct.vendor_id == Vendor.vendor_id,
+            VendorProduct.deleted_at.is_(None),
+            VendorProduct.is_active.is_(True),
+        )
+        .scalar_subquery()
+    )
+
+    tenant_spend_subq = (
+        select(func.coalesce(func.sum(Subscription.annual_cost), 0))
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .where(
+            VendorProduct.vendor_id == Vendor.vendor_id,
+            Subscription.tenant_id == tenant_id,
+            Subscription.deleted_at.is_(None),
+            VendorProduct.deleted_at.is_(None),
+        )
+        .scalar_subquery()
+    )
+
+    # EXISTS: vendor is in portfolio iff tenant has ≥1 active subscription to its products
+    has_subscription = (
+        select(VendorProduct.vendor_id)
+        .join(Subscription, Subscription.product_id == VendorProduct.product_id)
+        .where(
+            VendorProduct.vendor_id == Vendor.vendor_id,
+            Subscription.tenant_id == tenant_id,
+            Subscription.deleted_at.is_(None),
+            VendorProduct.deleted_at.is_(None),
+        )
+        .exists()
+    )
+
+    base = (
+        select(
+            Vendor,
+            product_count_subq.label("product_count"),
+            tenant_spend_subq.label("tenant_spend"),
+        )
+        .where(
+            Vendor.deleted_at.is_(None),
+            Vendor.is_active.is_(True),
+            has_subscription,
+        )
+    )
+    count_q = (
+        select(func.count())
+        .select_from(Vendor)
+        .where(
+            Vendor.deleted_at.is_(None),
+            Vendor.is_active.is_(True),
+            has_subscription,
+        )
+    )
+
+    if search:
+        pattern = f"%{search}%"
+        filt = or_(
+            Vendor.vendor_name.ilike(pattern),
+            Vendor.vendor_description.ilike(pattern),
+        )
+        base = base.where(filt)
+        count_q = count_q.where(filt)
+
+    if vendor_type:
+        base = base.where(Vendor.vendor_type == vendor_type)
+        count_q = count_q.where(Vendor.vendor_type == vendor_type)
+
+    if primary_segment:
+        base = base.where(Vendor.primary_segment == primary_segment)
+        count_q = count_q.where(Vendor.primary_segment == primary_segment)
+
+    if switching_difficulty:
+        base = base.where(Vendor.switching_difficulty == switching_difficulty)
+        count_q = count_q.where(Vendor.switching_difficulty == switching_difficulty)
+
+    if commodity_id:
+        commodity_vendor_ids = (
+            select(VendorProduct.vendor_id)
+            .join(
+                ProductCommodityCoverage,
+                and_(
+                    VendorProduct.product_id == ProductCommodityCoverage.product_id,
+                    ProductCommodityCoverage.deleted_at.is_(None),
+                ),
+            )
+            .where(
+                ProductCommodityCoverage.commodity_id == commodity_id,
+                VendorProduct.deleted_at.is_(None),
+                VendorProduct.is_active.is_(True),
+            )
+            .distinct()
+        )
+        base = base.where(Vendor.vendor_id.in_(commodity_vendor_ids))
+        count_q = count_q.where(Vendor.vendor_id.in_(commodity_vendor_ids))
+
+    total = (await session.execute(count_q)).scalar_one()
+    q = base.order_by(Vendor.vendor_name.asc())
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    result = await session.execute(q)
+    rows = result.all()
+    return [
+        (row.Vendor, row.product_count, float(row.tenant_spend) if row.tenant_spend is not None else None)
+        for row in rows
+    ], total
 
 
 async def get_vendor_by_id(session: AsyncSession, vendor_id: UUID) -> Vendor | None:

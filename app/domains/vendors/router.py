@@ -38,6 +38,7 @@ from app.domains.vendors.schemas import (
     VendorBulkDeleteFailure,
     VendorBulkDeleteRequest,
     VendorBulkDeleteResponse,
+    VendorPortfolioItemRead,
     VendorContactCreate,
     VendorContactRead,
     VendorContactUpdate,
@@ -74,7 +75,8 @@ async def list_vendors(
 ):
     """List all active vendors (shared data). Optionally filter by commodity coverage, market segment, or switching difficulty."""
     items, total = await service.list_vendors(
-        session, limit=None if all_matches else limit, offset=offset, search=search,
+        session, tenant_id=current_user.tenant_id,
+        limit=None if all_matches else limit, offset=offset, search=search,
         vendor_type=vendor_type, primary_segment=primary_segment,
         switching_difficulty=switching_difficulty, commodity_id=commodity_id,
     )
@@ -90,6 +92,43 @@ async def get_relationship_summary(
 ):
     """Get latest relationship scores for all assessed vendors."""
     return await service.get_relationship_summary(session, current_user)
+
+
+# ─── Tenant Portfolio (tenant-scoped) ─────────────────────────────────────────
+# IMPORTANT: static-path route — must come before /{vendor_id}.
+
+
+@vendor_router.get("/portfolio", response_model=PaginatedResponse[VendorPortfolioItemRead])
+async def list_portfolio_vendors(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = None,
+    all_matches: bool = False,
+    vendor_type: str | None = None,
+    primary_segment: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
+    switching_difficulty: SwitchingDifficulty | None = Query(None),
+    commodity_id: UUID | None = None,
+):
+    """Vendors the current tenant actively subscribes to.
+
+    Membership is defined server-side as: at least one active Subscription
+    linking to a VendorProduct belonging to the vendor. Spend amount is
+    irrelevant — a £0 subscription still qualifies.
+    """
+    items, total = await service.list_portfolio_vendors(
+        session,
+        tenant_id=current_user.tenant_id,
+        limit=None if all_matches else limit,
+        offset=offset,
+        search=search,
+        vendor_type=vendor_type,
+        primary_segment=primary_segment,
+        switching_difficulty=switching_difficulty,
+        commodity_id=commodity_id,
+    )
+    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
 
 # ─── Bulk Delete (PLATFORM_ADMIN) ─────────────────────────────────────────────

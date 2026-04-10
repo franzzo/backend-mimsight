@@ -121,13 +121,24 @@ class VendorRead(ReadBaseModel):
 
 
 class VendorListItemRead(VendorRead):
-    """Vendor with product count enrichment for the list view.
+    """Vendor with product count and tenant spend enrichment for the list view.
 
-    Extends VendorRead with product_count computed by the list query via a
-    correlated subquery — no extra round-trips per vendor.
+    Extends VendorRead with fields computed by the list query via correlated
+    subqueries — no extra round-trips per vendor.
     """
 
     product_count: int
+    tenant_spend: Decimal | None = None
+
+
+class VendorPortfolioItemRead(VendorListItemRead):
+    """Vendor the tenant actively subscribes to, with spend enrichment.
+
+    Same shape as VendorListItemRead — membership is enforced server-side via an
+    EXISTS subquery on Subscription → VendorProduct → Vendor, not by spend amount.
+    Kept as a distinct type so the two endpoints can evolve independently
+    (e.g. adding subscription_count here without touching the catalog schema).
+    """
 
 
 # ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────

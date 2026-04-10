@@ -63,6 +63,7 @@ from app.domains.vendors.schemas import (
     VendorCreate,
     VendorIdentityRef,
     VendorListItemRead,
+    VendorPortfolioItemRead,
     VendorRead,
     VendorMarketIntelRef,
     VendorProcurementIntelRef,
@@ -112,6 +113,7 @@ async def _check_parent_vendor_cycle(
 async def list_vendors(
     session: AsyncSession,
     *,
+    tenant_id: UUID | None = None,
     limit: int | None = 50,
     offset: int = 0,
     search: str | None = None,
@@ -121,13 +123,55 @@ async def list_vendors(
     commodity_id: UUID | None = None,
 ) -> tuple[list[VendorListItemRead], int]:
     rows, total = await repo.list_vendors(
-        session, limit=limit, offset=offset, search=search, vendor_type=vendor_type,
-        primary_segment=primary_segment, switching_difficulty=switching_difficulty,
+        session, tenant_id=tenant_id, limit=limit, offset=offset, search=search,
+        vendor_type=vendor_type, primary_segment=primary_segment,
+        switching_difficulty=switching_difficulty, commodity_id=commodity_id,
+    )
+    items = [
+        VendorListItemRead(
+            **VendorRead.model_validate(vendor).model_dump(),
+            product_count=count,
+            tenant_spend=spend if spend and spend > 0 else None,
+        )
+        for vendor, count, spend in rows
+    ]
+    return items, total
+
+
+async def list_portfolio_vendors(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    limit: int | None = 50,
+    offset: int = 0,
+    search: str | None = None,
+    vendor_type: str | None = None,
+    primary_segment: str | None = None,
+    switching_difficulty: SwitchingDifficulty | None = None,
+    commodity_id: UUID | None = None,
+) -> tuple[list[VendorPortfolioItemRead], int]:
+    """Return vendors the tenant actively subscribes to.
+
+    Membership is enforced server-side via EXISTS — not by spend amount.
+    """
+    rows, total = await repo.list_portfolio_vendors(
+        session,
+        tenant_id=tenant_id,
+        limit=limit,
+        offset=offset,
+        search=search,
+        vendor_type=vendor_type,
+        primary_segment=primary_segment,
+        switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )
     items = [
-        VendorListItemRead(**VendorRead.model_validate(vendor).model_dump(), product_count=count)
-        for vendor, count in rows
+        VendorPortfolioItemRead(
+            **VendorRead.model_validate(vendor).model_dump(),
+            product_count=count,
+            tenant_spend=Decimal(str(spend)) if spend is not None else None,
+        )
+        for vendor, count, spend in rows
     ]
     return items, total
 
