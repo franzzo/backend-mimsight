@@ -119,12 +119,15 @@ async def list_vendors(
     search: str | None = None,
     vendor_type: str | None = None,
     primary_segment: str | None = None,
+    primary_region: str | None = None,
+    market_sector: str | None = None,
     switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
 ) -> tuple[list[VendorListItemRead], int]:
     rows, total = await repo.list_vendors(
         session, tenant_id=tenant_id, limit=limit, offset=offset, search=search,
         vendor_type=vendor_type, primary_segment=primary_segment,
+        primary_region=primary_region, market_sector=market_sector,
         switching_difficulty=switching_difficulty, commodity_id=commodity_id,
     )
     items = [
@@ -147,6 +150,8 @@ async def list_portfolio_vendors(
     search: str | None = None,
     vendor_type: str | None = None,
     primary_segment: str | None = None,
+    primary_region: str | None = None,
+    market_sector: str | None = None,
     switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
 ) -> tuple[list[VendorPortfolioItemRead], int]:
@@ -162,6 +167,8 @@ async def list_portfolio_vendors(
         search=search,
         vendor_type=vendor_type,
         primary_segment=primary_segment,
+        primary_region=primary_region,
+        market_sector=market_sector,
         switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )

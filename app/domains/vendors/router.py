@@ -70,14 +70,17 @@ async def list_vendors(
     all_matches: bool = False,
     vendor_type: str | None = None,
     primary_segment: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
+    primary_region: str | None = Query(None, description="Taxonomy region code e.g. EUROPE"),
+    market_sector: str | None = Query(None, description="Taxonomy market sector code e.g. CRUDE_PRODUCTS"),
     switching_difficulty: SwitchingDifficulty | None = Query(None),
     commodity_id: UUID | None = None,
 ):
-    """List all active vendors (shared data). Optionally filter by commodity coverage, market segment, or switching difficulty."""
+    """List all active vendors (shared data). Optionally filter by region, market sector, segment, or switching difficulty."""
     items, total = await service.list_vendors(
         session, tenant_id=current_user.tenant_id,
         limit=None if all_matches else limit, offset=offset, search=search,
         vendor_type=vendor_type, primary_segment=primary_segment,
+        primary_region=primary_region, market_sector=market_sector,
         switching_difficulty=switching_difficulty, commodity_id=commodity_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
@@ -108,6 +111,8 @@ async def list_portfolio_vendors(
     all_matches: bool = False,
     vendor_type: str | None = None,
     primary_segment: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
+    primary_region: str | None = Query(None, description="Taxonomy region code e.g. EUROPE"),
+    market_sector: str | None = Query(None, description="Taxonomy market sector code e.g. CRUDE_PRODUCTS"),
     switching_difficulty: SwitchingDifficulty | None = Query(None),
     commodity_id: UUID | None = None,
 ):
@@ -125,6 +130,8 @@ async def list_portfolio_vendors(
         search=search,
         vendor_type=vendor_type,
         primary_segment=primary_segment,
+        primary_region=primary_region,
+        market_sector=market_sector,
         switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )

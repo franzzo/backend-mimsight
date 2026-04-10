@@ -157,9 +157,9 @@ async def update_subsegment(
     return obj
 
 
-# ─── TaxonomyCategory ────────────────────────────────────────────────────────
+# ─── TaxonomyCategory (Vendor Categories) ───────────────────────────────────
 
-async def list_vendor_types(
+async def list_vendor_categories(
     session: AsyncSession, *, include_inactive: bool = False
 ) -> list[TaxonomyCategory]:
     q = select(TaxonomyCategory).where(TaxonomyCategory.deleted_at.is_(None))
@@ -169,7 +169,7 @@ async def list_vendor_types(
     return list((await session.execute(q)).scalars().all())
 
 
-async def get_vendor_type_by_code(
+async def get_vendor_category_by_code(
     session: AsyncSession, code: str
 ) -> TaxonomyCategory | None:
     result = await session.execute(
@@ -181,7 +181,7 @@ async def get_vendor_type_by_code(
     return result.scalar_one_or_none()
 
 
-async def get_vendor_type_by_id(
+async def get_vendor_category_by_id(
     session: AsyncSession, id: UUID
 ) -> TaxonomyCategory | None:
     result = await session.execute(
@@ -193,7 +193,7 @@ async def get_vendor_type_by_id(
     return result.scalar_one_or_none()
 
 
-async def create_vendor_type(
+async def create_vendor_category(
     session: AsyncSession, obj: TaxonomyCategory
 ) -> TaxonomyCategory:
     session.add(obj)
@@ -202,7 +202,7 @@ async def create_vendor_type(
     return result.scalar_one()
 
 
-async def update_vendor_type(
+async def update_vendor_category(
     session: AsyncSession, obj: TaxonomyCategory, data: dict
 ) -> TaxonomyCategory:
     for key, value in data.items():

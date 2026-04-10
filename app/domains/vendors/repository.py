@@ -51,6 +51,8 @@ async def list_vendors(
     search: str | None = None,
     vendor_type: str | None = None,
     primary_segment: str | None = None,
+    primary_region: str | None = None,
+    market_sector: str | None = None,
     switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
     sort_by: str | None = None,
@@ -118,6 +120,14 @@ async def list_vendors(
         base = base.where(Vendor.primary_segment == primary_segment)
         count_q = count_q.where(Vendor.primary_segment == primary_segment)
 
+    if primary_region:
+        base = base.where(Vendor.primary_region == primary_region)
+        count_q = count_q.where(Vendor.primary_region == primary_region)
+
+    if market_sector:
+        base = base.where(Vendor.market_sector == market_sector)
+        count_q = count_q.where(Vendor.market_sector == market_sector)
+
     if switching_difficulty:
         base = base.where(Vendor.switching_difficulty == switching_difficulty)
         count_q = count_q.where(Vendor.switching_difficulty == switching_difficulty)
@@ -169,6 +179,8 @@ async def list_portfolio_vendors(
     search: str | None = None,
     vendor_type: str | None = None,
     primary_segment: str | None = None,
+    primary_region: str | None = None,
+    market_sector: str | None = None,
     switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
 ) -> tuple[list[tuple[Vendor, int, float | None]], int]:
@@ -253,6 +265,14 @@ async def list_portfolio_vendors(
     if primary_segment:
         base = base.where(Vendor.primary_segment == primary_segment)
         count_q = count_q.where(Vendor.primary_segment == primary_segment)
+
+    if primary_region:
+        base = base.where(Vendor.primary_region == primary_region)
+        count_q = count_q.where(Vendor.primary_region == primary_region)
+
+    if market_sector:
+        base = base.where(Vendor.market_sector == market_sector)
+        count_q = count_q.where(Vendor.market_sector == market_sector)
 
     if switching_difficulty:
         base = base.where(Vendor.switching_difficulty == switching_difficulty)

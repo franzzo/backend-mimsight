@@ -20,6 +20,7 @@ class ValidatedVendorCatalogRow(BaseModel):
     is_active: bool | None = None                 # None = omitted — use DB default on INSERT, skip on UPDATE
     headquarters_country: str | None = None
     website_url: str | None = None
+    logo_url: str | None = None
     year_founded: int | None = None
     parent_company: str | None = None
     vendor_description: str | None = None

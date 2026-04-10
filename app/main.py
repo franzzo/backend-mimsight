@@ -56,7 +56,7 @@ from app.domains.taxonomy.router import (
     subsegment_router,
     update_frequency_router,
     usage_context_router,
-    vendor_type_router,
+    vendor_category_router,
 )
 
 
@@ -200,7 +200,7 @@ def create_app() -> FastAPI:
     # Taxonomy (shared platform vocabulary — managed by PLATFORM_ADMIN)
     app.include_router(segment_router)
     app.include_router(subsegment_router)
-    app.include_router(vendor_type_router)
+    app.include_router(vendor_category_router)
     app.include_router(product_category_router)
     app.include_router(delivery_method_router)
     app.include_router(pricing_model_router)

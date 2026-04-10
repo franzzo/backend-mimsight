@@ -13,7 +13,7 @@ def _build_vendor_catalog_columns(
     valid_taxonomy: dict[str, list[str]],
 ) -> list[ColumnDef]:
     """Build VENDOR_CATALOG column definitions using live taxonomy values from DB."""
-    vendor_types = valid_taxonomy.get("vendor_types", [])
+    vendor_categories = valid_taxonomy.get("vendor_categories", [])
     market_segments = valid_taxonomy.get("market_segments", [])
     market_sectors = valid_taxonomy.get("market_sectors", [])
     regions = valid_taxonomy.get("regions", [])
@@ -29,9 +29,9 @@ def _build_vendor_catalog_columns(
         ),
         ColumnDef(
             "vendor_type", True, "text",
-            ", ".join(vendor_types),
+            ", ".join(vendor_categories),
             label="Vendor Type",
-            enum_values=tuple(vendor_types),
+            enum_values=tuple(vendor_categories),
         ),
         ColumnDef(
             "primary_segment", True, "text",
@@ -83,6 +83,11 @@ def _build_vendor_catalog_columns(
             "website_url", False, "text",
             "Vendor website URL",
             label="Website URL",
+        ),
+        ColumnDef(
+            "logo_url", False, "text",
+            "URL to the vendor's company logo image (PNG, SVG, or JPEG). Used for display in the Vendor Library.",
+            label="Logo URL",
         ),
         ColumnDef(
             "year_founded", False, "integer",
@@ -206,6 +211,7 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "is_active": "TRUE",
         "headquarters_country": "GB",
         "website_url": "https://www.argusmedia.com",
+        "logo_url": "",
         "year_founded": "1970",
         "parent_company": "",
         "vendor_aliases": "Platts,SPGCI",
@@ -231,6 +237,7 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "is_active": "TRUE",
         "headquarters_country": "US",
         "website_url": "https://www.bloomberg.com",
+        "logo_url": "",
         "year_founded": "1981",
         "parent_company": "",
         "vendor_aliases": "",

@@ -139,7 +139,7 @@ async def _fetch_valid_taxonomy(
     taxonomy: dict[str, list[str]] = {}
 
     if template_type == TemplateType.VENDOR_CATALOG:
-        taxonomy["vendor_types"] = [r.code for r in await taxonomy_repo.list_vendor_types(session)]
+        taxonomy["vendor_categories"] = [r.code for r in await taxonomy_repo.list_vendor_categories(session)]
         taxonomy["market_segments"] = [r.code for r in await taxonomy_repo.list_segments(session)]
         taxonomy["market_sectors"] = [r.code for r in await taxonomy_repo.list_market_sectors(session)]
         taxonomy["regions"] = [r.code for r in await taxonomy_repo.list_regions(session)]

@@ -29,7 +29,7 @@ from app.shared.reference_data import (
 
 # Scalar columns: (Model, column_attribute, column_name)
 _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
-    "vendor_types": [
+    "vendor_categories": [
         (Vendor, Vendor.vendor_type, "vendor_type"),
     ],
     "segments": [

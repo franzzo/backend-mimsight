@@ -67,15 +67,15 @@ async def _preflight_vendor_catalog(
 ) -> list[str]:
     errors: list[str] = []
 
-    vendor_types = _collect_values(rows, "vendor_type")
+    vendor_categories = _collect_values(rows, "vendor_type")
     segments = _collect_values(rows, "primary_segment") | _collect_array_values(rows, "secondary_segments")
     pricing_values = set()
     for col in ("pricing_by_market_data", "pricing_by_terminal", "pricing_by_region", "pricing_by_enterprise"):
         pricing_values |= _collect_values(rows, col)
 
-    if vendor_types:
-        valid = {r.code for r in await taxonomy_repo.list_vendor_types(session, include_inactive=False)}
-        missing = vendor_types - valid
+    if vendor_categories:
+        valid = {r.code for r in await taxonomy_repo.list_vendor_categories(session, include_inactive=False)}
+        missing = vendor_categories - valid
         if missing:
             errors.append(f"Unknown vendor_type values: {', '.join(sorted(missing))}")
 

@@ -227,48 +227,48 @@ async def update_subsegment(
 
 # ─── TaxonomyCategory ──────────────────────────────────────────────────────
 
-async def list_vendor_types(
+async def list_vendor_categories(
     session: AsyncSession, *, include_inactive: bool = False
 ) -> list[TaxonomyCategory]:
-    return await repo.list_vendor_types(session, include_inactive=include_inactive)
+    return await repo.list_vendor_categories(session, include_inactive=include_inactive)
 
 
-async def get_vendor_type(session: AsyncSession, id: UUID) -> TaxonomyCategory:
-    obj = await repo.get_vendor_type_by_id(session, id)
+async def get_vendor_category(session: AsyncSession, id: UUID) -> TaxonomyCategory:
+    obj = await repo.get_vendor_category_by_id(session, id)
     if not obj:
         raise EntityNotFound("TaxonomyCategory", id)
     return obj
 
 
-async def create_vendor_type(
+async def create_vendor_category(
     session: AsyncSession,
     data: TaxonomyCategoryCreate,
     current_user: CurrentUser,
 ) -> TaxonomyCategory:
     _require_platform_admin(current_user, "Creating taxonomy vendor types")
-    existing = await repo.get_vendor_type_by_code(session, data.code)
+    existing = await repo.get_vendor_category_by_code(session, data.code)
     if existing:
         raise BusinessRuleViolation(
             "DUPLICATE_TAXONOMY_CODE",
             f"A taxonomy vendor type with code '{data.code}' already exists",
         )
     obj = TaxonomyCategory(**data.model_dump())
-    return await repo.create_vendor_type(session, obj)
+    return await repo.create_vendor_category(session, obj)
 
 
-async def update_vendor_type(
+async def update_vendor_category(
     session: AsyncSession,
     id: UUID,
     data: TaxonomyCategoryUpdate,
     current_user: CurrentUser,
 ) -> TaxonomyCategory:
     _require_platform_admin(current_user, "Updating taxonomy vendor types")
-    obj = await get_vendor_type(session, id)
+    obj = await get_vendor_category(session, id)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return obj
-    await _guard_deactivation(session, "vendor_types", obj, updates)
-    return await repo.update_vendor_type(session, obj, updates)
+    await _guard_deactivation(session, "vendor_categories", obj, updates)
+    return await repo.update_vendor_category(session, obj, updates)
 
 
 # ─── TaxonomyProductCategory ─────────────────────────────────────────────────

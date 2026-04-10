@@ -31,6 +31,7 @@ class VendorCreate(BaseModel):
     primary_region: str | None = Field(None, max_length=50)
     headquarters_country: str | None = Field(None, min_length=2, max_length=2)
     website_url: str | None = Field(None, max_length=500)
+    logo_url: str | None = Field(None, max_length=500)
     year_founded: int | None = None
     parent_company: str | None = Field(None, max_length=255)
     vendor_description: str | None = None
@@ -62,6 +63,7 @@ class VendorUpdate(BaseModel):
     primary_region: str | None = Field(None, max_length=50)
     headquarters_country: str | None = Field(None, min_length=2, max_length=2)
     website_url: str | None = Field(None, max_length=500)
+    logo_url: str | None = Field(None, max_length=500)
     year_founded: int | None = None
     parent_company: str | None = Field(None, max_length=255)
     vendor_description: str | None = None
@@ -96,6 +98,7 @@ class VendorRead(ReadBaseModel):
     primary_region: str | None
     headquarters_country: str | None
     website_url: str | None
+    logo_url: str | None
     year_founded: int | None
     parent_company: str | None
     vendor_description: str | None

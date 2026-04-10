@@ -43,6 +43,9 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     website_url: Mapped[str | None] = mapped_column(
         String(500), nullable=True,
     )
+    logo_url: Mapped[str | None] = mapped_column(
+        String(500), nullable=True,
+    )
     year_founded: Mapped[int | None] = mapped_column(
         nullable=True,
     )

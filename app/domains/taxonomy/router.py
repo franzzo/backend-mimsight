@@ -149,48 +149,48 @@ async def update_subsegment(
     return obj
 
 
-# ─── Vendor Types ─────────────────────────────────────────────────────────────
+# ─── Vendor Categories ────────────────────────────────────────────────────────
 
-vendor_type_router = APIRouter(prefix="/taxonomy/vendor-types", tags=["taxonomy"])
+vendor_category_router = APIRouter(prefix="/taxonomy/vendor-categories", tags=["taxonomy"])
 
 
-@vendor_type_router.get("", response_model=list[TaxonomyCategoryRead])
-async def list_vendor_types(
+@vendor_category_router.get("", response_model=list[TaxonomyCategoryRead])
+async def list_vendor_categories(
     include_inactive: bool = Query(False),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    return await service.list_vendor_types(session, include_inactive=include_inactive)
+    return await service.list_vendor_categories(session, include_inactive=include_inactive)
 
 
-@vendor_type_router.post("", response_model=TaxonomyCategoryRead, status_code=201)
-async def create_vendor_type(
+@vendor_category_router.post("", response_model=TaxonomyCategoryRead, status_code=201)
+async def create_vendor_category(
     body: TaxonomyCategoryCreate,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    obj = await service.create_vendor_type(session, body, current_user)
+    obj = await service.create_vendor_category(session, body, current_user)
     await session.commit()
     return obj
 
 
-@vendor_type_router.get("/{id}", response_model=TaxonomyCategoryRead)
-async def get_vendor_type(
+@vendor_category_router.get("/{id}", response_model=TaxonomyCategoryRead)
+async def get_vendor_category(
     id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    return await service.get_vendor_type(session, id)
+    return await service.get_vendor_category(session, id)
 
 
-@vendor_type_router.patch("/{id}", response_model=TaxonomyCategoryRead)
-async def update_vendor_type(
+@vendor_category_router.patch("/{id}", response_model=TaxonomyCategoryRead)
+async def update_vendor_category(
     id: UUID,
     body: TaxonomyCategoryUpdate,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    obj = await service.update_vendor_type(session, id, body, current_user)
+    obj = await service.update_vendor_category(session, id, body, current_user)
     await session.commit()
     return obj
 

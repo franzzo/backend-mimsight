@@ -76,6 +76,7 @@ async def load_vendor_catalog(
                 is_active=row.is_active if row.is_active is not None else True,
                 headquarters_country=row.headquarters_country,
                 website_url=row.website_url,
+                logo_url=row.logo_url,
                 year_founded=row.year_founded,
                 parent_company=row.parent_company,
                 vendor_description=row.vendor_description,
@@ -146,6 +147,8 @@ async def load_vendor_catalog(
                 update["headquarters_country"] = row.headquarters_country
             if row.website_url is not None:
                 update["website_url"] = row.website_url
+            if row.logo_url is not None:
+                update["logo_url"] = row.logo_url
             if row.year_founded is not None:
                 update["year_founded"] = row.year_founded
             if row.parent_company is not None:

@@ -58,7 +58,7 @@ def _validate_vendor_catalog_row(
     vendor_name_cache: dict[str, UUID],
     soft_deleted_vendor_names: frozenset[str],
     errors: list[dict],
-    valid_vendor_types: frozenset[str],
+    valid_vendor_categories: frozenset[str],
     valid_market_segments: frozenset[str],
     valid_pricing_models: frozenset[str],
     valid_market_sectors: frozenset[str],
@@ -102,13 +102,13 @@ def _validate_vendor_catalog_row(
     if not vendor_type:
         _add_error(
             errors, row_number, "vendor_type", "REQUIRED",
-            f"One of: {', '.join(sorted(valid_vendor_types))}", "",
+            f"One of: {', '.join(sorted(valid_vendor_categories))}", "",
             "vendor_type is required",
         )
-    elif vendor_type not in valid_vendor_types:
+    elif vendor_type not in valid_vendor_categories:
         _add_error(
             errors, row_number, "vendor_type", "VALIDATION",
-            f"One of: {', '.join(sorted(valid_vendor_types))}", vendor_type,
+            f"One of: {', '.join(sorted(valid_vendor_categories))}", vendor_type,
             f"Invalid vendor_type: '{vendor_type}'",
         )
     else:
@@ -211,6 +211,9 @@ def _validate_vendor_catalog_row(
 
     # ── Optional: website_url ────────────────────────────────────────────────
     validated["website_url"] = row.get("website_url", "").strip() or None
+
+    # ── Optional: logo_url ───────────────────────────────────────────────────
+    validated["logo_url"] = row.get("logo_url", "").strip() or None
 
     # ── Optional: year_founded ───────────────────────────────────────────────
     year_raw = row.get("year_founded", "").strip()
@@ -342,8 +345,8 @@ async def validate_vendor_catalog_rows(
     vendor_name_cache, soft_deleted_vendor_names = await _build_vendor_name_cache(session)
 
     # Pre-load taxonomy codes from DB (replaces module-level enum frozensets)
-    valid_vendor_types = frozenset(
-        row.code for row in await taxonomy_repo.list_vendor_types(session)
+    valid_vendor_categories = frozenset(
+        row.code for row in await taxonomy_repo.list_vendor_categories(session)
     )
     valid_market_segments = frozenset(
         row.code for row in await taxonomy_repo.list_segments(session)
@@ -365,7 +368,7 @@ async def validate_vendor_catalog_rows(
         row_number = idx + 1
         result = _validate_vendor_catalog_row(
             row, row_number, vendor_name_cache, soft_deleted_vendor_names, errors,
-            valid_vendor_types, valid_market_segments, valid_pricing_models,
+            valid_vendor_categories, valid_market_segments, valid_pricing_models,
             valid_market_sectors, valid_regions,
         )
         if result is not None:

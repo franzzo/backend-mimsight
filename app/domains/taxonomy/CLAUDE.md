@@ -7,7 +7,7 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 
 | Dimension | DB Table | Repo Function |
 |---|---|---|
-| Vendor Type | `taxonomy_categories` | `taxonomy_repo.list_vendor_types()` |
+| Vendor Category | `taxonomy_categories` | `taxonomy_repo.list_vendor_categories()` |
 | Market Segment | `taxonomy_segments` | `taxonomy_repo.list_segments()` |
 | Subsegment | `taxonomy_subsegments` | `taxonomy_repo.list_subsegments()` |
 | Product Category | `taxonomy_product_categories` | `taxonomy_repo.list_product_categories()` |
@@ -32,7 +32,7 @@ Only remaining enum: `SwitchingDifficulty` (no taxonomy table, used in schema va
 **Pattern B — Validators:** Pre-load live codes once per batch via async repo call.
 Pass `frozenset[str]` to the synchronous per-row validator. Never use module-level frozensets.
 ```python
-valid_vendor_types = frozenset(r.code for r in await taxonomy_repo.list_vendor_types(session))
+valid_vendor_categories = frozenset(r.code for r in await taxonomy_repo.list_vendor_categories(session))
 ```
 
 **Pattern C — Templates:** `VENDOR_CATALOG`, `PRODUCT_CATALOG`, `VENDOR_SWITCHING_CONDITIONS`
