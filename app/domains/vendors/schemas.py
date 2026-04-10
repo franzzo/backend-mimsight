@@ -267,6 +267,24 @@ class VendorDetailRead(VendorRead):
     switching_difficulty_conditions: list["SwitchingDifficultyConditionRead"] = []
 
 
+# ─── Vendor Coverage Summary ────────────────────────────────────────────────
+
+
+class VendorCoverageSummaryRead(ApiResponseModel):
+    """Aggregated coverage across all active products for a vendor.
+
+    Distinct display names only — for the Coverage Breakdown card on the
+    Vendor Profile page.  Use GET /products/{id}/coverage for per-product detail.
+    """
+
+    vendor_id: UUID
+    commodities: list[str]       # distinct commodity_name values
+    geographies: list[str]       # distinct geography_name values
+    data_types: list[str]        # distinct taxonomy_data_types.label values
+    delivery_methods: list[str]  # distinct taxonomy_delivery_methods.label values
+    capabilities: list[str]      # distinct taxonomy_capabilities.label values
+
+
 # ─── Product Coverage ───────────────────────────────────────────────────────
 
 

@@ -38,6 +38,7 @@ from app.domains.vendors.schemas import (
     VendorBulkDeleteFailure,
     VendorBulkDeleteRequest,
     VendorBulkDeleteResponse,
+    VendorCoverageSummaryRead,
     VendorPortfolioItemRead,
     VendorContactCreate,
     VendorContactRead,
@@ -200,6 +201,18 @@ async def list_vendors_by_segment(
         session, segment, limit=limit, offset=offset
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+@vendor_router.get("/{vendor_id}/coverage-summary", response_model=VendorCoverageSummaryRead)
+async def get_vendor_coverage_summary(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Aggregated commodity, geography, data type, delivery method, and capability
+    coverage across all active products for a vendor.  Used by the Coverage Breakdown
+    card on the Vendor Profile page."""
+    return await service.get_vendor_coverage_summary(session, vendor_id)
 
 
 @vendor_router.get("/{vendor_id}", response_model=VendorDetailRead)

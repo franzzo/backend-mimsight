@@ -361,6 +361,17 @@ async def update_vendor(
     return vendor
 
 
+# ─── Vendor Coverage Summary ─────────────────────────────────────────────────
+
+
+async def get_vendor_coverage_summary(
+    session: AsyncSession, vendor_id: UUID
+) -> "VendorCoverageSummaryRead":
+    from app.domains.vendors.schemas import VendorCoverageSummaryRead
+    data = await repo.get_vendor_coverage_summary(session, vendor_id)
+    return VendorCoverageSummaryRead(vendor_id=vendor_id, **data)
+
+
 # ─── VendorProduct ──────────────────────────────────────────────────────────
 
 

@@ -767,6 +767,84 @@ async def get_vendor_enrichment(
     }
 
 
+# ─── Vendor Coverage Summary ─────────────────────────────────────────────────
+
+
+async def get_vendor_coverage_summary(
+    session: AsyncSession, vendor_id: UUID
+) -> dict:
+    """Return distinct display names across all 5 product coverage tables for a vendor.
+
+    Five separate SELECT DISTINCT queries — each is a single indexed JOIN.
+    All filter on VendorProduct.vendor_id + deleted_at guards on both sides.
+    """
+    from app.shared.reference_data import Commodity, Geography, DataType  # cross-domain JOIN dependency
+    from app.domains.taxonomy.models import TaxonomyDeliveryMethod, TaxonomyCapability  # cross-domain JOIN dependency
+
+    active_products = (
+        VendorProduct.vendor_id == vendor_id,
+        VendorProduct.deleted_at.is_(None),
+    )
+
+    # 1. Commodities
+    comm_rows = await session.execute(
+        select(Commodity.commodity_name)
+        .join(ProductCommodityCoverage, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
+        .join(VendorProduct, VendorProduct.product_id == ProductCommodityCoverage.product_id)
+        .where(*active_products, ProductCommodityCoverage.deleted_at.is_(None))
+        .distinct()
+        .order_by(Commodity.commodity_name)
+    )
+
+    # 2. Geographies
+    geo_rows = await session.execute(
+        select(Geography.geography_name)
+        .join(ProductGeographyCoverage, ProductGeographyCoverage.geography_id == Geography.geography_id)
+        .join(VendorProduct, VendorProduct.product_id == ProductGeographyCoverage.product_id)
+        .where(*active_products, ProductGeographyCoverage.deleted_at.is_(None))
+        .distinct()
+        .order_by(Geography.geography_name)
+    )
+
+    # 3. Data types
+    dt_rows = await session.execute(
+        select(DataType.label)
+        .join(ProductDatatypeCoverage, ProductDatatypeCoverage.data_type_id == DataType.data_type_id)
+        .join(VendorProduct, VendorProduct.product_id == ProductDatatypeCoverage.product_id)
+        .where(*active_products, ProductDatatypeCoverage.deleted_at.is_(None))
+        .distinct()
+        .order_by(DataType.label)
+    )
+
+    # 4. Delivery methods
+    dm_rows = await session.execute(
+        select(TaxonomyDeliveryMethod.label)
+        .join(ProductDeliveryMethod, ProductDeliveryMethod.delivery_method_code == TaxonomyDeliveryMethod.code)
+        .join(VendorProduct, VendorProduct.product_id == ProductDeliveryMethod.product_id)
+        .where(*active_products, ProductDeliveryMethod.deleted_at.is_(None))
+        .distinct()
+        .order_by(TaxonomyDeliveryMethod.label)
+    )
+
+    # 5. Capabilities
+    cap_rows = await session.execute(
+        select(TaxonomyCapability.label)
+        .join(ProductCapability, ProductCapability.capability_code == TaxonomyCapability.code)
+        .join(VendorProduct, VendorProduct.product_id == ProductCapability.product_id)
+        .where(*active_products, ProductCapability.deleted_at.is_(None))
+        .distinct()
+        .order_by(TaxonomyCapability.label)
+    )
+
+    return {
+        "commodities": [r[0] for r in comm_rows],
+        "geographies": [r[0] for r in geo_rows],
+        "data_types": [r[0] for r in dt_rows],
+        "delivery_methods": [r[0] for r in dm_rows],
+        "capabilities": [r[0] for r in cap_rows],
+    }
+
+
 # ─── VendorContact (Phase 7) ──────────────────────────────────────────────────
 
 
