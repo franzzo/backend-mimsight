@@ -540,10 +540,12 @@ async def compute_risk_scores(
     today = date.today()
     results: list[RiskScoreRead] = []
 
-    # BE-2: Batch-load negotiation readiness data to avoid N+1
+    # Batch-load product labels and negotiation readiness data to avoid N+1
     from app.domains.negotiation import repository as neg_repo
     from app.domains.negotiation import service as neg_service
     contract_ids = [c.contract_id for c in contracts]
+
+    product_labels = await repo.get_product_labels_batch(session, contract_ids)
     neg_event_counts = await neg_repo.count_events_for_contracts_batch(
         session, current_user.tenant_id, contract_ids
     )
@@ -647,6 +649,7 @@ async def compute_risk_scores(
                 discount_optimisation_flag=discount_optimisation_flag,
                 has_negotiation_events=neg_event_counts.get(contract.contract_id, 0) > 0,
                 batna_strength=batna_strengths.get(contract.contract_id),
+                product_label=product_labels.get(contract.contract_id),
             )
         )
 

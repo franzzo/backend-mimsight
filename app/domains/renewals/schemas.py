@@ -128,6 +128,11 @@ class RiskScoreRead(ReadBaseModel):
         None, description="BATNA strength category: STRONG, MODERATE, WEAK, or null if not computed"
     )
 
+    # Product label: mid-dot joined subscription product names for executive display
+    # e.g. "Bloomberg Terminal · Bloomberg Data License" or "Argus Crude Report"
+    # None when contract has no active subscriptions (fall back to contract_reference)
+    product_label: str | None = None
+
 
 # ─── Upcoming Contracts ─────────────────────────────────────────────────────
 

@@ -433,3 +433,42 @@ async def get_escalation_data_for_contract(
     avg_pct = Decimal(str(round(row[1], 2))) if row[1] is not None else None
     max_pct = Decimal(str(round(row[2], 2))) if row[2] is not None else None
     return count, avg_pct, max_pct
+
+
+# ─── Product label queries ───────────────────────────────────────────────────
+
+
+async def get_product_labels_batch(
+    session: AsyncSession, contract_ids: list[UUID]
+) -> dict[UUID, str | None]:
+    """Return a product label per contract_id for a batch of contracts.
+
+    Label format:
+      - 1 subscription  → "Argus Crude Report"
+      - N subscriptions → "Bloomberg Terminal · Bloomberg Data License"
+      - 0 subscriptions → None  (caller falls back to contract_reference)
+
+    Single query; never N+1.
+    """
+    if not contract_ids:
+        return {}
+
+    rows = await session.execute(
+        select(Subscription.contract_id, VendorProduct.product_name)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .where(
+            Subscription.contract_id.in_(contract_ids),
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+        .order_by(Subscription.contract_id, VendorProduct.product_name)
+    )
+
+    grouped: dict[UUID, list[str]] = {}
+    for contract_id, product_name in rows:
+        grouped.setdefault(contract_id, []).append(product_name)
+
+    return {
+        cid: " · ".join(names) if names else None
+        for cid, names in grouped.items()
+    }
