@@ -40,6 +40,7 @@ class UserProfile(BaseModel):
     email: str
     full_name: str
     job_title: str | None = None
+    office_location: str | None = None
     role_name: str
     assigned_business_units: list[UUID] | None = None
     is_active: bool
