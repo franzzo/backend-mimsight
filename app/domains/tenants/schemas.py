@@ -227,6 +227,7 @@ class UserCreate(BaseModel):
     email: EmailStr
     full_name: str = Field(..., min_length=1, max_length=255)
     job_title: str | None = Field(None, max_length=255)
+    office_location: str | None = Field(None, max_length=255)
     role_id: UUID
     assigned_business_units: list[UUID] | None = None
     password: str = Field(..., min_length=8, max_length=128)
@@ -235,6 +236,7 @@ class UserCreate(BaseModel):
 class UserUpdate(BaseModel):
     full_name: str | None = Field(None, min_length=1, max_length=255)
     job_title: str | None = Field(None, max_length=255)
+    office_location: str | None = Field(None, max_length=255)
     role_id: UUID | None = None
     assigned_business_units: list[UUID] | None = None
     is_active: bool | None = None
@@ -247,6 +249,7 @@ class UserRead(ReadBaseModel):
     email: str
     full_name: str
     job_title: str | None
+    office_location: str | None
     role_id: UUID
     role_name: str | None = None
     assigned_business_units: list[UUID] | None

@@ -363,6 +363,9 @@ class SubscriptionUserAssignment(
     user_department: Mapped[str | None] = mapped_column(
         String(255), nullable=True,
     )
+    user_office_location: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
     business_unit_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
         ForeignKey("business_units.business_unit_id"),

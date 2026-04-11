@@ -45,6 +45,11 @@ USER_ASSIGNMENTS_COLUMNS: list[ColumnDef] = [
         label="User Department",
     ),
     ColumnDef(
+        "user_office_location", False, "text",
+        "User's office location (e.g. city, campus, or building)",
+        label="User Office Location",
+    ),
+    ColumnDef(
         "user_business_unit", False, "text",
         "User's own business unit (may differ from subscription BU)",
         label="User Business Unit",
@@ -87,6 +92,7 @@ USER_ASSIGNMENTS_EXAMPLES: list[dict[str, str]] = [
         "assigned_date": "2024-01-15",
         "user_email": "john.smith@example.com",
         "user_department": "Energy Trading",
+        "user_office_location": "London",
         "user_business_unit": "Trading Desk",
         "last_access_date": "2024-12-01",
         "access_frequency": "DAILY",
@@ -103,6 +109,7 @@ USER_ASSIGNMENTS_EXAMPLES: list[dict[str, str]] = [
         "assigned_date": "2024-03-01",
         "user_email": "alice.jones@example.com",
         "user_department": "Commodities Research",
+        "user_office_location": "",
         "user_business_unit": "",
         "last_access_date": "",
         "access_frequency": "WEEKLY",

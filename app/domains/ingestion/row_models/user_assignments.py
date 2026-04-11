@@ -21,6 +21,7 @@ class ValidatedUserAssignmentRow(BaseModel):
     assigned_date: str             # ISO date string
     user_email: str | None = None
     user_department: str | None = None
+    user_office_location: str | None = None
     user_business_unit: str | None = None
     user_business_unit_id: UUID | None = None  # resolved from user_business_unit name
     last_access_date: str | None = None

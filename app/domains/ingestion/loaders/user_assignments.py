@@ -138,6 +138,7 @@ async def _load_user_assignments(
             user_name=row.user_name,
             user_email=row.user_email,
             user_department=row.user_department,
+            user_office_location=row.user_office_location,
             business_unit_id=row.user_business_unit_id,
             assigned_date=assigned_date,
             removed_date=date.fromisoformat(row.removed_date) if row.removed_date else None,

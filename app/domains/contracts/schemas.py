@@ -351,6 +351,7 @@ class SubscriptionUserAssignmentCreate(BaseModel):
     user_name: str = Field(..., min_length=1, max_length=255)
     user_email: str | None = Field(None, max_length=255)
     user_department: str | None = Field(None, max_length=255)
+    user_office_location: str | None = Field(None, max_length=255)
     business_unit_id: UUID | None = None
     assigned_date: date
     removed_date: date | None = None
@@ -374,6 +375,7 @@ class SubscriptionUserAssignmentUpdate(BaseModel):
     user_name: str | None = Field(None, min_length=1, max_length=255)
     user_email: str | None = Field(None, max_length=255)
     user_department: str | None = Field(None, max_length=255)
+    user_office_location: str | None = Field(None, max_length=255)
     business_unit_id: UUID | None = None
     assigned_date: date | None = None
     removed_date: date | None = None
@@ -402,6 +404,7 @@ class SubscriptionUserAssignmentRead(ReadBaseModel):
     user_name: str
     user_email: str | None
     user_department: str | None
+    user_office_location: str | None
     business_unit_id: UUID | None
     business_unit_name: str | None
     assigned_date: date

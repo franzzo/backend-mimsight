@@ -172,6 +172,9 @@ def _validate_user_assignment_row(
     # ── Optional: user_department ────────────────────────────────────────
     validated["user_department"] = row.get("user_department", "").strip() or None
 
+    # ── Optional: user_office_location ───────────────────────────────────
+    validated["user_office_location"] = row.get("user_office_location", "").strip() or None
+
     # ── Optional: user_business_unit (user's own BU) ─────────────────────
     user_bu_name = row.get("user_business_unit", "").strip()
     if user_bu_name:

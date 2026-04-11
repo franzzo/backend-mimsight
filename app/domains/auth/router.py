@@ -64,6 +64,7 @@ async def me(
         email=user.email,
         full_name=user.full_name,
         job_title=user.job_title,
+        office_location=user.office_location,
         role_name=user.role.role_name,
         assigned_business_units=user.assigned_business_units,
         is_active=user.is_active,

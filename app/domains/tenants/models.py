@@ -170,6 +170,9 @@ class UserAccount(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     job_title: Mapped[str | None] = mapped_column(
         String(255), nullable=True,
     )
+    office_location: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
     role_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("roles.role_id"), nullable=False,
     )

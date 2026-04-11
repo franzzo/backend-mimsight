@@ -440,6 +440,7 @@ async def create_user(
         email=data.email,
         full_name=data.full_name,
         job_title=data.job_title,
+        office_location=data.office_location,
         role_id=data.role_id,
         assigned_business_units=data.assigned_business_units,
         password_hash=hash_password(data.password),
