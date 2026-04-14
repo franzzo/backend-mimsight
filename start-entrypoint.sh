@@ -1,6 +1,7 @@
 #!/bin/bash
 set -e
 
+echo "SERVICE_TYPE='${SERVICE_TYPE}'"
 if [ "$SERVICE_TYPE" = "worker" ]; then
     echo "Starting arq worker..."
     exec arq app.worker.WorkerSettings
