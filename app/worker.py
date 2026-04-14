@@ -540,6 +540,32 @@ async def run_ingestion_load(
 async def startup(ctx: dict) -> None:
     """Worker startup — log initialization."""
     setup_logging()
+
+    # Eagerly import all domain models so SQLAlchemy can configure all mappers
+    # before any task runs. Without this, lazy imports inside task functions
+    # cause "failed to locate a name" errors when a model references another
+    # model that hasn't been imported yet (e.g. Contract → RenewalMilestone).
+    import app.domains.approvals.models  # noqa: F401
+    import app.domains.attestations.models  # noqa: F401
+    import app.domains.benchmarks.models  # noqa: F401
+    import app.domains.budget.models  # noqa: F401
+    import app.domains.contracts.models  # noqa: F401
+    import app.domains.costs.models  # noqa: F401
+    import app.domains.ingestion.models  # noqa: F401
+    import app.domains.negotiation.models  # noqa: F401
+    import app.domains.notifications.models  # noqa: F401
+    import app.domains.overlaps.models  # noqa: F401
+    import app.domains.renewals.models  # noqa: F401
+    import app.domains.reporting.models  # noqa: F401
+    import app.domains.scenarios.models  # noqa: F401
+    import app.domains.taxonomy.models  # noqa: F401
+    import app.domains.tenants.models  # noqa: F401
+    import app.domains.usage.models  # noqa: F401
+    import app.domains.vendors.models  # noqa: F401
+
+    from sqlalchemy.orm import configure_mappers
+    configure_mappers()
+
     logger.info("Worker started")
 
 
