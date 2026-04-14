@@ -18,6 +18,7 @@ from app.core.exceptions import BusinessRuleViolation, EntityNotFound, Ingestion
 from app.core.security import CurrentUser
 from app.domains.contracts.models import Contract, Subscription
 from app.domains.ingestion import repository as repo
+from app.domains.ingestion.dispatch import dispatch_validate, dispatch_load
 from app.domains.ingestion.loaders import (
     load_business_units,
     load_contract_enrichment,
@@ -309,40 +310,7 @@ async def upload_and_validate(
         )
         errors: list[dict]
         try:
-            if template_type == TemplateType.BUSINESS_UNITS:
-                validated_rows, errors = await validate_business_unit_rows(session, rows)
-            elif template_type == TemplateType.SUBSCRIPTIONS:
-                validated_rows, errors = await validate_subscription_rows(session, rows)
-            elif template_type == TemplateType.USAGE_DATA:
-                validated_rows, errors = await validate_usage_data_rows(session, rows)
-            elif template_type == TemplateType.VENDOR_NOTES:
-                validated_rows, errors = await validate_vendor_notes_rows(session, rows)
-            elif template_type == TemplateType.COST_UPDATE:
-                validated_rows, errors = await validate_cost_update_rows(session, rows)
-            elif template_type == TemplateType.USER_ASSIGNMENTS:
-                validated_rows, errors = await validate_user_assignment_rows(session, rows)
-            elif template_type == TemplateType.VENDOR_CONTACTS:
-                validated_rows, errors = await validate_vendor_contact_rows(session, rows)
-            elif template_type == TemplateType.VENDOR_RELATIONSHIP_SCORES:
-                validated_rows, errors = await validate_vendor_relationship_score_rows(session, rows)
-            elif template_type == TemplateType.CONTRACT_ENRICHMENT:
-                validated_rows, errors = await validate_contract_enrichment_rows(session, rows)
-            elif template_type == TemplateType.SUBSCRIPTION_DEPENDENCIES:
-                validated_rows, errors = await validate_subscription_dependency_rows(session, rows)
-            elif template_type == TemplateType.VENDOR_CATALOG:
-                validated_rows, errors = await validate_vendor_catalog_rows(session, rows)
-            elif template_type == TemplateType.PRODUCT_CATALOG:
-                validated_rows, errors = await validate_product_catalog_rows(session, rows)
-            elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
-                validated_rows, errors = await validate_vendor_switching_condition_rows(session, rows)
-            elif template_type == TemplateType.PRODUCT_COVERAGE:
-                validated_rows, errors = await validate_product_coverage_rows(session, rows)
-            elif template_type == TemplateType.PRODUCT_CAPABILITIES:
-                validated_rows, errors = await validate_product_capability_rows(session, rows)
-            elif template_type == TemplateType.PRODUCT_DELIVERY_METHODS:
-                validated_rows, errors = await validate_product_delivery_method_rows(session, rows)
-            else:
-                raise IngestionError(f"Unsupported template type: {template_type.value}")
+            validated_rows, errors = await dispatch_validate(template_type, session, rows)
         except Exception:
             batch.status = IngestionBatchStatus.FAILED
             batch.completed_at = datetime.now(timezone.utc)
@@ -617,61 +585,10 @@ async def load_batch(
     # Loaders accept user_id: UUID to support Phase 4 background job callers.
     user_id = current_user.user_id
 
-    if batch.template_type == TemplateType.BUSINESS_UNITS:
-        bu_rows = [ValidatedBusinessUnitRow(**r) for r in raw_rows_to_load]
-        result = await load_business_units(session, bu_rows, batch, user_id)
-    elif batch.template_type == TemplateType.SUBSCRIPTIONS:
-        sub_rows = [ValidatedSubscriptionRow(**r) for r in raw_rows_to_load]
-        result = await load_subscriptions(
-            session, sub_rows, batch, user_id, merge_rows,
-        )
-    elif batch.template_type == TemplateType.USAGE_DATA:
-        usage_rows = [ValidatedUsageDataRow(**r) for r in raw_rows_to_load]
-        result = await load_usage_data(session, usage_rows, batch, user_id)
-    elif batch.template_type == TemplateType.VENDOR_NOTES:
-        note_rows = [ValidatedVendorNoteRow(**r) for r in raw_rows_to_load]
-        result = await load_vendor_notes(session, note_rows, batch, user_id)
-    elif batch.template_type == TemplateType.COST_UPDATE:
-        cost_rows = [ValidatedCostUpdateRow(**r) for r in raw_rows_to_load]
-        result = await load_cost_updates(session, cost_rows, batch, user_id)
-    elif batch.template_type == TemplateType.USER_ASSIGNMENTS:
-        assign_rows = [ValidatedUserAssignmentRow(**r) for r in raw_rows_to_load]
-        result = await load_user_assignments(session, assign_rows, batch, user_id)
-    elif batch.template_type == TemplateType.VENDOR_CONTACTS:
-        contact_rows = [ValidatedVendorContactRow(**r) for r in raw_rows_to_load]
-        result = await load_vendor_contacts(session, contact_rows, batch, user_id)
-    elif batch.template_type == TemplateType.VENDOR_RELATIONSHIP_SCORES:
-        score_rows = [ValidatedVendorRelationshipScoreRow(**r) for r in raw_rows_to_load]
-        result = await load_vendor_relationship_scores(session, score_rows, batch, user_id)
-    elif batch.template_type == TemplateType.CONTRACT_ENRICHMENT:
-        enrichment_rows = [ValidatedContractEnrichmentRow(**r) for r in raw_rows_to_load]
-        result = await load_contract_enrichment(session, enrichment_rows, batch, user_id)
-    elif batch.template_type == TemplateType.SUBSCRIPTION_DEPENDENCIES:
-        dep_rows = [ValidatedSubscriptionDependencyRow(**r) for r in raw_rows_to_load]
-        result = await load_subscription_dependencies(session, dep_rows, batch, user_id)
-    elif batch.template_type == TemplateType.VENDOR_CATALOG:
-        catalog_rows = [ValidatedVendorCatalogRow(**r) for r in raw_rows_to_load]
-        result = await load_vendor_catalog(session, catalog_rows, batch, user_id)
-    elif batch.template_type == TemplateType.PRODUCT_CATALOG:
-        product_rows = [ValidatedProductCatalogRow(**r) for r in raw_rows_to_load]
-        result = await load_product_catalog(session, product_rows, batch, user_id)
-    elif batch.template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
-        condition_rows = [ValidatedVendorSwitchingConditionRow(**r) for r in raw_rows_to_load]
-        result = await load_vendor_switching_conditions(session, condition_rows, batch, user_id)
-    elif batch.template_type == TemplateType.PRODUCT_COVERAGE:
-        coverage_rows = [ValidatedProductCoverageRow(**r) for r in raw_rows_to_load]
-        result = await load_product_coverage(session, coverage_rows, batch, user_id)
-    elif batch.template_type == TemplateType.PRODUCT_CAPABILITIES:
-        capability_rows = [ValidatedProductCapabilityRow(**r) for r in raw_rows_to_load]
-        result = await load_product_capabilities(session, capability_rows, batch, user_id)
-    elif batch.template_type == TemplateType.PRODUCT_DELIVERY_METHODS:
-        dm_rows = [ValidatedProductDeliveryMethodRow(**r) for r in raw_rows_to_load]
-        result = await load_product_delivery_methods(session, dm_rows, batch, user_id)
-    else:
-        raise IngestionError(
-            f"Loading for template type '{batch.template_type.value}' "
-            f"is not yet implemented"
-        )
+    result = await dispatch_load(
+        batch.template_type, session, raw_rows_to_load, batch, user_id,
+        merge_rows if merge_rows else None,
+    )
 
     # Update batch status.
     # Loaders use template-specific keys (e.g. vendor_contacts_skipped,

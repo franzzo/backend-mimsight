@@ -277,15 +277,11 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
 
     Triggered when total_rows > INGESTION_ASYNC_THRESHOLD.
     Status transitions: UPLOADED → VALIDATING → VALIDATED/FAILED
+    Handles all 16 template types via the shared dispatch_validate function.
     """
+    from app.domains.ingestion.dispatch import dispatch_validate
     from app.domains.ingestion.models import DataIngestionBatch
-    from app.domains.ingestion.validators import (
-        validate_cost_update_rows,
-        validate_subscription_rows,
-        validate_usage_data_rows,
-        validate_vendor_notes_rows,
-    )
-    from app.shared.enums import IngestionBatchStatus, TemplateType
+    from app.shared.enums import IngestionBatchStatus
 
     batch_uuid = UUID(batch_id)
     tenant_id: UUID | None = None
@@ -293,7 +289,7 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
     async with async_session_factory() as session:
         await session.begin()
         try:
-            # 1. Get tenant_id before RLS (requires BYPASSRLS on worker role)
+            # 1. Get tenant_id before RLS (postgres superuser has BYPASSRLS)
             tenant_id = await _get_batch_tenant_id(session, batch_uuid)
 
             # 2. Set RLS context for this transaction
@@ -315,18 +311,10 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
             # 5. Deserialise raw rows stored during upload (pre-validation dicts)
             raw_rows: list[dict] = batch.validated_data or []
 
-            # 6. Run appropriate validator for batch.template_type
-            template_type = batch.template_type
-            if template_type == TemplateType.SUBSCRIPTIONS:
-                validated_rows, errors = await validate_subscription_rows(session, raw_rows)
-            elif template_type == TemplateType.USAGE_DATA:
-                validated_rows, errors = await validate_usage_data_rows(session, raw_rows)
-            elif template_type == TemplateType.VENDOR_NOTES:
-                validated_rows, errors = await validate_vendor_notes_rows(session, raw_rows)
-            elif template_type == TemplateType.COST_UPDATE:
-                validated_rows, errors = await validate_cost_update_rows(session, raw_rows)
-            else:
-                raise ValueError(f"Unsupported template type: {template_type.value}")
+            # 6. Dispatch to the correct validator for all 16 template types
+            validated_rows, errors = await dispatch_validate(
+                batch.template_type, session, raw_rows
+            )
 
             # 7. Update batch with validation results
             successful = len(validated_rows)
@@ -356,20 +344,23 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
 
         except Exception as e:
             await session.rollback()
-            # Re-open session to write sanitised failure status
+            # Guaranteed FAILED write — direct SQL bypasses RLS so this always
+            # succeeds even if tenant_id resolution failed above.
             async with async_session_factory() as err_session:
                 await err_session.begin()
-                if tenant_id:
-                    validated_tid = str(UUID(str(tenant_id)))
-                    await err_session.execute(
-                        text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
-                    )
-                b = await err_session.get(DataIngestionBatch, batch_uuid)
-                if b:
-                    b.status = IngestionBatchStatus.FAILED
-                    b.completed_at = datetime.now(timezone.utc)
-                    # Store sanitised message only — never expose raw stack traces
-                    b.job_error = f"Validation failed: {type(e).__name__}"
+                await err_session.execute(
+                    text("""
+                        UPDATE data_ingestion_batches
+                        SET status = 'FAILED',
+                            completed_at = now(),
+                            job_error    = :error_msg
+                        WHERE batch_id = :batch_id
+                    """),
+                    {
+                        "error_msg": f"Validation failed: {type(e).__name__}",
+                        "batch_id": str(batch_uuid),
+                    },
+                )
                 await err_session.commit()
             logger.exception(
                 "run_ingestion_validation failed",
@@ -390,22 +381,12 @@ async def run_ingestion_load(
     - On retry, rows before job_progress_row are skipped
 
     RLS context is re-applied after every chunk (SET LOCAL is transaction-scoped).
+    Handles all 16 template types via the shared dispatch_load function.
     """
-    from app.domains.ingestion.loaders import (
-        load_cost_updates,
-        load_subscriptions,
-        load_usage_data,
-        load_vendor_notes,
-    )
+    from app.domains.ingestion.dispatch import dispatch_load
     from app.domains.ingestion.models import DataIngestionBatch
-    from app.domains.ingestion.row_models import (
-        ValidatedCostUpdateRow,
-        ValidatedSubscriptionRow,
-        ValidatedUsageDataRow,
-        ValidatedVendorNoteRow,
-    )
     from app.domains.ingestion.service import get_current_alembic_revision
-    from app.shared.enums import IngestionBatchStatus, IngestionMode, TemplateType
+    from app.shared.enums import IngestionBatchStatus
 
     batch_uuid = UUID(batch_id)
     user_uuid = UUID(user_id)
@@ -468,62 +449,33 @@ async def run_ingestion_load(
                     elif resolution == "merge":
                         merge_rows[dup["row_number"]] = dup["existing_subscription_id"]
 
-            # 5. Deserialise validated rows, excluding skipped rows
+            # 5. Filter skipped rows — keep as raw dicts; dispatch_load deserialises
             raw_rows_to_load = [
                 r for r in batch.validated_data if r["row_number"] not in skip_rows
             ]
 
             template_type = batch.template_type
-            if template_type == TemplateType.SUBSCRIPTIONS:
-                all_typed_rows = [ValidatedSubscriptionRow(**r) for r in raw_rows_to_load]
-            elif template_type == TemplateType.USAGE_DATA:
-                all_typed_rows = [ValidatedUsageDataRow(**r) for r in raw_rows_to_load]
-            elif template_type == TemplateType.VENDOR_NOTES:
-                all_typed_rows = [ValidatedVendorNoteRow(**r) for r in raw_rows_to_load]
-            elif template_type == TemplateType.COST_UPDATE:
-                all_typed_rows = [ValidatedCostUpdateRow(**r) for r in raw_rows_to_load]
-            else:
-                raise ValueError(f"Unsupported template type: {template_type.value}")
 
             # 6. Chunk commit pattern — process in 50-row chunks for idempotency
             start_index = batch.job_progress_row or 0
-            total_rows = len(all_typed_rows)
-
-            # Accumulators for result counts across chunks
-            total_contracts_created = 0
-            total_subscriptions_created = 0
-            total_subscriptions_updated = 0
-            total_records_created = 0
-            total_notes_created = 0
-            total_cost_records_created = 0
+            total_rows = len(raw_rows_to_load)
             total_skipped_rows = 0
 
             chunk_start = start_index
             while chunk_start < total_rows:
                 chunk_end = min(chunk_start + CHUNK_SIZE, total_rows)
-                chunk = all_typed_rows[chunk_start:chunk_end]
+                chunk_dicts = raw_rows_to_load[chunk_start:chunk_end]
 
-                # Load this chunk using the existing loaders
-                if template_type == TemplateType.SUBSCRIPTIONS:
-                    chunk_result = await load_subscriptions(
-                        session, chunk, batch, user_uuid, merge_rows  # type: ignore[arg-type]
-                    )
-                    total_contracts_created += chunk_result.get("contracts_created", 0)
-                    total_subscriptions_created += chunk_result.get("subscriptions_created", 0)
-                    total_subscriptions_updated += chunk_result.get("subscriptions_updated", 0)
-                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
-                elif template_type == TemplateType.USAGE_DATA:
-                    chunk_result = await load_usage_data(session, chunk, batch, user_uuid)  # type: ignore[arg-type]
-                    total_records_created += chunk_result.get("records_created", 0)
-                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
-                elif template_type == TemplateType.VENDOR_NOTES:
-                    chunk_result = await load_vendor_notes(session, chunk, batch, user_uuid)  # type: ignore[arg-type]
-                    total_notes_created += chunk_result.get("notes_created", 0)
-                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
-                elif template_type == TemplateType.COST_UPDATE:
-                    chunk_result = await load_cost_updates(session, chunk, batch, user_uuid)  # type: ignore[arg-type]
-                    total_cost_records_created += chunk_result.get("cost_records_created", 0)
-                    total_skipped_rows += chunk_result.get("skipped_rows", 0)
+                # Dispatch to the correct loader for all 16 template types
+                chunk_result = await dispatch_load(
+                    template_type, session, chunk_dicts, batch, user_uuid,
+                    merge_rows if merge_rows else None,
+                )
+                # Accumulate skipped rows using the generic pattern from service.py
+                total_skipped_rows += sum(
+                    v for k, v in chunk_result.items()
+                    if k.endswith("_skipped") and isinstance(v, int)
+                )
 
                 # Update progress and commit this chunk's transaction
                 batch.job_progress_row = chunk_end
@@ -537,7 +489,7 @@ async def run_ingestion_load(
 
                 chunk_start = chunk_end
 
-            # 7. Final status update in its own committed transaction
+            # 7. Final status update
             batch.skipped_rows = total_skipped_rows
             batch.status = (
                 IngestionBatchStatus.PARTIALLY_LOADED
@@ -558,18 +510,23 @@ async def run_ingestion_load(
 
         except Exception as e:
             await session.rollback()
-            # Re-open session to write sanitised failure status
+            # Guaranteed FAILED write — direct SQL bypasses RLS so this always
+            # succeeds even if the session is in a broken state.
             async with async_session_factory() as err_session:
                 await err_session.begin()
                 await err_session.execute(
-                    text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                    text("""
+                        UPDATE data_ingestion_batches
+                        SET status = 'FAILED',
+                            completed_at = now(),
+                            job_error    = :error_msg
+                        WHERE batch_id = :batch_id
+                    """),
+                    {
+                        "error_msg": f"Load failed: {type(e).__name__}",
+                        "batch_id": str(batch_uuid),
+                    },
                 )
-                b = await err_session.get(DataIngestionBatch, batch_uuid)
-                if b:
-                    b.status = IngestionBatchStatus.FAILED
-                    b.completed_at = datetime.now(timezone.utc)
-                    # Sanitised message only — never expose raw stack traces to frontend
-                    b.job_error = f"Load failed: {type(e).__name__}"
                 await err_session.commit()
             logger.exception(
                 "run_ingestion_load failed",
