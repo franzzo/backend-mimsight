@@ -17,8 +17,8 @@ COPY migrations/ ./migrations/
 COPY alembic.ini ./
 
 # Copy startup scripts and mark executable
-COPY start.sh start-worker.sh ./
-RUN chmod +x start.sh start-worker.sh
+COPY start.sh start-worker.sh start-entrypoint.sh ./
+RUN chmod +x start.sh start-worker.sh start-entrypoint.sh
 
 # Activate the virtualenv created by uv
 ENV PATH="/app/.venv/bin:$PATH"
