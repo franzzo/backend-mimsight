@@ -135,6 +135,10 @@ class LoadResult(BaseModel):
     capabilities_created: int = 0
     capabilities_updated: int = 0
     capabilities_skipped: int = 0
+    # Product delivery methods loading
+    delivery_methods_created: int = 0
+    delivery_methods_updated: int = 0
+    delivery_methods_skipped: int = 0
     # Warnings across all loaded rows (informational — rows still loaded)
     warnings_count: int = 0
     # Rows skipped due to dedup or missing subscription
