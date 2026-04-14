@@ -85,20 +85,14 @@ def _is_snake_case(s: str) -> bool:
 
 
 def _is_description_row(row: list[str]) -> bool:
-    """Return True if a row appears to be a template description row rather than data.
+    """Return True if a row is a generated template description row.
 
-    Description rows in our generated templates contain natural-language hints
-    (e.g. "Must match an existing vendor", "YYYY-MM-DD or blank") — the majority
-    of non-empty cells contain at least one space character.  Data rows mostly
-    contain atomic values (dates, enums, numbers, UUIDs) without spaces.
-
-    Threshold: >50% of non-empty cells must contain a space.
+    Every description row produced by generate_template_csv() prefixes each
+    cell with '#' (e.g. '# [REQUIRED] Must match an existing vendor').
+    Checking for any '#'-prefixed cell is unambiguous — no data value will
+    ever legitimately start with '#'.
     """
-    non_empty = [cell.strip() for cell in row if cell.strip()]
-    if not non_empty:
-        return False
-    cells_with_spaces = sum(1 for cell in non_empty if " " in cell)
-    return cells_with_spaces / len(non_empty) > 0.5
+    return any(cell.strip().startswith("#") for cell in row)
 
 
 def _parse_csv(content: bytes) -> list[dict[str, str]]:
