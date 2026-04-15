@@ -30,6 +30,8 @@ from app.domains.renewals.schemas import (
     RiskScoreRead,
     UpcomingContractRead,
 )
+from app.domains.reporting.schemas import DashboardFilters
+from app.domains.reporting.service import _resolve_effective_bu_ids
 from app.domains.tenants.service import get_configuration
 from app.domains.vendors import service as vendor_service
 from app.shared.audit import model_to_dict, write_audit_log
@@ -504,6 +506,7 @@ async def compute_risk_scores(
     within_days: int = 365,
     limit: int = 50,
     offset: int = 0,
+    filters: DashboardFilters | None = None,
 ) -> tuple[list[RiskScoreRead], int]:
     """Compute renewal risk scores for contracts approaching expiry.
 
@@ -516,10 +519,23 @@ async def compute_risk_scores(
 
     All weights are read from TenantConfiguration at runtime.
     """
+    _f = filters or DashboardFilters()
     config = await get_configuration(session, current_user.tenant_id)
 
+    # Resolve effective BU scope (R-ACC-02: user scope ∩ filter narrowing)
+    bu_ids = await _resolve_effective_bu_ids(session, current_user, _f)
+
     contracts, total = await repo.get_contracts_expiring_within(
-        session, days=within_days, limit=limit, offset=offset,
+        session,
+        days=within_days,
+        limit=limit,
+        offset=offset,
+        vendor_id=_f.vendor_id,
+        bu_ids=bu_ids,
+        market_sector=_f.market_sector,
+        search=_f.search,
+        renewal_year=_f.renewal_year,
+        quarter=_f.quarter,
     )
     if not contracts:
         return [], 0

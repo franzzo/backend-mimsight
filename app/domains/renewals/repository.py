@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.contracts.models import (
@@ -248,6 +248,9 @@ async def get_auto_renewal_contracts_needing_notice_alerts(
     return filtered
 
 
+_QUARTER_TO_INT: dict[str, int] = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}
+
+
 async def get_contracts_expiring_within(
     session: AsyncSession,
     *,
@@ -256,18 +259,83 @@ async def get_contracts_expiring_within(
     offset: int = 0,
     sort_by: str | None = None,
     sort_dir: str = "asc",
+    vendor_id: UUID | None = None,
+    bu_ids: list[UUID] | None = None,
+    market_sector: str | None = None,
+    search: str | None = None,
+    renewal_year: int | None = None,
+    quarter: str | None = None,
 ) -> tuple[list[Contract], int]:
-    """Paginated list of contracts expiring within N days."""
+    """Paginated list of contracts expiring within N days.
+
+    Optional dashboard filter params narrow the result set:
+      - vendor_id    : exact match on Contract.vendor_id
+      - bu_ids       : contract must have at least one Subscription in these BUs
+      - market_sector: contract must have at least one Subscription whose
+                       VendorProduct.market_sector matches
+      - search       : vendor name ILIKE match (joins Vendor)
+      - renewal_year : contract_end_date year filter
+      - quarter      : contract_end_date quarter filter (Q1–Q4)
+    """
     today = date.today()
     horizon = today + timedelta(days=days)
-    where_clause = and_(
+    base_where = and_(
         Contract.deleted_at.is_(None),
         Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
         Contract.contract_end_date >= today,
         Contract.contract_end_date <= horizon,
     )
-    base = select(Contract).where(where_clause)
-    count_q = select(func.count()).select_from(Contract).where(where_clause)
+    base = select(Contract).where(base_where)
+    count_q = select(func.count()).select_from(Contract).where(base_where)
+
+    # vendor_id — direct column on Contract
+    if vendor_id is not None:
+        base = base.where(Contract.vendor_id == vendor_id)
+        count_q = count_q.where(Contract.vendor_id == vendor_id)
+
+    # search — join Vendor and filter on name
+    if search is not None:
+        base = base.join(Vendor, Contract.vendor_id == Vendor.vendor_id).where(
+            Vendor.vendor_name.ilike(f"%{search}%")
+        )
+        count_q = count_q.join(Vendor, Contract.vendor_id == Vendor.vendor_id).where(
+            Vendor.vendor_name.ilike(f"%{search}%")
+        )
+
+    # bu_ids — contract must have a subscription in one of the given BUs
+    if bu_ids is not None:
+        bu_exists = exists(
+            select(Subscription.subscription_id).where(
+                Subscription.contract_id == Contract.contract_id,
+                Subscription.business_unit_id.in_(bu_ids),
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        base = base.where(bu_exists)
+        count_q = count_q.where(bu_exists)
+
+    # market_sector — contract must have a subscription whose product is in this sector
+    if market_sector is not None:
+        ms_exists = exists(
+            select(Subscription.subscription_id)
+            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            .where(
+                Subscription.contract_id == Contract.contract_id,
+                VendorProduct.market_sector == market_sector,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        base = base.where(ms_exists)
+        count_q = count_q.where(ms_exists)
+
+    # renewal_year / quarter — extract from contract_end_date
+    if renewal_year is not None:
+        base = base.where(func.extract("year", Contract.contract_end_date) == renewal_year)
+        count_q = count_q.where(func.extract("year", Contract.contract_end_date) == renewal_year)
+    if quarter is not None:
+        q_int = _QUARTER_TO_INT[quarter]
+        base = base.where(func.extract("quarter", Contract.contract_end_date) == q_int)
+        count_q = count_q.where(func.extract("quarter", Contract.contract_end_date) == q_int)
 
     total = (await session.execute(count_q)).scalar_one()
     result = await session.execute(
