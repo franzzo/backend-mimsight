@@ -145,8 +145,11 @@ async def get_total_active_subscriptions(
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
     q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
     if market_sector is not None:
-        q = q.join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-        q = q.where(VendorProduct.market_sector == market_sector)
+        q = q.where(Subscription.product_id.in_(
+            select(VendorProduct.product_id)
+            .join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+            .where(Vendor.market_sector == market_sector)
+        ))
     result = await session.execute(q)
     return result.scalar_one()
 
@@ -187,8 +190,11 @@ async def get_total_annual_spend(
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
     q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
     if market_sector is not None:
-        q = q.join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-        q = q.where(VendorProduct.market_sector == market_sector)
+        q = q.where(Subscription.product_id.in_(
+            select(VendorProduct.product_id)
+            .join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+            .where(Vendor.market_sector == market_sector)
+        ))
     result = await session.execute(q)
     return result.scalar_one()
 
@@ -360,7 +366,11 @@ async def get_spend_by_commodity_category(
     if bu_ids is not None:
         sub_cat = sub_cat.where(Subscription.business_unit_id.in_(bu_ids))
     if market_sector is not None:
-        sub_cat = sub_cat.where(VendorProduct.market_sector == market_sector)
+        sub_cat = sub_cat.where(Subscription.product_id.in_(
+            select(VendorProduct.product_id)
+            .join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+            .where(Vendor.market_sector == market_sector)
+        ))
     # VendorProduct already joined above; Contract/Vendor not yet.
     sub_cat = _apply_vendor_search(sub_cat, vendor_id=vendor_id, search=search)
     sub_cat = sub_cat.distinct().subquery()
@@ -433,8 +443,11 @@ async def get_average_cost_per_subscription(
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
     q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
     if market_sector is not None:
-        q = q.join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-        q = q.where(VendorProduct.market_sector == market_sector)
+        q = q.where(Subscription.product_id.in_(
+            select(VendorProduct.product_id)
+            .join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+            .where(Vendor.market_sector == market_sector)
+        ))
     result = await session.execute(q)
     return result.scalar_one()
 
