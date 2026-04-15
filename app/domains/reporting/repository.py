@@ -32,6 +32,46 @@ from app.domains.vendors.models import Vendor, VendorProduct, ProductCommodityCo
 from app.shared.enums import AlertStatus, ScenarioActionType
 
 
+# ─── Filter Helpers ──────────────────────────────────────────────────────────
+
+_QUARTER_TO_INT: dict[str, int] = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}
+
+
+def _apply_vendor_search(
+    q,
+    *,
+    vendor_id: "UUID | None",
+    search: "str | None",
+    contract_joined: bool = False,
+    vendor_joined: bool = False,
+):
+    """Append vendor_id / search filters to a Subscription-anchored SELECT.
+
+    ``contract_joined`` / ``vendor_joined`` — set True when the query already
+    carries a JOIN to Contract / Vendor so the helper doesn't emit a duplicate.
+    """
+    if vendor_id is None and search is None:
+        return q
+    if not contract_joined:
+        q = q.join(Contract, Subscription.contract_id == Contract.contract_id)
+    if vendor_id is not None:
+        q = q.where(Contract.vendor_id == vendor_id)
+    if search is not None:
+        if not vendor_joined:
+            q = q.join(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        q = q.where(Vendor.vendor_name.ilike(f"%{search}%"))
+    return q
+
+
+def _apply_year_quarter(q, date_col, *, year: "int | None", quarter: "str | None"):
+    """Append year / quarter extract-conditions to any date column."""
+    if year is not None:
+        q = q.where(func.extract("year", date_col) == year)
+    if quarter is not None:
+        q = q.where(func.extract("quarter", date_col) == _QUARTER_TO_INT[quarter])
+    return q
+
+
 # ─── FX Rate Helper ──────────────────────────────────────────────────────────
 
 
@@ -90,7 +130,12 @@ def _normalised_cost_expr(fx_rates_subquery, cost_column=None):
 
 
 async def get_total_active_subscriptions(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
+    market_sector: str | None = None,
 ) -> int:
     q = select(func.count()).select_from(Subscription).where(
         Subscription.deleted_at.is_(None),
@@ -98,6 +143,10 @@ async def get_total_active_subscriptions(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
+    if market_sector is not None:
+        q = q.join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        q = q.where(VendorProduct.market_sector == market_sector)
     result = await session.execute(q)
     return result.scalar_one()
 
@@ -108,6 +157,9 @@ async def get_total_annual_spend(
     bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
+    market_sector: str | None = None,
 ) -> Decimal:
     """Return total annual spend, optionally FX-normalised to reporting_currency.
 
@@ -133,12 +185,20 @@ async def get_total_annual_spend(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
+    if market_sector is not None:
+        q = q.join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        q = q.where(VendorProduct.market_sector == market_sector)
     result = await session.execute(q)
     return result.scalar_one()
 
 
 async def get_vendor_count(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
 ) -> int:
     """Count distinct vendors with active subscriptions.
 
@@ -157,6 +217,10 @@ async def get_vendor_count(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    # Contract already joined above; only Vendor join needed for search.
+    q = _apply_vendor_search(
+        q, vendor_id=vendor_id, search=search, contract_joined=True,
+    )
     result = await session.execute(q)
     return result.scalar_one()
 
@@ -167,6 +231,8 @@ async def get_spend_by_vendor(
     bu_ids: list[UUID] | None = None,
     reporting_currency: str,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
 ) -> list[tuple]:
     """Return (vendor_id, vendor_name, total_annual_cost, subscription_count)
     ordered by total desc. Returns all vendors; caller truncates to top 10 + other.
@@ -195,6 +261,11 @@ async def get_spend_by_vendor(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    # Contract and Vendor already joined above.
+    q = _apply_vendor_search(
+        q, vendor_id=vendor_id, search=search,
+        contract_joined=True, vendor_joined=True,
+    )
     result = await session.execute(q)
     return list(result.all())
 
@@ -205,6 +276,8 @@ async def get_spend_by_business_unit(
     bu_ids: list[UUID] | None = None,
     reporting_currency: str,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
 ) -> list[tuple]:
     """Return (business_unit_id, unit_name, total_annual_cost).
 
@@ -229,6 +302,7 @@ async def get_spend_by_business_unit(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
     result = await session.execute(q)
     return list(result.all())
 
@@ -239,6 +313,9 @@ async def get_spend_by_commodity_category(
     bu_ids: list[UUID] | None = None,
     reporting_currency: str,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
+    market_sector: str | None = None,
 ) -> list[tuple]:
     """Return (category_name, total_annual_cost, subscription_count).
 
@@ -282,6 +359,10 @@ async def get_spend_by_commodity_category(
     )
     if bu_ids is not None:
         sub_cat = sub_cat.where(Subscription.business_unit_id.in_(bu_ids))
+    if market_sector is not None:
+        sub_cat = sub_cat.where(VendorProduct.market_sector == market_sector)
+    # VendorProduct already joined above; Contract/Vendor not yet.
+    sub_cat = _apply_vendor_search(sub_cat, vendor_id=vendor_id, search=search)
     sub_cat = sub_cat.distinct().subquery()
 
     # NEW-18 fix: use explicit count(subscription_id) instead of ambiguous count(*)
@@ -299,7 +380,11 @@ async def get_spend_by_commodity_category(
 
 
 async def get_subscription_count_by_status(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
 ) -> list[tuple]:
     """Return (status, count)."""
     q = (
@@ -313,6 +398,7 @@ async def get_subscription_count_by_status(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
     result = await session.execute(q)
     return list(result.all())
 
@@ -323,6 +409,9 @@ async def get_average_cost_per_subscription(
     bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
+    market_sector: str | None = None,
 ) -> Decimal:
     """BUG-2 fix: when reporting_currency is provided, costs are FX-normalised."""
     if reporting_currency:
@@ -342,6 +431,10 @@ async def get_average_cost_per_subscription(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=search)
+    if market_sector is not None:
+        q = q.join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        q = q.where(VendorProduct.market_sector == market_sector)
     result = await session.execute(q)
     return result.scalar_one()
 
@@ -350,9 +443,15 @@ async def get_average_cost_per_subscription(
 
 
 async def get_contracts_expiring_by_month(
-    session: AsyncSession, months: int = 12, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    months: int = 12,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    year: int | None = None,
+    quarter: str | None = None,
 ) -> list[tuple]:
     """Return (month_str, contract_count, total_value_at_risk) for the next N months.
 
@@ -364,6 +463,27 @@ async def get_contracts_expiring_by_month(
 
     today = date.today()
     horizon = today + relativedelta(months=months)
+
+    # Build date-range conditions.  When a specific year is requested we scope
+    # to that calendar year (ignoring the rolling-window default) so the user
+    # can navigate to any historical or future renewal year.
+    if year is not None:
+        date_conditions: list = [
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+            func.extract("year", Contract.contract_end_date) == year,
+        ]
+    else:
+        date_conditions = [
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
+            Contract.contract_end_date >= today,
+            Contract.contract_end_date <= horizon,
+        ]
+    if quarter is not None:
+        date_conditions.append(
+            func.extract("quarter", Contract.contract_end_date) == _QUARTER_TO_INT[quarter]
+        )
 
     # Use a SQL literal for the date format so that SELECT, GROUP BY, and
     # ORDER BY reference the same expression (avoids asyncpg bind-parameter
@@ -383,12 +503,7 @@ async def get_contracts_expiring_by_month(
                 value_expr.label("value"),
             )
             .outerjoin(fx, Contract.currency_code == fx.c.from_currency)
-            .where(
-                Contract.deleted_at.is_(None),
-                Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
-                Contract.contract_end_date >= today,
-                Contract.contract_end_date <= horizon,
-            )
+            .where(*date_conditions)
         )
     else:
         q = (
@@ -397,12 +512,7 @@ async def get_contracts_expiring_by_month(
                 func.count(Contract.contract_id.distinct()).label("cnt"),
                 func.coalesce(func.sum(Contract.annual_contract_value), 0).label("value"),
             )
-            .where(
-                Contract.deleted_at.is_(None),
-                Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
-                Contract.contract_end_date >= today,
-                Contract.contract_end_date <= horizon,
-            )
+            .where(*date_conditions)
         )
     if bu_ids is not None:
         # BUG-1 fix: use IN subquery instead of JOIN to avoid duplicating
@@ -414,13 +524,18 @@ async def get_contracts_expiring_by_month(
                 Subscription.deleted_at.is_(None),
             )
         ))
+    if vendor_id is not None:
+        q = q.where(Contract.vendor_id == vendor_id)
     q = q.group_by(month_expr).order_by(month_expr)
     result = await session.execute(q)
     return list(result.all())
 
 
 async def get_notice_deadline_counts(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
 ) -> tuple[int, int, int]:
     """Return (count_30d, count_60d, count_90d) for notice deadlines."""
     today = date.today()
@@ -445,6 +560,8 @@ async def get_notice_deadline_counts(
                 Subscription.business_unit_id.in_(bu_ids),
                 Subscription.deleted_at.is_(None),
             )
+        if vendor_id is not None:
+            q = q.where(Contract.vendor_id == vendor_id)
         result = await session.execute(q)
         return result.scalar_one()
 
@@ -452,7 +569,10 @@ async def get_notice_deadline_counts(
 
 
 async def get_auto_renewing_requiring_action(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
 ) -> int:
     """Count auto-renewal contracts with notice deadline within 30 days
     and no ACTIONED milestone.
@@ -488,12 +608,17 @@ async def get_auto_renewing_requiring_action(
             Subscription.business_unit_id.in_(bu_ids),
             Subscription.deleted_at.is_(None),
         )
+    if vendor_id is not None:
+        q = q.where(Contract.vendor_id == vendor_id)
     result = await session.execute(q)
     return result.scalar_one()
 
 
 async def get_contracts_by_risk_category(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
 ) -> list[tuple]:
     """Return (risk_level, count).
 
@@ -533,6 +658,8 @@ async def get_contracts_by_risk_category(
             Subscription.business_unit_id.in_(bu_ids),
             Subscription.deleted_at.is_(None),
         )
+    if vendor_id is not None:
+        q = q.where(Contract.vendor_id == vendor_id)
     q = (
         q.group_by(literal_column("risk_level"))
         .order_by(literal_column("cnt").desc())
@@ -545,7 +672,10 @@ async def get_contracts_by_risk_category(
 
 
 async def get_overall_utilisation_rate(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
 ) -> Decimal:
     """Cost-weighted average utilisation: SUM(util_pct * annual_cost) / SUM(annual_cost).
 
@@ -598,14 +728,19 @@ async def get_overall_utilisation_rate(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     result = await session.execute(q)
     return result.scalar_one()
 
 
 async def get_under_utilised_summary(
-    session: AsyncSession, threshold_pct: int, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    threshold_pct: int,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
 ) -> tuple[int, Decimal]:
     """Return (count, total_waste_cost) for under-utilised subscriptions.
 
@@ -677,15 +812,20 @@ async def get_under_utilised_summary(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     result = await session.execute(q)
     row = result.one()
     return row[0], row[1]
 
 
 async def get_dormant_summary(
-    session: AsyncSession, dormant_months: int, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    dormant_months: int,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
 ) -> tuple[int, Decimal]:
     """Return (count, total_cost) for dormant subscriptions (no usage in N months).
 
@@ -734,13 +874,18 @@ async def get_dormant_summary(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     result = await session.execute(q)
     row = result.one()
     return row[0], row[1]
 
 
 async def get_utilisation_by_vendor(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
 ) -> list[tuple]:
     """Return (vendor_name, avg_utilisation_pct, subscription_count).
 
@@ -789,12 +934,20 @@ async def get_utilisation_by_vendor(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    # Contract and Vendor already joined above.
+    q = _apply_vendor_search(
+        q, vendor_id=vendor_id, search=search,
+        contract_joined=True, vendor_joined=True,
+    )
     result = await session.execute(q)
     return list(result.all())
 
 
 async def get_utilisation_by_bu(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
 ) -> list[tuple]:
     """Return (unit_name, avg_utilisation_pct, subscription_count).
 
@@ -842,6 +995,7 @@ async def get_utilisation_by_bu(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     result = await session.execute(q)
     return list(result.all())
 
@@ -850,9 +1004,15 @@ async def get_utilisation_by_bu(
 
 
 async def get_quarterly_spend_trend(
-    session: AsyncSession, quarters: int = 4, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    quarters: int = 4,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    year: int | None = None,
+    quarter: str | None = None,
 ) -> list[tuple]:
     """Return (quarter_str, total_spend) from cost history for the last N quarters.
 
@@ -905,15 +1065,23 @@ async def get_quarterly_spend_trend(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
+    q = _apply_year_quarter(q, SubscriptionCostHistory.period_start, year=year, quarter=quarter)
     q = q.group_by(quarter_trunc).order_by(quarter_trunc)
     result = await session.execute(q)
     return list(result.all())
 
 
 async def get_vendor_spend_by_quarter(
-    session: AsyncSession, quarters: int = 4, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    quarters: int = 4,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    year: int | None = None,
+    quarter: str | None = None,
 ) -> list[tuple]:
     """Return (vendor_name, quarter_str, total_spend).
 
@@ -969,6 +1137,12 @@ async def get_vendor_spend_by_quarter(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    # Contract and Vendor already joined above.
+    q = _apply_vendor_search(
+        q, vendor_id=vendor_id, search=None,
+        contract_joined=True, vendor_joined=True,
+    )
+    q = _apply_year_quarter(q, SubscriptionCostHistory.period_start, year=year, quarter=quarter)
     q = (
         q.group_by(Vendor.vendor_name, quarter_trunc)
         .order_by(Vendor.vendor_name, quarter_trunc)
@@ -978,9 +1152,12 @@ async def get_vendor_spend_by_quarter(
 
 
 async def get_avg_seat_cost_by_vendor(
-    session: AsyncSession, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
 ) -> list[tuple]:
     """Return (vendor_name, avg_cost_per_seat).
 
@@ -1026,13 +1203,24 @@ async def get_avg_seat_cost_by_vendor(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    # Contract and Vendor already joined above.
+    q = _apply_vendor_search(
+        q, vendor_id=vendor_id, search=None,
+        contract_joined=True, vendor_joined=True,
+    )
     q = q.group_by(Vendor.vendor_name).order_by(text("avg_seat_cost DESC"))
     result = await session.execute(q)
     return list(result.all())
 
 
 async def get_cost_escalation_trend(
-    session: AsyncSession, quarters: int = 4, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    quarters: int = 4,
+    *,
+    bu_ids: list[UUID] | None = None,
+    vendor_id: UUID | None = None,
+    year: int | None = None,
+    quarter: str | None = None,
 ) -> list[tuple]:
     """Return (quarter_str, avg_change_pct) from cost history for the last N quarters.
 
@@ -1064,15 +1252,20 @@ async def get_cost_escalation_trend(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
+    q = _apply_year_quarter(q, SubscriptionCostHistory.period_start, year=year, quarter=quarter)
     q = q.group_by(quarter_trunc).order_by(quarter_trunc)
     result = await session.execute(q)
     return list(result.all())
 
 
 async def get_fx_impact_summary(
-    session: AsyncSession, reporting_currency: str,
-    *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    reporting_currency: str,
+    *,
+    bu_ids: list[UUID] | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
 ) -> tuple[Decimal, Decimal]:
     """Return (total_original_cost, total_normalised_cost).
 
@@ -1099,6 +1292,7 @@ async def get_fx_impact_summary(
     )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     result = await session.execute(q)
     currency_totals = list(result.all())
 
@@ -1197,9 +1391,13 @@ async def get_total_overlap_savings(
 
 
 async def get_dormant_savings(
-    session: AsyncSession, dormant_months: int, *, bu_ids: list[UUID] | None = None,
+    session: AsyncSession,
+    dormant_months: int,
+    *,
+    bu_ids: list[UUID] | None = None,
     reporting_currency: str | None = None,
     tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
 ) -> Decimal:
     """Return total annual cost of dormant subscriptions (= potential savings).
 
@@ -1237,6 +1435,7 @@ async def get_dormant_savings(
         )
     if bu_ids is not None:
         q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     result = await session.execute(q)
     return result.scalar_one()
 

@@ -7,7 +7,7 @@ within a tenant when users have different business-unit restrictions (R-ACC-02).
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.domains.reporting import service
 from app.domains.reporting.schemas import (
     DashboardCostsRead,
+    DashboardFilters,
     DashboardOptimisationRead,
     DashboardOverviewRead,
     DashboardRenewalsRead,
@@ -28,6 +29,19 @@ from app.domains.reporting.schemas import (
 )
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+
+
+def _filter_cache_scope(bu_scope_hash: str, filters: DashboardFilters) -> str:
+    """Combine the BU scope hash with a short hash of any active filters.
+
+    Unfiltered requests keep the legacy ``<bu_scope_hash>:nofilter`` suffix so
+    their cache entries are unchanged.  Filtered requests get a distinct bucket
+    per unique filter combination, preventing stale cross-filter cache hits.
+    """
+    filter_hash = cache.compute_filter_hash(
+        filters.model_dump(exclude_none=True)
+    )
+    return f"{bu_scope_hash}:{filter_hash}"
 report_router = APIRouter(prefix="/reports", tags=["reports"])
 admin_router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -45,90 +59,144 @@ async def _resolve_bu_scope_hash(
 
 @dashboard_router.get("/overview", response_model=DashboardOverviewRead)
 async def get_dashboard_overview(
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    market_sector: str | None = Query(default=None),
+    office_location: str | None = Query(default=None),
+    search: str | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """FR-02: Aggregated subscription overview — total spend, vendor distribution,
     subscription counts, commodity category breakdown."""
+    filters = DashboardFilters(
+        business_unit_id=business_unit_id, vendor_id=vendor_id,
+        market_sector=market_sector, office_location=office_location, search=search,
+    )
     scope_hash = await _resolve_bu_scope_hash(session, current_user)
-    cached_data = await cache.get_cached(current_user.tenant_id, "overview", scope_hash)
+    cache_scope = _filter_cache_scope(scope_hash, filters)
+    cached_data = await cache.get_cached(current_user.tenant_id, "overview", cache_scope)
     if cached_data:
         return DashboardOverviewRead(**cached_data)
-    result = await service.get_dashboard_overview(session, current_user)
+    result = await service.get_dashboard_overview(session, current_user, filters)
     await cache.set_cached(
-        current_user.tenant_id, "overview", result.model_dump(mode="json"), scope_hash,
+        current_user.tenant_id, "overview", result.model_dump(mode="json"), cache_scope,
     )
     return result
 
 
 @dashboard_router.get("/renewals", response_model=DashboardRenewalsRead)
 async def get_dashboard_renewals(
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    market_sector: str | None = Query(default=None),
+    office_location: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    renewal_year: int | None = Query(default=None, ge=2000, le=2100),
+    quarter: str | None = Query(default=None, pattern="^Q[1-4]$"),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Renewal timeline view — contracts expiring by month, risk categories,
     notice deadlines, auto-renewing contracts requiring action."""
+    filters = DashboardFilters(
+        business_unit_id=business_unit_id, vendor_id=vendor_id,
+        market_sector=market_sector, office_location=office_location,
+        search=search, renewal_year=renewal_year, quarter=quarter,
+    )
     scope_hash = await _resolve_bu_scope_hash(session, current_user)
-    cached_data = await cache.get_cached(current_user.tenant_id, "renewals", scope_hash)
+    cache_scope = _filter_cache_scope(scope_hash, filters)
+    cached_data = await cache.get_cached(current_user.tenant_id, "renewals", cache_scope)
     if cached_data:
         return DashboardRenewalsRead(**cached_data)
-    result = await service.get_dashboard_renewals(session, current_user)
+    result = await service.get_dashboard_renewals(session, current_user, filters)
     await cache.set_cached(
-        current_user.tenant_id, "renewals", result.model_dump(mode="json"), scope_hash,
+        current_user.tenant_id, "renewals", result.model_dump(mode="json"), cache_scope,
     )
     return result
 
 
 @dashboard_router.get("/usage", response_model=DashboardUsageRead)
 async def get_dashboard_usage(
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    market_sector: str | None = Query(default=None),
+    office_location: str | None = Query(default=None),
+    search: str | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """FR-10: Utilisation summary — overall rate, under-utilised and dormant
     subscriptions, utilisation by vendor and business unit."""
+    filters = DashboardFilters(
+        business_unit_id=business_unit_id, vendor_id=vendor_id,
+        market_sector=market_sector, office_location=office_location, search=search,
+    )
     scope_hash = await _resolve_bu_scope_hash(session, current_user)
-    cached_data = await cache.get_cached(current_user.tenant_id, "usage", scope_hash)
+    cache_scope = _filter_cache_scope(scope_hash, filters)
+    cached_data = await cache.get_cached(current_user.tenant_id, "usage", cache_scope)
     if cached_data:
         return DashboardUsageRead(**cached_data)
-    result = await service.get_dashboard_usage(session, current_user)
+    result = await service.get_dashboard_usage(session, current_user, filters)
     await cache.set_cached(
-        current_user.tenant_id, "usage", result.model_dump(mode="json"), scope_hash,
+        current_user.tenant_id, "usage", result.model_dump(mode="json"), cache_scope,
     )
     return result
 
 
 @dashboard_router.get("/costs", response_model=DashboardCostsRead)
 async def get_dashboard_costs(
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    office_location: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    renewal_year: int | None = Query(default=None, ge=2000, le=2100),
+    quarter: str | None = Query(default=None, pattern="^Q[1-4]$"),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """FR-11: Cost analysis — spend trends, vendor spend over time,
     average cost per seat, FX impact."""
+    filters = DashboardFilters(
+        business_unit_id=business_unit_id, vendor_id=vendor_id,
+        office_location=office_location, search=search,
+        renewal_year=renewal_year, quarter=quarter,
+    )
     scope_hash = await _resolve_bu_scope_hash(session, current_user)
-    cached_data = await cache.get_cached(current_user.tenant_id, "costs", scope_hash)
+    cache_scope = _filter_cache_scope(scope_hash, filters)
+    cached_data = await cache.get_cached(current_user.tenant_id, "costs", cache_scope)
     if cached_data:
         return DashboardCostsRead(**cached_data)
-    result = await service.get_dashboard_costs(session, current_user)
+    result = await service.get_dashboard_costs(session, current_user, filters)
     await cache.set_cached(
-        current_user.tenant_id, "costs", result.model_dump(mode="json"), scope_hash,
+        current_user.tenant_id, "costs", result.model_dump(mode="json"), cache_scope,
     )
     return result
 
 
 @dashboard_router.get("/optimisation", response_model=DashboardOptimisationRead)
 async def get_dashboard_optimisation(
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    office_location: str | None = Query(default=None),
+    search: str | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Optimisation opportunity summary — identified savings, savings by type,
     active scenarios, optimisation opportunity percentage."""
+    filters = DashboardFilters(
+        business_unit_id=business_unit_id, vendor_id=vendor_id,
+        office_location=office_location, search=search,
+    )
     scope_hash = await _resolve_bu_scope_hash(session, current_user)
-    cached_data = await cache.get_cached(current_user.tenant_id, "optimisation", scope_hash)
+    cache_scope = _filter_cache_scope(scope_hash, filters)
+    cached_data = await cache.get_cached(current_user.tenant_id, "optimisation", cache_scope)
     if cached_data:
         return DashboardOptimisationRead(**cached_data)
-    result = await service.get_dashboard_optimisation(session, current_user)
+    result = await service.get_dashboard_optimisation(session, current_user, filters)
     await cache.set_cached(
-        current_user.tenant_id, "optimisation", result.model_dump(mode="json"), scope_hash,
+        current_user.tenant_id, "optimisation", result.model_dump(mode="json"), cache_scope,
     )
     return result
 

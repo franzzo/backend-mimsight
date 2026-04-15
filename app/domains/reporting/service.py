@@ -29,6 +29,7 @@ from app.core.security import CurrentUser
 from app.domains.reporting import repository as repo
 from app.domains.reporting.models import ReportExport
 from app.domains.reporting.schemas import (
+    DashboardFilters,
     CostEscalationItem,
     DashboardCostsRead,
     DashboardOptimisationRead,
@@ -68,7 +69,7 @@ _jinja_env = Environment(
 )
 
 
-# ─── BU scoping helper ──────────────────────────────────────────────────────
+# ─── BU scoping helpers ─────────────────────────────────────────────────────
 
 
 async def _resolve_bu_ids(
@@ -85,29 +86,114 @@ async def _resolve_bu_ids(
     return None
 
 
+async def _resolve_effective_bu_ids(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    filters: DashboardFilters,
+) -> list[UUID] | None:
+    """Resolve the effective BU scope combining user access + dashboard filters.
+
+    The user's assigned-BU scope (R-ACC-02) is always the outer boundary.
+    Dashboard filter params can only narrow it further — never widen.
+
+    Priority / intersection logic
+    ─────────────────────────────
+    1. ``filters.business_unit_id`` → single-BU restriction.
+    2. ``filters.office_location``  → resolved to BU IDs of users at that
+       office, then intersected with the result of step 1 (if set).
+    3. Both narrowing sets are intersected with the user's own BU scope.
+
+    Returns
+    -------
+    None        – user is unrestricted AND no BU filter was applied.
+    list[UUID]  – the effective set of BU IDs to filter on (may be empty
+                  when the user's scope and the filter have no overlap, which
+                  correctly produces zero results in all repo queries).
+    """
+    user_bu_ids = await _resolve_bu_ids(session, current_user)
+
+    # Collect any filter-driven narrowing IDs
+    narrowing: list[UUID] | None = None
+
+    if filters.business_unit_id is not None:
+        narrowing = [filters.business_unit_id]
+
+    if filters.office_location is not None:
+        from sqlalchemy import select as sa_select
+        from app.domains.tenants.models import UserAccount
+
+        rows = await session.execute(
+            sa_select(UserAccount.assigned_business_units).where(
+                UserAccount.office_location == filters.office_location,
+                UserAccount.tenant_id == current_user.tenant_id,
+                UserAccount.deleted_at.is_(None),
+                UserAccount.assigned_business_units.isnot(None),
+            )
+        )
+        office_bu_ids: list[UUID] = []
+        for row in rows.scalars().all():
+            if row:
+                office_bu_ids.extend(row)
+        # Deduplicate while preserving order
+        seen: set[UUID] = set()
+        unique_office_bu_ids = [
+            bid for bid in office_bu_ids
+            if not (bid in seen or seen.add(bid))  # type: ignore[func-returns-value]
+        ]
+
+        if narrowing is not None:
+            narrowing_set = set(narrowing)
+            narrowing = [bid for bid in unique_office_bu_ids if bid in narrowing_set]
+        else:
+            narrowing = unique_office_bu_ids
+
+    # No filter narrowing — return user's own scope unchanged
+    if narrowing is None:
+        return user_bu_ids
+
+    # User is unrestricted; apply filter narrowing directly
+    if user_bu_ids is None:
+        return narrowing or None
+
+    # Intersection: only IDs present in both the user's scope and the filter
+    user_scope = set(user_bu_ids)
+    return [bid for bid in narrowing if bid in user_scope] or []
+
+
 # ─── Overview Dashboard ──────────────────────────────────────────────────────
 
 
 async def get_dashboard_overview(
-    session: AsyncSession, current_user: CurrentUser
+    session: AsyncSession,
+    current_user: CurrentUser,
+    filters: DashboardFilters | None = None,
 ) -> DashboardOverviewRead:
+    _f = filters or DashboardFilters()
     tenant = await get_tenant(session, current_user.tenant_id)
-    bu_ids = await _resolve_bu_ids(session, current_user)
+    bu_ids = await _resolve_effective_bu_ids(session, current_user, _f)
 
     rc = tenant.reporting_currency
     tid = current_user.tenant_id
-    total_active = await repo.get_total_active_subscriptions(session, bu_ids=bu_ids)
+    total_active = await repo.get_total_active_subscriptions(
+        session, bu_ids=bu_ids,
+        vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
+    )
     total_spend = await repo.get_total_annual_spend(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
     )
-    vendor_count = await repo.get_vendor_count(session, bu_ids=bu_ids)
+    vendor_count = await repo.get_vendor_count(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id, search=_f.search,
+    )
     avg_cost = await repo.get_average_cost_per_subscription(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
     )
 
     # Spend by vendor — top 10 + "other"
     vendor_rows = await repo.get_spend_by_vendor(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, search=_f.search,
     )
     spend_by_vendor: list[SpendByVendorItem] = []
     other_cost = Decimal("0")
@@ -134,6 +220,7 @@ async def get_dashboard_overview(
     # Spend by BU
     bu_rows = await repo.get_spend_by_business_unit(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, search=_f.search,
     )
     spend_by_bu = [
         SpendByBUItem(
@@ -145,6 +232,7 @@ async def get_dashboard_overview(
     # Spend by commodity category
     cat_rows = await repo.get_spend_by_commodity_category(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
     )
     spend_by_cat = [
         SpendByCategoryItem(
@@ -154,7 +242,9 @@ async def get_dashboard_overview(
     ]
 
     # Count by status
-    status_rows = await repo.get_subscription_count_by_status(session, bu_ids=bu_ids)
+    status_rows = await repo.get_subscription_count_by_status(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id, search=_f.search,
+    )
     count_by_status = [
         SubscriptionCountByStatus(
             status=r[0].value if hasattr(r[0], "value") else str(r[0]),
@@ -180,16 +270,20 @@ async def get_dashboard_overview(
 
 
 async def get_dashboard_renewals(
-    session: AsyncSession, current_user: CurrentUser
+    session: AsyncSession,
+    current_user: CurrentUser,
+    filters: DashboardFilters | None = None,
 ) -> DashboardRenewalsRead:
+    _f = filters or DashboardFilters()
     tenant = await get_tenant(session, current_user.tenant_id)
-    bu_ids = await _resolve_bu_ids(session, current_user)
+    bu_ids = await _resolve_effective_bu_ids(session, current_user, _f)
     rc = tenant.reporting_currency
     tid = current_user.tenant_id
 
     expiry_rows = await repo.get_contracts_expiring_by_month(
         session, months=12, bu_ids=bu_ids,
         reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, year=_f.renewal_year, quarter=_f.quarter,
     )
     expiring_by_month = [
         ExpiryByMonthItem(
@@ -198,14 +292,20 @@ async def get_dashboard_renewals(
         for r in expiry_rows
     ]
 
-    risk_rows = await repo.get_contracts_by_risk_category(session, bu_ids=bu_ids)
+    risk_rows = await repo.get_contracts_by_risk_category(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id,
+    )
     risk_counts = [
         RiskCategoryCount(risk_level=r[0], count=r[1])
         for r in risk_rows
     ]
 
-    nd_30, nd_60, nd_90 = await repo.get_notice_deadline_counts(session, bu_ids=bu_ids)
-    auto_action = await repo.get_auto_renewing_requiring_action(session, bu_ids=bu_ids)
+    nd_30, nd_60, nd_90 = await repo.get_notice_deadline_counts(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id,
+    )
+    auto_action = await repo.get_auto_renewing_requiring_action(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id,
+    )
 
     return DashboardRenewalsRead(
         expiring_by_month=expiring_by_month,
@@ -222,25 +322,32 @@ async def get_dashboard_renewals(
 
 
 async def get_dashboard_usage(
-    session: AsyncSession, current_user: CurrentUser
+    session: AsyncSession,
+    current_user: CurrentUser,
+    filters: DashboardFilters | None = None,
 ) -> DashboardUsageRead:
+    _f = filters or DashboardFilters()
     tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
-    bu_ids = await _resolve_bu_ids(session, current_user)
+    bu_ids = await _resolve_effective_bu_ids(session, current_user, _f)
     rc = tenant.reporting_currency
     tid = current_user.tenant_id
 
-    overall_rate = await repo.get_overall_utilisation_rate(session, bu_ids=bu_ids)
+    overall_rate = await repo.get_overall_utilisation_rate(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id,
+    )
     under_count, waste_cost = await repo.get_under_utilised_summary(
         session, config.under_utilised_threshold_pct, bu_ids=bu_ids,
-        reporting_currency=rc, tenant_id=tid,
+        reporting_currency=rc, tenant_id=tid, vendor_id=_f.vendor_id,
     )
     dormant_count, dormant_cost = await repo.get_dormant_summary(
         session, config.dormant_threshold_months, bu_ids=bu_ids,
-        reporting_currency=rc, tenant_id=tid,
+        reporting_currency=rc, tenant_id=tid, vendor_id=_f.vendor_id,
     )
 
-    vendor_rows = await repo.get_utilisation_by_vendor(session, bu_ids=bu_ids)
+    vendor_rows = await repo.get_utilisation_by_vendor(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id, search=_f.search,
+    )
     util_by_vendor = [
         UtilisationByVendorItem(
             vendor_name=r[0], avg_utilisation_pct=r[1], subscription_count=r[2]
@@ -248,7 +355,9 @@ async def get_dashboard_usage(
         for r in vendor_rows
     ]
 
-    bu_rows = await repo.get_utilisation_by_bu(session, bu_ids=bu_ids)
+    bu_rows = await repo.get_utilisation_by_bu(
+        session, bu_ids=bu_ids, vendor_id=_f.vendor_id,
+    )
     util_by_bu = [
         UtilisationByBUItem(
             unit_name=r[0], avg_utilisation_pct=r[1], subscription_count=r[2]
@@ -272,16 +381,20 @@ async def get_dashboard_usage(
 
 
 async def get_dashboard_costs(
-    session: AsyncSession, current_user: CurrentUser
+    session: AsyncSession,
+    current_user: CurrentUser,
+    filters: DashboardFilters | None = None,
 ) -> DashboardCostsRead:
+    _f = filters or DashboardFilters()
     tenant = await get_tenant(session, current_user.tenant_id)
-    bu_ids = await _resolve_bu_ids(session, current_user)
+    bu_ids = await _resolve_effective_bu_ids(session, current_user, _f)
     tid = current_user.tenant_id
 
     rc = tenant.reporting_currency
     trend_rows = await repo.get_quarterly_spend_trend(
         session, quarters=4, bu_ids=bu_ids,
         reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, year=_f.renewal_year, quarter=_f.quarter,
     )
     spend_trend = [
         QuarterlySpendItem(quarter=r[0], total_spend=r[1])
@@ -291,6 +404,7 @@ async def get_dashboard_costs(
     vendor_q_rows = await repo.get_vendor_spend_by_quarter(
         session, quarters=4, bu_ids=bu_ids,
         reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id, year=_f.renewal_year, quarter=_f.quarter,
     )
     # Group by vendor
     vendor_map: dict[str, list[QuarterlySpendItem]] = defaultdict(list)
@@ -302,8 +416,8 @@ async def get_dashboard_costs(
     ]
 
     seat_rows = await repo.get_avg_seat_cost_by_vendor(
-        session, bu_ids=bu_ids,
-        reporting_currency=rc, tenant_id=tid,
+        session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id,
     )
     seat_costs = [
         VendorAvgSeatCostItem(vendor_name=r[0], avg_cost_per_seat=r[1])
@@ -311,7 +425,10 @@ async def get_dashboard_costs(
     ]
 
     # Cost escalation trends
-    escalation_rows = await repo.get_cost_escalation_trend(session, quarters=4, bu_ids=bu_ids)
+    escalation_rows = await repo.get_cost_escalation_trend(
+        session, quarters=4, bu_ids=bu_ids,
+        vendor_id=_f.vendor_id, year=_f.renewal_year, quarter=_f.quarter,
+    )
     escalation_trends = [
         CostEscalationItem(quarter=r[0], avg_change_pct=r[1])
         for r in escalation_rows
@@ -320,6 +437,7 @@ async def get_dashboard_costs(
     # FX impact (original vs normalised)
     total_original, total_normalised = await repo.get_fx_impact_summary(
         session, tenant.reporting_currency, bu_ids=bu_ids, tenant_id=tid,
+        vendor_id=_f.vendor_id,
     )
 
     return DashboardCostsRead(
@@ -340,11 +458,14 @@ async def get_dashboard_costs(
 
 
 async def get_dashboard_optimisation(
-    session: AsyncSession, current_user: CurrentUser
+    session: AsyncSession,
+    current_user: CurrentUser,
+    filters: DashboardFilters | None = None,
 ) -> DashboardOptimisationRead:
+    _f = filters or DashboardFilters()
     tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
-    bu_ids = await _resolve_bu_ids(session, current_user)
+    bu_ids = await _resolve_effective_bu_ids(session, current_user, _f)
     rc = tenant.reporting_currency
     tid = current_user.tenant_id
 
@@ -355,7 +476,7 @@ async def get_dashboard_optimisation(
     )
     dormant_savings = await repo.get_dormant_savings(
         session, config.dormant_threshold_months, bu_ids=bu_ids,
-        reporting_currency=rc, tenant_id=tid,
+        reporting_currency=rc, tenant_id=tid, vendor_id=_f.vendor_id,
     )
     seat_reduction_savings = await repo.get_seat_reduction_savings(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
@@ -393,6 +514,7 @@ async def get_dashboard_optimisation(
     # Opportunity %
     total_spend = await repo.get_total_annual_spend(
         session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+        vendor_id=_f.vendor_id,
     )
     opportunity_pct = (
         (total_high / total_spend * 100) if total_spend > 0 else Decimal("0")

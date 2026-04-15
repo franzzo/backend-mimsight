@@ -34,6 +34,19 @@ async def get_redis() -> redis.Redis:
     return _redis_pool
 
 
+def compute_filter_hash(filter_dict: dict) -> str:
+    """Compute a short hash for dashboard filter params for cache key differentiation.
+
+    Returns 'nofilter' when the dict is empty (unfiltered request), preserving
+    the existing cache bucket.  Non-empty dicts produce a distinct 8-char hex
+    suffix so filtered results cache separately without colliding.
+    """
+    if not filter_dict:
+        return "nofilter"
+    serialized = json.dumps(filter_dict, sort_keys=True, default=str)
+    return hashlib.sha256(serialized.encode()).hexdigest()[:8]
+
+
 def compute_bu_scope_hash(bu_ids: list[UUID] | None) -> str:
     """Compute a short hash of the user's BU scope for cache key differentiation.
 

@@ -203,6 +203,47 @@ class ExecutiveSummaryRead(ApiResponseModel):
     top_vendor_spend: list[SpendByVendorItem]
 
 
+# ─── Dashboard Filter Parameters ─────────────────────────────────────────────
+
+
+class DashboardFilters(BaseModel):
+    """Dashboard filter parameters flowing from router → service → repository.
+
+    All fields are optional.  An empty (all-None) instance is equivalent to
+    "no filters": the dashboard returns the full tenant/BU-scoped dataset.
+
+    Semantics
+    ---------
+    business_unit_id  Narrows the effective BU scope to a single BU (always
+                      intersected with the caller's assigned-BU access scope).
+    vendor_id         Restricts all subscription aggregates to one vendor.
+    market_sector     Restricts to subscriptions whose product.market_sector
+                      matches this taxonomy code.
+    office_location   Resolved server-side to the BU IDs of users located at
+                      that office, then intersected with the caller's BU scope.
+    renewal_year      Calendar year filter applied to contract end-dates
+                      (renewals) and cost-history period starts (costs).
+    quarter           "Q1"–"Q4" filter applied alongside renewal_year on the
+                      same date columns.
+    search            Case-insensitive vendor name ILIKE filter.
+    """
+
+    business_unit_id: UUID | None = None
+    vendor_id: UUID | None = None
+    market_sector: str | None = None
+    office_location: str | None = None
+    renewal_year: int | None = None
+    quarter: str | None = None   # "Q1" | "Q2" | "Q3" | "Q4"
+    search: str | None = None
+
+    @property
+    def has_filters(self) -> bool:
+        return any(v is not None for v in (
+            self.business_unit_id, self.vendor_id, self.market_sector,
+            self.office_location, self.renewal_year, self.quarter, self.search,
+        ))
+
+
 # ─── Report Export ───────────────────────────────────────────────────────────
 
 
