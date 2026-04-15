@@ -338,24 +338,24 @@ def _seed_users(conn, roles: dict[str, str]) -> None:
     # Same hash as other demo tenants (Acme, Globex) so the dev experience is consistent.
     _DEV_PW = "$2b$12$FO3.UhqU41nik8NaCFJR0u9pLjXz1FgGlANl/VQb94A40K2.Vm6ki"
     rows = [
-        (GETC_ADMIN, "admin@getc.internal",          "Alice Tan",         "Tenant Administrator",   "TENANT_ADMIN"),
-        (DAVID,      "david.chen@getc.internal",      "David Chen",        "Procurement Manager",    "PROCUREMENT_MANAGER"),
-        (EMILY,      "emily.rodriguez@getc.internal", "Emily Rodriguez",   "Procurement Analyst",    "PROCUREMENT_ANALYST"),
-        (JOHN,       "john.matthews@getc.internal",   "John Matthews",     "Finance Reviewer",       "FINANCE_REVIEWER"),
-        (SARAH,      "sarah.kim@getc.internal",       "Sarah Kim",         "VP Commodities Trading", "EXECUTIVE_VIEWER"),
-        (MIKE,       "mike.thompson@getc.internal",   "Mike Thompson",     "Senior Trader",          "DATA_USER"),
+        (GETC_ADMIN, "admin@getc.internal",          "Alice Tan",         "Tenant Administrator",   "TENANT_ADMIN",        "Mitsui & Co. (Malaysia) Sdn. Bhd."),
+        (DAVID,      "david.chen@getc.internal",      "David Chen",        "Procurement Manager",    "PROCUREMENT_MANAGER", "MITSUI & CO. (AUSTRALIA) LTD., Melbourne Office"),
+        (EMILY,      "emily.rodriguez@getc.internal", "Emily Rodriguez",   "Procurement Analyst",    "PROCUREMENT_ANALYST", "P T. MITSUI INDONESIA Surabaya Branch"),
+        (JOHN,       "john.matthews@getc.internal",   "John Matthews",     "Finance Reviewer",       "FINANCE_REVIEWER",    "Mitsui & Co.(Asia Pacific) Pte. Ltd."),
+        (SARAH,      "sarah.kim@getc.internal",       "Sarah Kim",         "VP Commodities Trading", "EXECUTIVE_VIEWER",    "Mitsui & Co. (Malaysia) Sdn. Bhd."),
+        (MIKE,       "mike.thompson@getc.internal",   "Mike Thompson",     "Senior Trader",          "DATA_USER",           "MITSUI & CO. (AUSTRALIA) LTD., Melbourne Office"),
     ]
-    for uid, email, name, title, role_name in rows:
+    for uid, email, name, title, role_name, office in rows:
         role_id = roles[role_name]
         conn.execute(text(f"""
             INSERT INTO user_accounts (
                 user_id, tenant_id, email, full_name, job_title,
-                role_id, password_hash, is_active, created_at, updated_at
+                role_id, password_hash, is_active, office_location, created_at, updated_at
             ) VALUES (
                 '{uid}', '{T}', :email, :name, :title,
-                CAST(:role_id AS uuid), :pw, true, NOW(), NOW()
+                CAST(:role_id AS uuid), :pw, true, :office, NOW(), NOW()
             ) ON CONFLICT DO NOTHING
-        """), {"email": email, "name": name, "title": title, "role_id": role_id, "pw": _DEV_PW})
+        """), {"email": email, "name": name, "title": title, "role_id": role_id, "pw": _DEV_PW, "office": office})
 
 
 def _seed_business_units(conn) -> None:
@@ -722,41 +722,41 @@ def _seed_user_assignments(conn) -> None:
     so specific assignment UUIDs are hardcoded as constants.
     """
     rows = [
-        # (assignment_id, sub_id, identifier, name, email, dept, bu_id, adate, freq, primary)
+        # (assignment_id, sub_id, identifier, name, email, dept, bu_id, adate, freq, primary, office_location)
         (ASGN_DAVID_BBG,    SUB_BBG_TERM,   "dchen",    "David Chen",        "david.chen@getc.internal",
-         "Procurement", BU_ENERGY,   "2023-01-15", "DAILY",   True),
+         "Procurement", BU_ENERGY,   "2023-01-15", "DAILY",   True,  "Mitsui & Co.(Asia Pacific) Pte. Ltd."),
         (ASGN_EMILY_BBG,    SUB_BBG_TERM,   "erodriguez","Emily Rodriguez",  "emily.rodriguez@getc.internal",
-         "Procurement", BU_ENERGY,   "2023-02-01", "WEEKLY",  False),
+         "Procurement", BU_ENERGY,   "2023-02-01", "WEEKLY",  False, "Mitsui & Co. (Malaysia) Sdn. Bhd."),
         (ASGN_MIKE_BBG,     SUB_BBG_TERM,   "mthompson", "Mike Thompson",    "mike.thompson@getc.internal",
-         "Trading",     BU_ENERGY,   "2023-03-01", "DAILY",   False),
+         "Trading",     BU_ENERGY,   "2023-03-01", "DAILY",   False, "MITSUI & CO. (AUSTRALIA) LTD., Melbourne Office"),
         (ASGN_EMILY_PLATTS, SUB_PLATTS_OIL, "erodriguez","Emily Rodriguez",  "emily.rodriguez@getc.internal",
-         "Procurement", BU_ENERGY,   "2023-06-15", "WEEKLY",  True),
+         "Procurement", BU_ENERGY,   "2023-06-15", "WEEKLY",  True,  "P T. MITSUI INDONESIA Surabaya Branch"),
         (ASGN_MIKE_PLATTS,  SUB_PLATTS_OIL, "mthompson", "Mike Thompson",    "mike.thompson@getc.internal",
-         "Trading",     BU_ENERGY,   "2023-07-01", "MONTHLY", False),
+         "Trading",     BU_ENERGY,   "2023-07-01", "MONTHLY", False, "Mitsui & Co.(Asia Pacific) Pte. Ltd."),
         (ASGN_DAVID_SPG,        SUB_SPG,        "dchen",     "David Chen",        "david.chen@getc.internal",
-         "Procurement", BU_COMMODITIES, "2024-01-15", "WEEKLY",  True),
+         "Procurement", BU_COMMODITIES, "2024-01-15", "WEEKLY",  True,  "Mitsui & Co. (Malaysia) Sdn. Bhd."),
         (ASGN_EMILY_PLATTS_GAS, SUB_PLATTS_GAS, "erodriguez","Emily Rodriguez",  "emily.rodriguez@getc.internal",
-         "Procurement", BU_METALS,      "2023-06-15", "WEEKLY",  True),
+         "Procurement", BU_METALS,      "2023-06-15", "WEEKLY",  True,  "MITSUI & CO. (AUSTRALIA) LTD., Melbourne Office"),
         (ASGN_DAVID_ARGUS,      SUB_ARGUS,      "dchen",     "David Chen",        "david.chen@getc.internal",
-         "Procurement", BU_RISK,         "2024-06-15", "MONTHLY", True),
+         "Procurement", BU_RISK,         "2024-06-15", "MONTHLY", True,  "P T. MITSUI INDONESIA Surabaya Branch"),
         (ASGN_MIKE_ARGUS,       SUB_ARGUS,      "mthompson", "Mike Thompson",     "mike.thompson@getc.internal",
-         "Trading",     BU_RISK,         "2024-07-01", "MONTHLY", False),
+         "Trading",     BU_RISK,         "2024-07-01", "MONTHLY", False, "Mitsui & Co.(Asia Pacific) Pte. Ltd."),
     ]
-    for (aid, sid, ident, name, email, dept, bu_id, adate, freq, is_primary) in rows:
+    for (aid, sid, ident, name, email, dept, bu_id, adate, freq, is_primary, office_loc) in rows:
         conn.execute(text(f"""
             INSERT INTO subscription_user_assignments (
                 assignment_id, tenant_id, subscription_id,
                 user_identifier, user_name, user_email, user_department,
                 business_unit_id, assigned_date, access_frequency, is_primary_user,
-                last_access_date, created_at, updated_at
+                last_access_date, user_office_location, created_at, updated_at
             ) VALUES (
                 '{aid}', '{T}', '{sid}',
                 :ident, :name, :email, :dept,
                 '{bu_id}', :adate, :freq, :is_primary,
-                '2026-03-20', NOW(), NOW()
+                '2026-03-20', :office_loc, NOW(), NOW()
             ) ON CONFLICT ON CONSTRAINT uq_subscription_user_assignment DO NOTHING
         """), {"ident": ident, "name": name, "email": email, "dept": dept,
-               "adate": adate, "freq": freq, "is_primary": is_primary})
+               "adate": adate, "freq": freq, "is_primary": is_primary, "office_loc": office_loc})
 
 
 def _seed_cost_components(conn) -> None:
