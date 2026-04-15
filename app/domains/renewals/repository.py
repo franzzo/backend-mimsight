@@ -271,8 +271,7 @@ async def get_contracts_expiring_within(
     Optional dashboard filter params narrow the result set:
       - vendor_id    : exact match on Contract.vendor_id
       - bu_ids       : contract must have at least one Subscription in these BUs
-      - market_sector: contract must have at least one Subscription whose
-                       VendorProduct.market_sector matches
+      - market_sector: contract's vendor must have Vendor.market_sector matching
       - search       : vendor name ILIKE match (joins Vendor)
       - renewal_year : contract_end_date year filter
       - quarter      : contract_end_date quarter filter (Q1–Q4)
@@ -314,15 +313,12 @@ async def get_contracts_expiring_within(
         base = base.where(bu_exists)
         count_q = count_q.where(bu_exists)
 
-    # market_sector — contract must have a subscription whose product is in this sector
+    # market_sector — market_sector lives on Vendor, not VendorProduct
     if market_sector is not None:
         ms_exists = exists(
-            select(Subscription.subscription_id)
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-            .where(
-                Subscription.contract_id == Contract.contract_id,
-                VendorProduct.market_sector == market_sector,
-                Subscription.deleted_at.is_(None),
+            select(Vendor.vendor_id).where(
+                Vendor.vendor_id == Contract.vendor_id,
+                Vendor.market_sector == market_sector,
             )
         )
         base = base.where(ms_exists)
