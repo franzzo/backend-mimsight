@@ -119,11 +119,16 @@ async def daily_usage_decline_check(ctx: dict) -> dict:
                 from app.domains.tenants.service import get_configuration
                 from app.domains.notifications.service import (
                     _process_dormant_subscriptions,
+                    _process_pre_dormancy_warnings,
                     _process_usage_decline,
                 )
 
                 config = await get_configuration(session, tenant_id)
                 total_dormant += await _process_dormant_subscriptions(
+                    session, tenant_id, config
+                )
+                # Gap 3B: fire pre-dormancy warnings before subscriptions go dormant
+                total_dormant += await _process_pre_dormancy_warnings(
                     session, tenant_id, config
                 )
                 # BUG-7 fix: also run MoM usage decline detection (R-USG-02)

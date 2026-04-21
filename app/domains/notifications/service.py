@@ -120,6 +120,8 @@ def classify_priority(
         return AlertPriority.MEDIUM   # informational: sync results show waste
     if notification_type == NotificationType.ATTESTATION_LOW_RESPONSE_RATE:
         return AlertPriority.MEDIUM   # reminder: campaign approaching deadline
+    if notification_type == NotificationType.PRE_DORMANCY_WARNING:
+        return AlertPriority.MEDIUM   # Gap 3: early warning before subscriptions go dormant
 
     return AlertPriority.LOW
 
@@ -993,3 +995,244 @@ async def notify_low_response_rate(
         dedup_key=f"attestation_low_rate_{campaign_id}_{days_until_due}",
     )
     return 1 if notification else 0
+
+
+# ─── Gap 3A: Cadence Advisory ─────────────────────────────────────────────────
+
+
+async def notify_cadence_warning(
+    session: AsyncSession,
+    tenant_id: UUID,
+    campaign_id: UUID,
+    campaign_name: str,
+    next_campaign_deadline: date,
+    subscription_count: int,
+) -> int:
+    """Gap 3A: Warn procurement when a campaign closes about the next-campaign deadline.
+
+    Emits a PRE_DORMANCY_WARNING immediately after an attestation campaign is synced
+    to usage records.  The message tells procurement exactly when the next campaign
+    must be closed to prevent these subscriptions from entering dormant state.
+
+    Returns the number of notifications created.
+    """
+    from app.domains.tenants.models import UserAccount, Role
+
+    priority = classify_priority(NotificationType.PRE_DORMANCY_WARNING)
+    channel, digest_schedule = _determine_channel(priority)
+
+    pm_q = (
+        select(UserAccount.user_id)
+        .join(Role, UserAccount.role_id == Role.role_id)
+        .where(
+            UserAccount.tenant_id == tenant_id,
+            UserAccount.is_active.is_(True),
+            Role.role_name == "PROCUREMENT_MANAGER",
+        )
+        .limit(1)
+    )
+    result = await session.execute(pm_q)
+    pm_id = result.scalar_one_or_none()
+
+    notification = await create_notification_if_not_exists(
+        session,
+        tenant_id=tenant_id,
+        notification_type=NotificationType.PRE_DORMANCY_WARNING,
+        priority=priority,
+        entity_type="ATTESTATION_CAMPAIGN",
+        entity_id=campaign_id,
+        title=f"Cadence Advisory: next campaign due by {next_campaign_deadline.isoformat()}",
+        message=(
+            f"Campaign '{campaign_name}' has been synced. "
+            f"{subscription_count} subscription{'s' if subscription_count != 1 else ''} "
+            f"will enter dormant state if no new campaign is closed before "
+            f"{next_campaign_deadline.isoformat()}."
+        ),
+        assigned_to=pm_id,
+        channel=channel,
+        digest_schedule=digest_schedule,
+        dedup_key=f"cadence_warning_{campaign_id}",
+    )
+    return 1 if notification else 0
+
+
+# ─── Gap 6: Would-Not-Notice Signal ──────────────────────────────────────────
+
+
+async def notify_would_not_notice_signal(
+    session: AsyncSession,
+    tenant_id: UUID,
+    subscription_id: UUID,
+    product_name: str,
+    annual_cost: Decimal,
+    not_notice_pct: Decimal,
+    would_not_notice_count: int,
+    total_respondents: int,
+    *,
+    contract_owner_id: UUID | None = None,
+) -> int:
+    """Gap 6: Fire when ≥70% of users say they would not notice if the product was removed.
+
+    This is vendor-negotiation leverage: if most users are indifferent to the product,
+    procurement has a strong argument for cancellation or price renegotiation.
+
+    Uses ATTESTATION_CANCEL_SIGNAL priority (HIGH) — this signal is as urgent as a
+    direct cancel recommendation because it provides the same business outcome: grounds
+    to cancel or renegotiate.
+
+    Returns the number of notifications created.
+    """
+    from app.domains.tenants.models import UserAccount, Role
+
+    priority = classify_priority(NotificationType.ATTESTATION_CANCEL_SIGNAL)
+    channel, digest_schedule = _determine_channel(priority)
+
+    title = f"Removal Impact: {not_notice_pct:.0f}% would not notice {product_name} removed"
+    message = (
+        f"{would_not_notice_count}/{total_respondents} users ({not_notice_pct:.0f}%) "
+        f"reported they would not notice if {product_name} was removed. "
+        f"Annual cost: ${annual_cost:,.2f}. Strong grounds for cancellation or renegotiation."
+    )
+
+    created = 0
+
+    pm_q = (
+        select(UserAccount.user_id)
+        .join(Role, UserAccount.role_id == Role.role_id)
+        .where(
+            UserAccount.tenant_id == tenant_id,
+            UserAccount.is_active.is_(True),
+            Role.role_name == "PROCUREMENT_MANAGER",
+        )
+        .limit(1)
+    )
+    result = await session.execute(pm_q)
+    pm_id = result.scalar_one_or_none()
+
+    pm_notification = await create_notification_if_not_exists(
+        session,
+        tenant_id=tenant_id,
+        notification_type=NotificationType.ATTESTATION_CANCEL_SIGNAL,
+        priority=priority,
+        entity_type="SUBSCRIPTION",
+        entity_id=subscription_id,
+        title=title,
+        message=message,
+        assigned_to=pm_id,
+        channel=channel,
+        digest_schedule=digest_schedule,
+        dedup_key=f"would_not_notice_{subscription_id}_pm",
+    )
+    if pm_notification:
+        created += 1
+
+    if contract_owner_id is not None and contract_owner_id != pm_id:
+        owner_notification = await create_notification_if_not_exists(
+            session,
+            tenant_id=tenant_id,
+            notification_type=NotificationType.ATTESTATION_CANCEL_SIGNAL,
+            priority=priority,
+            entity_type="SUBSCRIPTION",
+            entity_id=subscription_id,
+            title=title,
+            message=message,
+            assigned_to=contract_owner_id,
+            channel=channel,
+            digest_schedule=digest_schedule,
+            dedup_key=f"would_not_notice_{subscription_id}_owner",
+        )
+        if owner_notification:
+            created += 1
+
+    return created
+
+
+# ─── Gap 3B: Pre-Dormancy Daily Warning ──────────────────────────────────────
+
+
+async def _process_pre_dormancy_warnings(
+    session: AsyncSession,
+    tenant_id: UUID,
+    config,
+) -> int:
+    """Gap 3B: Fire PRE_DORMANCY_WARNING for subscriptions approaching the dormancy cutoff.
+
+    Called daily from the worker.  Identifies subscriptions whose latest period_end
+    will cross the dormancy cutoff within the next PRE_DORMANCY_WARN_DAYS days and
+    fires a warning notification before the subscription actually goes dormant.
+
+    This gives procurement teams a window to launch a new attestation campaign and
+    avoid the subscription erroneously appearing in dormant dashboards.
+
+    Returns the number of notifications created.
+    """
+    from app.domains.usage import repository as usage_repo
+    from app.domains.contracts.models import Contract
+
+    warn_days = 14  # fire warnings this many days before the cutoff
+
+    approaching = await usage_repo.get_subscriptions_approaching_dormancy(
+        session,
+        dormant_months=config.dormant_threshold_months,
+        warn_days_ahead=warn_days,
+    )
+
+    if not approaching:
+        return 0
+
+    priority = classify_priority(NotificationType.PRE_DORMANCY_WARNING)
+    channel, digest_schedule = _determine_channel(priority)
+
+    from app.domains.tenants.models import UserAccount, Role
+
+    pm_q = (
+        select(UserAccount.user_id)
+        .join(Role, UserAccount.role_id == Role.role_id)
+        .where(
+            UserAccount.tenant_id == tenant_id,
+            UserAccount.is_active.is_(True),
+            Role.role_name == "PROCUREMENT_MANAGER",
+        )
+        .limit(1)
+    )
+    result = await session.execute(pm_q)
+    pm_id = result.scalar_one_or_none()
+
+    from dateutil.relativedelta import relativedelta
+
+    created = 0
+    for sub, period_end in approaching:
+        contract = sub.contract
+        vendor_name = contract.vendor_name if contract else "Unknown"
+        product_name = sub.product.product_name if sub.product else "Unknown"
+
+        # period_end is a past date (the subscription's latest usage evidence date).
+        # The subscription goes dormant when today's rolling cutoff (today - N months)
+        # advances past period_end, i.e., when today >= period_end + N months.
+        # Days until that moment = (period_end + N months) - today.
+        dormancy_date = period_end + relativedelta(months=config.dormant_threshold_months)
+        days_remaining = (dormancy_date - date.today()).days
+
+        notification = await create_notification_if_not_exists(
+            session,
+            tenant_id=tenant_id,
+            notification_type=NotificationType.PRE_DORMANCY_WARNING,
+            priority=priority,
+            entity_type="SUBSCRIPTION",
+            entity_id=sub.subscription_id,
+            title=f"Pre-Dormancy Warning: {vendor_name} - {product_name}",
+            message=(
+                f"Subscription {vendor_name} - {product_name} will enter dormant state "
+                f"in approximately {days_remaining} day{'s' if days_remaining != 1 else ''} "
+                f"(usage evidence expires {period_end.isoformat()}). "
+                f"Launch a new attestation campaign to keep it active."
+            ),
+            assigned_to=sub.internal_owner_id or pm_id,
+            channel=channel,
+            digest_schedule=digest_schedule,
+            dedup_key=f"pre_dormancy_{sub.subscription_id}_{period_end.isoformat()}",
+        )
+        if notification:
+            created += 1
+
+    return created

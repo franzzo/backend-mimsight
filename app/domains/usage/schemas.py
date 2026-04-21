@@ -78,6 +78,9 @@ class UtilisationSummaryRead(ReadBaseModel):
     embeddedness_indicators: list[str] | None = None
     # Phase 5: Attestation source label for frontend display
     data_source_label: str | None = None  # "Attestation Survey" | "System Tracked" | "Manual Entry" | None
+    # Gap 7: user-perceived criticality from attestation responses
+    user_criticality: str | None = None
+    criticality_divergence: bool = False
 
 
 # ─── Under-Utilised ────────────────────────────────────────────────────────

@@ -445,6 +445,7 @@ class NotificationType(str, enum.Enum):
     ATTESTATION_UNDER_UTILISATION = "ATTESTATION_UNDER_UTILISATION"  # Phase 5: campaign sync flagged under-utilised subs
     ATTESTATION_CANCEL_SIGNAL = "ATTESTATION_CANCEL_SIGNAL"  # Phase 5: ≥70% of respondents recommend cancellation
     ATTESTATION_LOW_RESPONSE_RATE = "ATTESTATION_LOW_RESPONSE_RATE"  # Phase 5: campaign approaching deadline with <50% responses
+    PRE_DORMANCY_WARNING = "PRE_DORMANCY_WARNING"  # Gap 3: subscriptions approaching dormancy cutoff within N days
 
 
 class NotificationStatus(str, enum.Enum):

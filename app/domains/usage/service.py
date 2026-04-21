@@ -42,6 +42,26 @@ from app.shared.enums import (
 # ─── Pure helpers ───────────────────────────────────────────────────────────
 
 STALENESS_THRESHOLD_DAYS = 180  # 6 months
+
+# Gap 7: taxonomy codes that indicate a platform-assigned "high criticality" product
+_TAXONOMY_HIGH = frozenset({"MISSION_CRITICAL", "COMPLIANCE_REQUIRED", "OPERATIONAL_SIGNAL"})
+# Gap 7: taxonomy codes that indicate a platform-assigned "low criticality" product
+_TAXONOMY_LOW = frozenset({"NICE_TO_HAVE", "RESEARCH_ONLY"})
+# Gap 7: attestation values where users perceive the product as high-value
+_USER_HIGH = frozenset({"MISSION_CRITICAL", "IMPORTANT"})
+# Gap 7: attestation values where users perceive the product as low-value
+_USER_LOW = frozenset({"NICE_TO_HAVE", "NOT_NEEDED"})
+
+
+def _is_criticality_divergence(product_criticality: str | None, user_criticality: str | None) -> bool:
+    """Return True when user-perceived and taxonomy criticality pull in opposite directions."""
+    if not product_criticality or not user_criticality:
+        return False
+    tax = product_criticality.upper()
+    usr = user_criticality.upper()
+    return (tax in _TAXONOMY_HIGH and usr in _USER_LOW) or (usr in _USER_HIGH and tax in _TAXONOMY_LOW)
+
+
 # CRITICAL products use a tighter decline threshold (60% of normal).
 # E.g. if normal threshold is 25%, CRITICAL products alert at 15%.
 CRITICAL_DECLINE_MULTIPLIER = Decimal("0.6")
@@ -236,6 +256,10 @@ async def get_utilisation_summary(
         rate = fx_map.get(currency_code, Decimal("1"))
         return (amount * rate).quantize(Decimal("0.01"))
 
+    # Gap 7: batch-fetch dominant user-perceived criticality for all subscriptions
+    all_sub_ids = [sub.subscription_id for sub, _ in rows]
+    user_criticality_map = await repo.get_dominant_criticality_per_subscription(session, all_sub_ids)
+
     vendor_name_cache: dict[UUID, str] = {}
     summaries: list[UtilisationSummaryRead] = []
     for sub, usage in rows:
@@ -297,6 +321,10 @@ async def get_utilisation_summary(
             elif usage_data_source in (DataSource.VENDOR_REPORT, DataSource.ESTIMATED, DataSource.INFERRED):
                 data_source_label = usage_data_source.value.replace("_", " ").title()
 
+        # Gap 7: surface user-perceived criticality and flag divergence from taxonomy
+        user_criticality = user_criticality_map.get(sub.subscription_id)
+        criticality_divergence = _is_criticality_divergence(criticality, user_criticality)
+
         normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
         summaries.append(
             UtilisationSummaryRead(
@@ -317,6 +345,8 @@ async def get_utilisation_summary(
                 product_criticality=criticality,
                 embeddedness_indicators=embeddedness,
                 data_source_label=data_source_label,
+                user_criticality=user_criticality,
+                criticality_divergence=criticality_divergence,
             )
         )
 

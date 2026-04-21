@@ -7,10 +7,11 @@ import calendar
 from datetime import date, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.domains.attestations.models import AttestationResponse  # cross-domain JOIN dependency
 from app.domains.contracts.models import Contract, Subscription
 from app.domains.usage.models import UsageRecord, UsageMetric
 from app.shared.enums import DataSource
@@ -102,6 +103,87 @@ async def find_usage_record_by_source(
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def update_usage_record_period_end(
+    session: AsyncSession,
+    usage_record_id: UUID,
+    new_period_end: date,
+) -> None:
+    """Refresh period_end on a stale usage record without creating a duplicate.
+
+    Called by sync_campaign_to_usage when the idempotency guard finds an existing
+    record whose period_end has slipped behind the dormancy cutoff.  Setting
+    period_end = today re-anchors the subscription inside the active window.
+    """
+    await session.execute(
+        update(UsageRecord)
+        .where(UsageRecord.usage_record_id == usage_record_id)
+        .values(period_end=new_period_end)
+    )
+
+
+async def get_subscriptions_approaching_dormancy(
+    session: AsyncSession,
+    dormant_months: int,
+    warn_days_ahead: int = 14,
+    *,
+    bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
+) -> list[tuple["Subscription", date]]:
+    """Return active subscriptions whose latest period_end will cross the dormancy
+    cutoff within the next warn_days_ahead days.
+
+    Returns a list of (subscription, period_end) tuples sorted by period_end ascending
+    so the most urgent appear first.
+    """
+    from app.domains.contracts.models import Contract, Subscription
+    from sqlalchemy.orm import selectinload
+
+    today = date.today()
+    year = today.year
+    month = today.month - dormant_months
+    while month <= 0:
+        month += 12
+        year -= 1
+    max_day = calendar.monthrange(year, month)[1]
+    cutoff_date = date(year, month, min(today.day, max_day))
+
+    # Subscriptions in the pre-dormancy window: period_end is between cutoff and cutoff + warn_days
+    warn_cutoff = cutoff_date + timedelta(days=warn_days_ahead)
+
+    latest_sq = (
+        select(
+            UsageRecord.subscription_id,
+            func.max(UsageRecord.period_end).label("max_period_end"),
+        )
+        .group_by(UsageRecord.subscription_id)
+        .subquery("latest_usage")
+    )
+
+    stmt = (
+        select(Subscription, latest_sq.c.max_period_end)
+        .join(latest_sq, Subscription.subscription_id == latest_sq.c.subscription_id)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            latest_sq.c.max_period_end >= cutoff_date,
+            latest_sq.c.max_period_end <= warn_cutoff,
+        )
+        .options(
+            selectinload(Subscription.product),
+            selectinload(Subscription.contract).selectinload(Contract.vendor),
+        )
+        .order_by(latest_sq.c.max_period_end.asc())
+    )
+
+    if bu_ids is not None:
+        stmt = stmt.where(Subscription.business_unit_id.in_(bu_ids))
+    if contract_id is not None:
+        stmt = stmt.where(Subscription.contract_id == contract_id)
+
+    result = await session.execute(stmt)
+    return list(result.tuples().all())
 
 
 async def get_all_subscriptions_with_latest_usage(
@@ -294,6 +376,50 @@ async def get_under_utilised_subscriptions(
 
     result = await session.execute(stmt)
     return list(result.tuples().all())
+
+
+async def get_dominant_criticality_per_subscription(
+    session: AsyncSession,
+    subscription_ids: list[UUID],
+) -> dict[UUID, str]:
+    """Return the most-voted criticality_assessment per subscription (Gap 7).
+
+    Single batch query across all subscription_ids — no N+1.
+    Ties are broken arbitrarily (first row after DESC count sort).
+    Returns empty dict when subscription_ids is empty.
+    """
+    if not subscription_ids:
+        return {}
+
+    cnt = func.count().label("cnt")
+    result = await session.execute(
+        select(
+            AttestationResponse.subscription_id,
+            AttestationResponse.criticality_assessment,
+            cnt,
+        )
+        .where(
+            AttestationResponse.subscription_id.in_(subscription_ids),
+            AttestationResponse.deleted_at.is_(None),
+        )
+        .group_by(
+            AttestationResponse.subscription_id,
+            AttestationResponse.criticality_assessment,
+        )
+        .order_by(
+            AttestationResponse.subscription_id,
+            func.count().desc(),
+        )
+    )
+
+    dominant: dict[UUID, str] = {}
+    for row in result.all():
+        sub_id = row.subscription_id
+        if sub_id not in dominant:
+            val = row.criticality_assessment
+            dominant[sub_id] = val.value if hasattr(val, "value") else str(val)
+
+    return dominant
 
 
 # ─── UsageMetric CRUD ──────────────────────────────────────────────────────
