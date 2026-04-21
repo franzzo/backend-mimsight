@@ -28,7 +28,7 @@ from app.domains.reporting.models import ReportExport
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.tenants.models import BusinessUnit, Tenant
 from app.domains.usage.models import UsageRecord
-from app.domains.vendors.models import Vendor, VendorProduct, ProductCommodityCoverage  # cross-domain JOIN dependency
+from app.domains.vendors.models import Vendor, VendorProduct, ProductCommodityCoverage, ProductDatatypeCoverage  # cross-domain JOIN dependency
 from app.shared.enums import AlertStatus, ScenarioActionType
 
 
@@ -247,7 +247,7 @@ async def get_spend_by_vendor(
     vendor_id: UUID | None = None,
     search: str | None = None,
 ) -> list[tuple]:
-    """Return (vendor_id, vendor_name, total_annual_cost, subscription_count)
+    """Return (vendor_id, vendor_name, logo_url, total_annual_cost, subscription_count)
     ordered by total desc. Returns all vendors; caller truncates to top 10 + other.
 
     Costs are always FX-normalised to reporting_currency (R-CST-01).
@@ -258,6 +258,7 @@ async def get_spend_by_vendor(
         select(
             Contract.vendor_id,
             Vendor.vendor_name,
+            Vendor.logo_url,
             cost_expr.label("total_cost"),
             func.count(Subscription.subscription_id).label("sub_count"),
         )
@@ -269,7 +270,7 @@ async def get_spend_by_vendor(
             Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
             Contract.deleted_at.is_(None),
         )
-        .group_by(Contract.vendor_id, Vendor.vendor_name)
+        .group_by(Contract.vendor_id, Vendor.vendor_name, Vendor.logo_url)
         .order_by(cost_expr.desc())
     )
     if bu_ids is not None:
@@ -386,6 +387,122 @@ async def get_spend_by_commodity_category(
         )
         .group_by(sub_cat.c.category_name)
         .order_by(func.sum(sub_cat.c.annual_cost).desc())
+    )
+    result = await session.execute(q)
+    return list(result.all())
+
+
+async def get_spend_by_commodity_category_with_datatype(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    reporting_currency: str,
+    tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
+    market_sector: str | None = None,
+) -> list[tuple]:
+    """Return (category_name, data_type_label, total_annual_cost, subscription_count).
+
+    Joins commodity and datatype coverage paths from the same product.
+    Deduplicates to one (subscription_id, category_name, data_type_label) row before
+    aggregating so that multiple commodity rows within the same category and multiple
+    datatype rows for the same type do not inflate costs.
+    """
+    from app.shared.reference_data import Commodity, CommodityCategory, DataType
+
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    sub_cat_dt = (
+        select(
+            Subscription.subscription_id,
+            CommodityCategory.category_name,
+            DataType.label.label("data_type_label"),
+            _normalised_cost_expr(fx).label("annual_cost"),
+        )
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .join(ProductCommodityCoverage, VendorProduct.product_id == ProductCommodityCoverage.product_id)
+        .join(Commodity, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
+        .join(CommodityCategory, Commodity.category_id == CommodityCategory.category_id)
+        .join(ProductDatatypeCoverage, VendorProduct.product_id == ProductDatatypeCoverage.product_id)
+        .join(DataType, ProductDatatypeCoverage.data_type_id == DataType.data_type_id)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+    )
+    if bu_ids is not None:
+        sub_cat_dt = sub_cat_dt.where(Subscription.business_unit_id.in_(bu_ids))
+    sub_cat_dt = _apply_market_sector(sub_cat_dt, market_sector=market_sector)
+    sub_cat_dt = _apply_vendor_search(sub_cat_dt, vendor_id=vendor_id, search=search)
+    sub_cat_dt = sub_cat_dt.distinct().subquery()
+
+    q = (
+        select(
+            sub_cat_dt.c.category_name,
+            sub_cat_dt.c.data_type_label,
+            func.coalesce(func.sum(sub_cat_dt.c.annual_cost), 0).label("total_cost"),
+            func.count(sub_cat_dt.c.subscription_id).label("sub_count"),
+        )
+        .group_by(sub_cat_dt.c.category_name, sub_cat_dt.c.data_type_label)
+        .order_by(sub_cat_dt.c.category_name, func.sum(sub_cat_dt.c.annual_cost).desc())
+    )
+    result = await session.execute(q)
+    return list(result.all())
+
+
+async def get_spend_by_bu_with_datatype(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+    reporting_currency: str,
+    tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    search: str | None = None,
+) -> list[tuple]:
+    """Return (business_unit_id, unit_name, data_type_label, total_annual_cost).
+
+    Deduplicates to one (subscription_id, business_unit_id, data_type_label) row
+    before aggregating to prevent double-counting from multiple datatype coverages
+    on the same product.
+    """
+    from app.shared.reference_data import DataType
+
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    sub_bu_dt = (
+        select(
+            Subscription.subscription_id,
+            Subscription.business_unit_id,
+            BusinessUnit.unit_name,
+            DataType.label.label("data_type_label"),
+            _normalised_cost_expr(fx).label("annual_cost"),
+        )
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .join(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .join(ProductDatatypeCoverage, VendorProduct.product_id == ProductDatatypeCoverage.product_id)
+        .join(DataType, ProductDatatypeCoverage.data_type_id == DataType.data_type_id)
+        .where(
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+    )
+    if bu_ids is not None:
+        sub_bu_dt = sub_bu_dt.where(Subscription.business_unit_id.in_(bu_ids))
+    sub_bu_dt = _apply_vendor_search(sub_bu_dt, vendor_id=vendor_id, search=search)
+    sub_bu_dt = sub_bu_dt.distinct().subquery()
+
+    q = (
+        select(
+            sub_bu_dt.c.business_unit_id,
+            sub_bu_dt.c.unit_name,
+            sub_bu_dt.c.data_type_label,
+            func.coalesce(func.sum(sub_bu_dt.c.annual_cost), 0).label("total_cost"),
+        )
+        .group_by(sub_bu_dt.c.business_unit_id, sub_bu_dt.c.unit_name, sub_bu_dt.c.data_type_label)
+        .order_by(sub_bu_dt.c.unit_name, func.sum(sub_bu_dt.c.annual_cost).desc())
     )
     result = await session.execute(q)
     return list(result.all())

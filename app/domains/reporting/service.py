@@ -36,6 +36,7 @@ from app.domains.reporting.schemas import (
     DashboardOverviewRead,
     DashboardRenewalsRead,
     DashboardUsageRead,
+    DataTypeBreakdownItem,
     ExpiryByMonthItem,
     ExecutiveSummaryRead,
     FxImpactSummary,
@@ -203,12 +204,13 @@ async def get_dashboard_overview(
             spend_by_vendor.append(SpendByVendorItem(
                 vendor_id=row[0],
                 vendor_name=row[1],
-                total_annual_cost=row[2],
-                subscription_count=row[3],
+                logo_url=row[2],
+                total_annual_cost=row[3],
+                subscription_count=row[4],
             ))
         else:
-            other_cost += row[2]
-            other_count += row[3]
+            other_cost += row[3]
+            other_count += row[4]
     if other_cost > 0:
         spend_by_vendor.append(SpendByVendorItem(
             vendor_id=None,
@@ -217,26 +219,50 @@ async def get_dashboard_overview(
             subscription_count=other_count,
         ))
 
-    # Spend by BU
-    bu_rows = await repo.get_spend_by_business_unit(
-        session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
-        vendor_id=_f.vendor_id, search=_f.search,
+    # Spend by BU (totals + datatype breakdown in parallel)
+    bu_rows, bu_dt_rows = await asyncio.gather(
+        repo.get_spend_by_business_unit(
+            session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+            vendor_id=_f.vendor_id, search=_f.search,
+        ),
+        repo.get_spend_by_bu_with_datatype(
+            session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+            vendor_id=_f.vendor_id, search=_f.search,
+        ),
     )
+    bu_dt_map: dict[str, list[DataTypeBreakdownItem]] = defaultdict(list)
+    for row in bu_dt_rows:
+        bu_dt_map[str(row[0])].append(DataTypeBreakdownItem(data_type=row[2], annual_cost=row[3]))
     spend_by_bu = [
         SpendByBUItem(
-            business_unit_id=r[0], unit_name=r[1], total_annual_cost=r[2]
+            business_unit_id=r[0],
+            unit_name=r[1],
+            total_annual_cost=r[2],
+            data_type_breakdown=bu_dt_map.get(str(r[0]), []),
         )
         for r in bu_rows
     ]
 
-    # Spend by commodity category
-    cat_rows = await repo.get_spend_by_commodity_category(
-        session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
-        vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
+    # Spend by commodity category (totals + datatype breakdown in parallel)
+    cat_rows, cat_dt_rows = await asyncio.gather(
+        repo.get_spend_by_commodity_category(
+            session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+            vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
+        ),
+        repo.get_spend_by_commodity_category_with_datatype(
+            session, bu_ids=bu_ids, reporting_currency=rc, tenant_id=tid,
+            vendor_id=_f.vendor_id, search=_f.search, market_sector=_f.market_sector,
+        ),
     )
+    cat_dt_map: dict[str, list[DataTypeBreakdownItem]] = defaultdict(list)
+    for row in cat_dt_rows:
+        cat_dt_map[row[0]].append(DataTypeBreakdownItem(data_type=row[1], annual_cost=row[2]))
     spend_by_cat = [
         SpendByCategoryItem(
-            category_name=r[0], total_annual_cost=r[1], subscription_count=r[2]
+            category_name=r[0],
+            total_annual_cost=r[1],
+            subscription_count=r[2],
+            data_type_breakdown=cat_dt_map.get(r[0], []),
         )
         for r in cat_rows
     ]

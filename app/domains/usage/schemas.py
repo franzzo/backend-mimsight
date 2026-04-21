@@ -90,6 +90,7 @@ class UnderUtilisedRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
     vendor_name: str
+    vendor_logo_url: str | None = None
     business_unit_name: str
     annual_cost: Decimal
     utilisation_pct: Decimal

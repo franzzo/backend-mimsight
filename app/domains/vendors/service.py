@@ -1279,6 +1279,7 @@ async def get_vendor_identity(
         vendor_type=vendor.vendor_type,
         primary_segment=vendor.primary_segment,
         is_active=vendor.is_active,
+        logo_url=vendor.logo_url,
     )
 
 

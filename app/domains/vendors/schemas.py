@@ -579,6 +579,7 @@ class VendorIdentityRef(ApiResponseModel):
     vendor_type: str
     primary_segment: str
     is_active: bool
+    logo_url: str | None = None
 
 
 class VendorProcurementIntelRef(ApiResponseModel):

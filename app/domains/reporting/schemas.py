@@ -16,20 +16,28 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 class SpendByVendorItem(ApiResponseModel):
     vendor_id: UUID | None = None
     vendor_name: str
+    logo_url: str | None = None
     total_annual_cost: Decimal
     subscription_count: int
+
+
+class DataTypeBreakdownItem(ApiResponseModel):
+    data_type: str
+    annual_cost: Decimal
 
 
 class SpendByBUItem(ApiResponseModel):
     business_unit_id: UUID
     unit_name: str
     total_annual_cost: Decimal
+    data_type_breakdown: list[DataTypeBreakdownItem] = []
 
 
 class SpendByCategoryItem(ApiResponseModel):
     category_name: str
     total_annual_cost: Decimal
     subscription_count: int
+    data_type_breakdown: list[DataTypeBreakdownItem] = []
 
 
 class SubscriptionCountByStatus(ApiResponseModel):

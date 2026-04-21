@@ -91,6 +91,7 @@ class RiskScoreRead(ReadBaseModel):
     contract_reference: str | None
     vendor_id: UUID
     vendor_name: str
+    vendor_logo_url: str | None = None
     contract_end_date: date
     annual_contract_value: Decimal
     currency_code: str

@@ -30,6 +30,7 @@ from app.domains.usage.schemas import (
     UtilisationSummaryRead,
 )
 from app.domains.vendors import service as vendor_service
+from app.domains.vendors.schemas import VendorIdentityRef
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import (
@@ -65,6 +66,19 @@ def _is_criticality_divergence(product_criticality: str | None, user_criticality
 # CRITICAL products use a tighter decline threshold (60% of normal).
 # E.g. if normal threshold is 25%, CRITICAL products alert at 15%.
 CRITICAL_DECLINE_MULTIPLIER = Decimal("0.6")
+
+
+async def _resolve_vendor_ref(
+    session: AsyncSession,
+    vendor_id: UUID,
+    cache: dict[UUID, VendorIdentityRef | None],
+) -> VendorIdentityRef | None:
+    """Resolve full vendor identity ref via vendor_service, with in-request caching."""
+    if vendor_id in cache:
+        return cache[vendor_id]
+    ref = await vendor_service.get_vendor_identity(session, vendor_id)
+    cache[vendor_id] = ref
+    return ref
 
 
 async def _resolve_vendor_name(
@@ -382,7 +396,7 @@ async def get_under_utilised(
         rate = fx_map.get(currency_code, Decimal("1"))
         return (amount * rate).quantize(Decimal("0.01"))
 
-    vendor_name_cache: dict[UUID, str] = {}
+    vendor_ref_cache: dict[UUID, VendorIdentityRef | None] = {}
     results: list[UnderUtilisedRead] = []
     for sub, usage in rows:
         utilisation_pct = usage.utilisation_pct or Decimal("0")
@@ -394,9 +408,11 @@ async def get_under_utilised(
 
         product = sub.product
         product_name = product.product_name if product else "Unknown"
-        vendor_name = await _resolve_vendor_name(
-            session, product.vendor_id, vendor_name_cache
-        ) if product else "Unknown"
+        vendor_ref = await _resolve_vendor_ref(
+            session, product.vendor_id, vendor_ref_cache
+        ) if product else None
+        vendor_name = vendor_ref.vendor_name if vendor_ref else "Unknown"
+        vendor_logo_url = vendor_ref.logo_url if vendor_ref else None
         bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
 
         delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
@@ -412,6 +428,7 @@ async def get_under_utilised(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
                 vendor_name=vendor_name,
+                vendor_logo_url=vendor_logo_url,
                 business_unit_name=bu_name,
                 annual_cost=normalised_cost,
                 utilisation_pct=utilisation_pct,

@@ -621,6 +621,7 @@ async def compute_risk_scores(
         composite = round(composite, 2)
 
         vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
+        vendor_logo_url = contract.vendor.logo_url if contract.vendor else None
 
         # Discount optimisation flag: true when current contract discount
         # is below the vendor's typical low-end discount range
@@ -642,6 +643,7 @@ async def compute_risk_scores(
                 contract_reference=contract.contract_reference,
                 vendor_id=contract.vendor_id,
                 vendor_name=vendor_name,
+                vendor_logo_url=vendor_logo_url,
                 contract_end_date=contract.contract_end_date,
                 annual_contract_value=contract.annual_contract_value,
                 currency_code=contract.currency_code,
