@@ -440,6 +440,8 @@ async def get_under_utilised(
                 delivery_method=delivery_method,
                 product_criticality=criticality,
                 embeddedness_indicators=embeddedness,
+                contract_reference=sub.contract.contract_reference if sub.contract else None,
+                pricing_model=product.pricing_model if product else None,
             )
         )
 

@@ -102,6 +102,8 @@ class UnderUtilisedRead(ReadBaseModel):
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
     embeddedness_indicators: list[str] | None = None
+    contract_reference: str | None = None
+    pricing_model: str | None = None
 
 
 # ─── Dormant Subscription ──────────────────────────────────────────────────
