@@ -6,8 +6,9 @@ No RLS is applied to these tables.
 """
 
 import uuid
+from decimal import Decimal
 
-from sqlalchemy import Boolean, Integer, String, Text, Uuid
+from sqlalchemy import Boolean, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -156,6 +157,18 @@ class TaxonomyUpdateFrequency(TimestampMixin, SoftDeleteMixin, Base):
     code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     label: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyRatingLevel(TimestampMixin, SoftDeleteMixin, Base):
+    """H/M/L rating scale for embeddedness dimensions (added in migration p64)."""
+    __tablename__ = "taxonomy_rating_levels"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(50), nullable=False)
+    numeric_value: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 

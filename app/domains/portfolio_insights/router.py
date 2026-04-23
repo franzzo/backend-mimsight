@@ -1,4 +1,4 @@
-"""Portfolio Insights — router (Components 1, 2, 4).
+"""Portfolio Insights — router (Components 1, 2, 3, 4).
 
 Session 2a endpoints:
   GET /portfolio-insights/concentration
@@ -6,21 +6,44 @@ Session 2a endpoints:
   GET /portfolio-insights/risk-distribution/detail
   GET /portfolio-insights/dependency-matrix
 
-All endpoints require a tenant-scoped session (RLS active) and an authenticated user.
+Session 2b endpoints (Component 3):
+  GET    /portfolio-insights/embeddedness/profiles
+  POST   /portfolio-insights/embeddedness/profiles
+  PUT    /portfolio-insights/embeddedness/profiles/{profile_id}
+  DELETE /portfolio-insights/embeddedness/profiles/{profile_id}
+  GET    /portfolio-insights/embeddedness/subscription/{subscription_id}
+  POST   /portfolio-insights/embeddedness/subscription
+  PUT    /portfolio-insights/embeddedness/subscription/{embeddedness_id}
+  GET    /portfolio-insights/embeddedness/vendor/{vendor_id}
+
+Platform profile endpoints use get_async_session (no RLS — shared catalog).
+Tenant subscription endpoints use get_current_tenant_session (RLS active).
 """
+
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import get_async_session
 from app.core.dependencies import get_current_tenant_session
+from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.portfolio_insights import service
 from app.domains.portfolio_insights.schemas import (
     ConcentrationResponse,
     DependencyMatrixResponse,
+    ProductEmbeddednessProfileCreate,
+    ProductEmbeddednessProfileRead,
+    ProductEmbeddednessProfileUpdate,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
+    SubscriptionEmbeddednessCreate,
+    SubscriptionEmbeddednessRead,
+    SubscriptionEmbeddednessUpdate,
+    VendorEmbeddednessRollup,
 )
+from app.shared.schemas import MessageResponse
 
 router = APIRouter(prefix="/portfolio-insights", tags=["portfolio-insights"])
 
@@ -60,3 +83,133 @@ async def dependency_matrix(
 ) -> DependencyMatrixResponse:
     """Dependency matrix bubbles (x=switching difficulty, y=business criticality)."""
     return await service.get_dependency_matrix(session, current_user)
+
+
+# ─── Component 3: Platform profile CRUD (PLATFORM_ADMIN only) ────────────────
+
+@router.get("/embeddedness/profiles", response_model=list[ProductEmbeddednessProfileRead])
+async def list_product_profiles(
+    product_id: UUID | None = Query(default=None),
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> list[ProductEmbeddednessProfileRead]:
+    """List platform embeddedness profiles, optionally filtered by product_id."""
+    return await service.list_product_profiles(session, product_id=product_id)
+
+
+@router.post("/embeddedness/profiles", response_model=ProductEmbeddednessProfileRead, status_code=201)
+async def create_product_profile(
+    body: ProductEmbeddednessProfileCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> ProductEmbeddednessProfileRead:
+    """Create or update a platform embeddedness profile (upsert on product_id+usage_context)."""
+    result = await service.upsert_product_profile(session, body, current_user)
+    await session.commit()
+    return result
+
+
+@router.put("/embeddedness/profiles/{profile_id}", response_model=ProductEmbeddednessProfileRead)
+async def update_product_profile(
+    profile_id: UUID,
+    body: ProductEmbeddednessProfileUpdate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> ProductEmbeddednessProfileRead:
+    """Update dimension fields on an existing platform profile by profile_id."""
+    # Build a create-style payload for upsert, resolving the profile_id → product+context
+    from app.domains.portfolio_insights import repository as _repo
+    existing = await _repo.get_product_profile_by_id(session, profile_id)
+    if existing is None:
+        from app.core.exceptions import EntityNotFound
+        raise EntityNotFound("ProductEmbeddednessProfile", profile_id)
+
+    merged = ProductEmbeddednessProfileCreate(
+        product_id=existing.product_id,
+        usage_context=existing.usage_context,
+        api_integrated=body.api_integrated if body.api_integrated is not None else existing.api_integrated,
+        used_in_model=body.used_in_model if body.used_in_model is not None else existing.used_in_model,
+        benchmark_dependency=body.benchmark_dependency if body.benchmark_dependency is not None else existing.benchmark_dependency,
+        reporting_dependency=body.reporting_dependency if body.reporting_dependency is not None else existing.reporting_dependency,
+        last_reviewed_at=body.last_reviewed_at if body.last_reviewed_at is not None else existing.last_reviewed_at,
+        notes=body.notes if "notes" in body.model_fields_set else existing.notes,
+    )
+    result = await service.upsert_product_profile(session, merged, current_user)
+    await session.commit()
+    return result
+
+
+@router.delete("/embeddedness/profiles/{profile_id}", response_model=MessageResponse)
+async def delete_product_profile(
+    profile_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> MessageResponse:
+    """Soft-delete a platform embeddedness profile."""
+    await service.delete_product_profile(session, profile_id, current_user)
+    await session.commit()
+    return MessageResponse(detail=f"Profile {profile_id} deleted")
+
+
+# ─── Component 3: Tenant subscription embeddedness CRUD ──────────────────────
+
+@router.get(
+    "/embeddedness/subscription/{subscription_id}",
+    response_model=SubscriptionEmbeddednessRead,
+)
+async def get_subscription_embeddedness(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> SubscriptionEmbeddednessRead | None:
+    """Get the embeddedness rating for a subscription (or 404 if not rated)."""
+    from fastapi import HTTPException, status
+    result = await service.get_subscription_embeddedness(session, subscription_id, current_user)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Embeddedness rating not found")
+    return result
+
+
+@router.post(
+    "/embeddedness/subscription",
+    response_model=SubscriptionEmbeddednessRead,
+    status_code=201,
+)
+async def create_subscription_embeddedness(
+    body: SubscriptionEmbeddednessCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> SubscriptionEmbeddednessRead:
+    """Create an embeddedness rating for a subscription with resolution logic."""
+    result = await service.create_subscription_embeddedness(session, body, current_user)
+    await session.commit()
+    return result
+
+
+@router.put(
+    "/embeddedness/subscription/{embeddedness_id}",
+    response_model=SubscriptionEmbeddednessRead,
+)
+async def update_subscription_embeddedness(
+    embeddedness_id: UUID,
+    body: SubscriptionEmbeddednessUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> SubscriptionEmbeddednessRead:
+    """Update an embeddedness rating, re-resolving dimensions and recomputing score."""
+    result = await service.update_subscription_embeddedness(session, embeddedness_id, body, current_user)
+    await session.commit()
+    return result
+
+
+@router.get(
+    "/embeddedness/vendor/{vendor_id}",
+    response_model=VendorEmbeddednessRollup,
+)
+async def vendor_embeddedness_rollup(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> VendorEmbeddednessRollup:
+    """Vendor-level embeddedness rollup (weighted average across subscriptions)."""
+    return await service.get_vendor_embeddedness_rollup(session, vendor_id, current_user)

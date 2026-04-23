@@ -158,8 +158,25 @@ async def upsert_vendor_risk_score(
 async def upsert_subscription_embeddedness(
     session: AsyncSession, row: TenantSubscriptionEmbeddedness,
 ) -> TenantSubscriptionEmbeddedness:
-    """Re-selects after flush to initialise lazy="selectin" subscription relationship (§18.1)."""
+    """Insert a new subscription embeddedness row.
+
+    Re-selects after flush to initialise lazy="selectin" subscription relationship (§18.1).
+    For updates to existing rows, use update_subscription_embeddedness instead.
+    """
     session.add(row)
+    await session.flush()
+    result = await session.execute(
+        select(TenantSubscriptionEmbeddedness).where(
+            TenantSubscriptionEmbeddedness.embeddedness_id == row.embeddedness_id,
+        ),
+    )
+    return result.scalar_one()
+
+
+async def update_subscription_embeddedness(
+    session: AsyncSession, row: TenantSubscriptionEmbeddedness,
+) -> TenantSubscriptionEmbeddedness:
+    """Re-select an already-mutated subscription embeddedness row after flush (§18.1)."""
     await session.flush()
     result = await session.execute(
         select(TenantSubscriptionEmbeddedness).where(
@@ -315,17 +332,133 @@ async def get_portfolio_overview_rows(
     raise NotImplementedError
 
 
+async def list_product_profiles(
+    session: AsyncSession, product_id: UUID | None = None,
+) -> list[ProductEmbeddednessProfile]:
+    """Return all active (non-deleted) product embeddedness profiles.
+
+    Optionally filtered by product_id.
+    """
+    stmt = select(ProductEmbeddednessProfile).where(
+        ProductEmbeddednessProfile.deleted_at.is_(None),
+    )
+    if product_id is not None:
+        stmt = stmt.where(ProductEmbeddednessProfile.product_id == product_id)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_product_profile_by_id(
+    session: AsyncSession, profile_id: UUID,
+) -> ProductEmbeddednessProfile | None:
+    """Fetch a single platform profile by PK (includes soft-deleted rows for admin ops)."""
+    result = await session.execute(
+        select(ProductEmbeddednessProfile).where(
+            ProductEmbeddednessProfile.profile_id == profile_id,
+            ProductEmbeddednessProfile.deleted_at.is_(None),
+        ),
+    )
+    return result.scalar_one_or_none()
+
+
 async def get_product_profile(
     session: AsyncSession, product_id: UUID, usage_context: str | None,
 ) -> ProductEmbeddednessProfile | None:
-    """Exact match on (product_id, usage_context). Caller falls back to context=None."""
-    raise NotImplementedError
+    """Exact match on (product_id, usage_context). Caller falls back to usage_context=None."""
+    if usage_context is None:
+        result = await session.execute(
+            select(ProductEmbeddednessProfile).where(
+                ProductEmbeddednessProfile.product_id == product_id,
+                ProductEmbeddednessProfile.usage_context.is_(None),
+                ProductEmbeddednessProfile.deleted_at.is_(None),
+            ),
+        )
+    else:
+        result = await session.execute(
+            select(ProductEmbeddednessProfile).where(
+                ProductEmbeddednessProfile.product_id == product_id,
+                ProductEmbeddednessProfile.usage_context == usage_context,
+                ProductEmbeddednessProfile.deleted_at.is_(None),
+            ),
+        )
+    return result.scalar_one_or_none()
+
+
+async def get_subscription_embeddedness_by_subscription(
+    session: AsyncSession, tenant_id: UUID, subscription_id: UUID,
+) -> TenantSubscriptionEmbeddedness | None:
+    """Fetch the active embeddedness row for a given subscription within this tenant."""
+    result = await session.execute(
+        select(TenantSubscriptionEmbeddedness).where(
+            TenantSubscriptionEmbeddedness.tenant_id == tenant_id,
+            TenantSubscriptionEmbeddedness.subscription_id == subscription_id,
+            TenantSubscriptionEmbeddedness.deleted_at.is_(None),
+        ),
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_subscription_embeddedness_by_id(
+    session: AsyncSession, tenant_id: UUID, embeddedness_id: UUID,
+) -> TenantSubscriptionEmbeddedness | None:
+    """Fetch a subscription embeddedness row by its own PK within this tenant."""
+    result = await session.execute(
+        select(TenantSubscriptionEmbeddedness).where(
+            TenantSubscriptionEmbeddedness.tenant_id == tenant_id,
+            TenantSubscriptionEmbeddedness.embeddedness_id == embeddedness_id,
+            TenantSubscriptionEmbeddedness.deleted_at.is_(None),
+        ),
+    )
+    return result.scalar_one_or_none()
 
 
 async def get_subscription_rollup_inputs(
     session: AsyncSession, tenant_id: UUID, vendor_id: UUID,
 ) -> "list[SubscriptionRollupInput]":
-    raise NotImplementedError
+    """Collect per-subscription embeddedness rollup inputs for one vendor+tenant.
+
+    Joins subscriptions → contracts (for vendor_id filter), then left-joins
+    tenant_subscription_embeddedness (for score) and vendor_products + taxonomy_criticalities
+    (for criticality numeric_value).
+    Only returns subscriptions that have an active embeddedness row.
+    """
+    from app.domains.portfolio_insights.scoring.embeddedness import SubscriptionRollupInput
+
+    rows = await session.execute(
+        text("""
+            SELECT
+                s.subscription_id,
+                s.product_id,
+                s.annual_cost,
+                s.licensed_seats,
+                tse.embeddedness_score,
+                COALESCE(tc.numeric_value, 50) AS criticality_value
+            FROM subscriptions s
+            JOIN contracts c ON c.contract_id = s.contract_id
+            JOIN tenant_subscription_embeddedness tse
+                ON tse.subscription_id = s.subscription_id
+                AND tse.tenant_id = CAST(:tid AS uuid)
+                AND tse.deleted_at IS NULL
+            JOIN vendor_products vp ON vp.product_id = s.product_id
+            LEFT JOIN taxonomy_criticalities tc ON tc.code = vp.product_criticality
+            WHERE c.tenant_id = CAST(:tid AS uuid)
+              AND c.vendor_id = CAST(:vid AS uuid)
+              AND s.deleted_at IS NULL
+              AND c.deleted_at IS NULL
+              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+        """).bindparams(tid=str(tenant_id), vid=str(vendor_id))
+    )
+    return [
+        SubscriptionRollupInput(
+            subscription_id=UUID(str(r.subscription_id)),
+            product_id=UUID(str(r.product_id)),
+            score_0_to_12=Decimal(str(r.embeddedness_score)),
+            annual_cost=Decimal(str(r.annual_cost)),
+            licensed_seats=r.licensed_seats,
+            criticality_value=Decimal(str(r.criticality_value)),
+        )
+        for r in rows
+    ]
 
 
 async def get_active_insights(

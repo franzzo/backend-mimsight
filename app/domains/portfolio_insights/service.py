@@ -1,40 +1,85 @@
-"""Portfolio Insights — service layer (Components 1, 2, 4 + recompute).
+"""Portfolio Insights — service layer.
 
-Session 2a scope:
-  - get_top_concentration       (Component 1)
-  - get_risk_distribution       (Component 2)
-  - get_risk_distribution_detail (Component 2 detail)
-  - get_dependency_matrix       (Component 4)
-  - recompute_vendor_risk       (recompute engine, single vendor)
-  - recompute_all_vendor_risks_for_tenant (bulk trigger, returns count)
+Session 2a scope (Components 1, 2, 4 + recompute):
+  - get_top_concentration, get_risk_distribution, get_risk_distribution_detail
+  - get_dependency_matrix
+  - recompute_vendor_risk, recompute_all_vendor_risks_for_tenant
+
+Session 2b scope (Component 3 — Embeddedness CRUD):
+  - list_product_profiles, upsert_product_profile, delete_product_profile
+  - get_subscription_embeddedness, create_subscription_embeddedness
+  - update_subscription_embeddedness, get_vendor_embeddedness_rollup
 
 Cross-domain imports MUST NOT come from other domains' models.py (§18.5).
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.portfolio_insights import repository
-from app.domains.portfolio_insights.models import VendorRiskScore
+from app.domains.portfolio_insights.models import (
+    ProductEmbeddednessProfile,
+    TenantSubscriptionEmbeddedness,
+    VendorRiskScore,
+)
 from app.domains.portfolio_insights.schemas import (
     ConcentrationResponse,
     DependencyMatrixBubble,
     DependencyMatrixResponse,
+    ProductEmbeddednessDriver,
+    ProductEmbeddednessProfileCreate,
+    ProductEmbeddednessProfileRead,
+    ProductEmbeddednessProfileUpdate,
     RiskBandCount,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
     RiskFactorBreakdown,
+    SubscriptionEmbeddednessCreate,
+    SubscriptionEmbeddednessRead,
+    SubscriptionEmbeddednessUpdate,
     VendorConcentrationItem,
+    VendorEmbeddednessRollup,
 )
 from app.domains.portfolio_insights.scoring.concentration import classify_concentration
+from app.domains.portfolio_insights.scoring.embeddedness import (
+    RATING_VALUE,
+    ProductRatingInputs,
+    RollupWeights,
+    compute_product_embeddedness,
+    rollup_to_vendor,
+)
 from app.domains.portfolio_insights.scoring.quadrant import classify_quadrant
 from app.domains.portfolio_insights.scoring.risk import RiskInputs, compute_risk
 from app.domains.portfolio_insights.scoring.weights import resolve_tenant_weights
+from app.domains.taxonomy.models import TaxonomyRatingLevel, TaxonomyUsageContext
+from app.domains.taxonomy.service import validate_taxonomy_code, validate_taxonomy_codes
 from app.shared.models import utcnow
+
+_PLATFORM_ROLES = {"PLATFORM_ADMIN"}
+
+
+def _require_platform_admin(current_user: CurrentUser) -> None:
+    if current_user.role_name not in _PLATFORM_ROLES:
+        raise BusinessRuleViolation(
+            "PERMISSION_DENIED",
+            "Platform profile management requires PLATFORM_ADMIN role",
+        )
+
+
+def _require_procurement_manager(current_user: CurrentUser) -> None:
+    # Mirrors require_role("PROCUREMENT_MANAGER") hierarchy: allows ranks ≤ 2
+    allowed_roles = {"PLATFORM_ADMIN", "TENANT_ADMIN", "PROCUREMENT_MANAGER"}
+    if current_user.role_name not in allowed_roles:
+        raise BusinessRuleViolation(
+            "PERMISSION_DENIED",
+            "Subscription embeddedness management requires PROCUREMENT_MANAGER role or above",
+        )
 
 
 # ─── Component 1: Top Vendor Concentration ────────────────────────────────────
@@ -317,3 +362,452 @@ async def recompute_all_vendor_risks_for_tenant(
         await session.commit()
         count += 1
     return count
+
+
+# ─── Resolution helper (pure — no DB access; tested independently) ────────────
+
+def _resolve_dimensions(
+    baseline: ProductEmbeddednessProfile | None,
+    api_integrated_override: str | None,
+    used_in_model_override: str | None,
+    benchmark_dependency_override: str | None,
+    reporting_dependency_override: str | None,
+) -> dict[str, str]:
+    """Resolve 4 embeddedness dimension values from platform baseline + tenant overrides.
+
+    Priority (per §7):
+      1. Tenant override (if present) → use override
+      2. Platform baseline (if found) → use baseline value
+      3. Neither → "LOW" (neutral safe default)
+
+    Returns a dict with keys: api_integrated, used_in_model,
+    benchmark_dependency, reporting_dependency.
+    """
+    _FALLBACK = "LOW"
+
+    def _pick(override: str | None, baseline_val: str | None) -> str:
+        if override is not None:
+            return override
+        if baseline_val is not None:
+            return baseline_val
+        return _FALLBACK
+
+    base_api = baseline.api_integrated if baseline else None
+    base_model = baseline.used_in_model if baseline else None
+    base_bench = baseline.benchmark_dependency if baseline else None
+    base_report = baseline.reporting_dependency if baseline else None
+
+    return {
+        "api_integrated": _pick(api_integrated_override, base_api),
+        "used_in_model": _pick(used_in_model_override, base_model),
+        "benchmark_dependency": _pick(benchmark_dependency_override, base_bench),
+        "reporting_dependency": _pick(reporting_dependency_override, base_report),
+    }
+
+
+async def _get_subscription_vendor_and_product(
+    session: AsyncSession, tenant_id: UUID, subscription_id: UUID,
+) -> tuple[UUID, UUID] | None:
+    """Return (vendor_id, product_id) for an active subscription owned by this tenant.
+
+    Returns None if the subscription does not exist, belongs to a different tenant,
+    or is under an EXPIRED / TERMINATED contract (inactive subscriptions cannot be rated
+    because they are excluded from rollup calculations).
+    """
+    row = await session.execute(
+        text("""
+            SELECT c.vendor_id, s.product_id
+            FROM subscriptions s
+            JOIN contracts c ON c.contract_id = s.contract_id
+            WHERE s.subscription_id = CAST(:sid AS uuid)
+              AND c.tenant_id = CAST(:tid AS uuid)
+              AND s.deleted_at IS NULL
+              AND c.deleted_at IS NULL
+              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+        """).bindparams(sid=str(subscription_id), tid=str(tenant_id))
+    )
+    r = row.mappings().first()
+    if r is None:
+        return None
+    return UUID(str(r["vendor_id"])), UUID(str(r["product_id"]))
+
+
+async def _resolve_and_score(
+    session: AsyncSession,
+    product_id: UUID,
+    usage_context: str,
+    api_integrated_override: str | None,
+    used_in_model_override: str | None,
+    benchmark_dependency_override: str | None,
+    reporting_dependency_override: str | None,
+) -> tuple[dict[str, str], Decimal, str]:
+    """Look up platform baseline, apply overrides, compute score+label.
+
+    Returns (resolved_dims, score, label).
+    """
+    baseline = await repository.get_product_profile(session, product_id, usage_context)
+    if baseline is None:
+        # Fallback: try the default (NULL) baseline for this product
+        baseline = await repository.get_product_profile(session, product_id, None)
+
+    resolved = _resolve_dimensions(
+        baseline,
+        api_integrated_override,
+        used_in_model_override,
+        benchmark_dependency_override,
+        reporting_dependency_override,
+    )
+
+    inputs = ProductRatingInputs(
+        api_integrated=resolved["api_integrated"],
+        used_in_model=resolved["used_in_model"],
+        benchmark_dependency=resolved["benchmark_dependency"],
+        reporting_dependency=resolved["reporting_dependency"],
+    )
+    score, label = compute_product_embeddedness(inputs, RATING_VALUE)
+    return resolved, score, label
+
+
+# ─── Component 3: Platform profile CRUD (PLATFORM_ADMIN) ─────────────────────
+
+async def list_product_profiles(
+    session: AsyncSession,
+    product_id: UUID | None = None,
+) -> list[ProductEmbeddednessProfileRead]:
+    """List all active platform embeddedness profiles, optionally filtered by product."""
+    rows = await repository.list_product_profiles(session, product_id=product_id)
+    return [ProductEmbeddednessProfileRead.model_validate(r) for r in rows]
+
+
+async def upsert_product_profile(
+    session: AsyncSession,
+    payload: ProductEmbeddednessProfileCreate,
+    current_user: CurrentUser,
+) -> ProductEmbeddednessProfileRead:
+    """Create or update a platform embeddedness profile.
+
+    Upserts on (product_id, usage_context) key — if an active row already exists,
+    its dimension fields are updated in place.
+    L2 taxonomy validation (§18.8) fires before any write.
+    """
+    _require_platform_admin(current_user)
+
+    # L2 validation — usage_context (nullable)
+    if payload.usage_context is not None:
+        await validate_taxonomy_code(
+            session, TaxonomyUsageContext, payload.usage_context, "usage_context",
+        )
+
+    # L2 validation — four rating level dimensions
+    rating_codes = [
+        payload.api_integrated,
+        payload.used_in_model,
+        payload.benchmark_dependency,
+        payload.reporting_dependency,
+    ]
+    await validate_taxonomy_codes(
+        session, TaxonomyRatingLevel, rating_codes, "rating level dimensions",
+    )
+
+    existing = await repository.get_product_profile(
+        session, payload.product_id, payload.usage_context,
+    )
+
+    if existing is not None:
+        existing.api_integrated = payload.api_integrated
+        existing.used_in_model = payload.used_in_model
+        existing.benchmark_dependency = payload.benchmark_dependency
+        existing.reporting_dependency = payload.reporting_dependency
+        existing.last_reviewed_at = payload.last_reviewed_at
+        existing.last_reviewed_by = current_user.user_id
+        existing.notes = payload.notes
+        existing.updated_by = current_user.user_id
+        row = await repository.upsert_product_profile(session, existing)
+    else:
+        row = ProductEmbeddednessProfile(
+            product_id=payload.product_id,
+            usage_context=payload.usage_context,
+            api_integrated=payload.api_integrated,
+            used_in_model=payload.used_in_model,
+            benchmark_dependency=payload.benchmark_dependency,
+            reporting_dependency=payload.reporting_dependency,
+            last_reviewed_at=payload.last_reviewed_at,
+            last_reviewed_by=current_user.user_id,
+            notes=payload.notes,
+            created_by=current_user.user_id,
+            updated_by=current_user.user_id,
+        )
+        row = await repository.upsert_product_profile(session, row)
+
+    return ProductEmbeddednessProfileRead.model_validate(row)
+
+
+async def delete_product_profile(
+    session: AsyncSession, profile_id: UUID, current_user: CurrentUser,
+) -> None:
+    """Soft-delete a platform embeddedness profile."""
+    _require_platform_admin(current_user)
+
+    row = await repository.get_product_profile_by_id(session, profile_id)
+    if row is None:
+        raise EntityNotFound("ProductEmbeddednessProfile", profile_id)
+
+    row.deleted_at = utcnow()
+    row.updated_by = current_user.user_id
+    await session.flush()
+
+
+# ─── Component 3: Tenant subscription embeddedness CRUD (PROCUREMENT_MANAGER) ─
+
+async def get_subscription_embeddedness(
+    session: AsyncSession, subscription_id: UUID, current_user: CurrentUser,
+) -> SubscriptionEmbeddednessRead | None:
+    """Return the active embeddedness rating for a subscription, or None."""
+    row = await repository.get_subscription_embeddedness_by_subscription(
+        session, current_user.tenant_id, subscription_id,
+    )
+    if row is None:
+        return None
+    return SubscriptionEmbeddednessRead.model_validate(row)
+
+
+async def create_subscription_embeddedness(
+    session: AsyncSession,
+    payload: SubscriptionEmbeddednessCreate,
+    current_user: CurrentUser,
+) -> SubscriptionEmbeddednessRead:
+    """Create a tenant subscription embeddedness rating.
+
+    Resolution (§7): platform baseline (product_id, usage_context)
+    → fallback to (product_id, NULL) → apply tenant overrides → compute score.
+    Cascades recompute_vendor_risk for the affected vendor.
+    """
+    _require_procurement_manager(current_user)
+
+    # Verify subscription belongs to this tenant + get vendor/product
+    ids = await _get_subscription_vendor_and_product(
+        session, current_user.tenant_id, payload.subscription_id,
+    )
+    if ids is None:
+        raise EntityNotFound("Subscription", payload.subscription_id)
+    vendor_id, product_id = ids
+
+    # Guard: no active row already exists
+    existing = await repository.get_subscription_embeddedness_by_subscription(
+        session, current_user.tenant_id, payload.subscription_id,
+    )
+    if existing is not None:
+        raise BusinessRuleViolation(
+            "DUPLICATE_EMBEDDEDNESS",
+            f"Subscription {payload.subscription_id} already has an active embeddedness rating. "
+            "Use PUT to update it.",
+        )
+
+    # L2 validation
+    await validate_taxonomy_code(
+        session, TaxonomyUsageContext, payload.usage_context, "usage_context",
+    )
+    overrides = [v for v in [
+        payload.api_integrated_override,
+        payload.used_in_model_override,
+        payload.benchmark_dependency_override,
+        payload.reporting_dependency_override,
+    ] if v is not None]
+    if overrides:
+        await validate_taxonomy_codes(session, TaxonomyRatingLevel, overrides, "rating level overrides")
+
+    # Resolve dimensions + compute score
+    resolved, score, label = await _resolve_and_score(
+        session,
+        product_id,
+        payload.usage_context,
+        payload.api_integrated_override,
+        payload.used_in_model_override,
+        payload.benchmark_dependency_override,
+        payload.reporting_dependency_override,
+    )
+
+    row = TenantSubscriptionEmbeddedness(
+        tenant_id=current_user.tenant_id,
+        subscription_id=payload.subscription_id,
+        usage_context=payload.usage_context,
+        api_integrated_override=payload.api_integrated_override,
+        used_in_model_override=payload.used_in_model_override,
+        benchmark_dependency_override=payload.benchmark_dependency_override,
+        reporting_dependency_override=payload.reporting_dependency_override,
+        resolved_api_integrated=resolved["api_integrated"],
+        resolved_used_in_model=resolved["used_in_model"],
+        resolved_benchmark_dependency=resolved["benchmark_dependency"],
+        resolved_reporting_dependency=resolved["reporting_dependency"],
+        embeddedness_score=score,
+        embeddedness_label=label,
+        last_reviewed_at=payload.last_reviewed_at,
+        last_reviewed_by=current_user.user_id,
+        notes=payload.notes,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    row = await repository.upsert_subscription_embeddedness(session, row)
+
+    # Cascade: recompute vendor risk so vendor_risk_scores.embeddedness_rollup stays fresh
+    await recompute_vendor_risk(session, current_user.tenant_id, vendor_id)
+
+    return SubscriptionEmbeddednessRead.model_validate(row)
+
+
+async def update_subscription_embeddedness(
+    session: AsyncSession,
+    embeddedness_id: UUID,
+    payload: SubscriptionEmbeddednessUpdate,
+    current_user: CurrentUser,
+) -> SubscriptionEmbeddednessRead:
+    """Update an existing subscription embeddedness rating and re-resolve dimensions."""
+    _require_procurement_manager(current_user)
+
+    row = await repository.get_subscription_embeddedness_by_id(
+        session, current_user.tenant_id, embeddedness_id,
+    )
+    if row is None:
+        raise EntityNotFound("TenantSubscriptionEmbeddedness", embeddedness_id)
+
+    # Get vendor/product ids for cascade
+    ids = await _get_subscription_vendor_and_product(
+        session, current_user.tenant_id, row.subscription_id,
+    )
+    if ids is None:
+        raise EntityNotFound("Subscription", row.subscription_id)
+    vendor_id, product_id = ids
+
+    # Apply mutable fields from payload
+    new_usage_context = payload.usage_context if payload.usage_context is not None else row.usage_context
+    new_api_override = payload.api_integrated_override if "api_integrated_override" in payload.model_fields_set else row.api_integrated_override
+    new_model_override = payload.used_in_model_override if "used_in_model_override" in payload.model_fields_set else row.used_in_model_override
+    new_bench_override = payload.benchmark_dependency_override if "benchmark_dependency_override" in payload.model_fields_set else row.benchmark_dependency_override
+    new_report_override = payload.reporting_dependency_override if "reporting_dependency_override" in payload.model_fields_set else row.reporting_dependency_override
+
+    # L2 validation on updated values
+    if payload.usage_context is not None:
+        await validate_taxonomy_code(
+            session, TaxonomyUsageContext, payload.usage_context, "usage_context",
+        )
+    new_overrides = [v for v in [
+        new_api_override, new_model_override, new_bench_override, new_report_override,
+    ] if v is not None]
+    if new_overrides:
+        await validate_taxonomy_codes(session, TaxonomyRatingLevel, new_overrides, "rating level overrides")
+
+    # Re-resolve dimensions from updated overrides
+    resolved, score, label = await _resolve_and_score(
+        session,
+        product_id,
+        new_usage_context,
+        new_api_override,
+        new_model_override,
+        new_bench_override,
+        new_report_override,
+    )
+
+    row.usage_context = new_usage_context
+    row.api_integrated_override = new_api_override
+    row.used_in_model_override = new_model_override
+    row.benchmark_dependency_override = new_bench_override
+    row.reporting_dependency_override = new_report_override
+    row.resolved_api_integrated = resolved["api_integrated"]
+    row.resolved_used_in_model = resolved["used_in_model"]
+    row.resolved_benchmark_dependency = resolved["benchmark_dependency"]
+    row.resolved_reporting_dependency = resolved["reporting_dependency"]
+    row.embeddedness_score = score
+    row.embeddedness_label = label
+    if payload.last_reviewed_at is not None:
+        row.last_reviewed_at = payload.last_reviewed_at
+    row.last_reviewed_by = current_user.user_id
+    if "notes" in payload.model_fields_set:
+        row.notes = payload.notes
+    row.updated_by = current_user.user_id
+
+    row = await repository.update_subscription_embeddedness(session, row)
+
+    # Cascade: recompute vendor risk
+    await recompute_vendor_risk(session, current_user.tenant_id, vendor_id)
+
+    return SubscriptionEmbeddednessRead.model_validate(row)
+
+
+# ─── Component 3: Vendor embeddedness rollup ─────────────────────────────────
+
+async def get_vendor_embeddedness_rollup(
+    session: AsyncSession, vendor_id: UUID, current_user: CurrentUser,
+) -> VendorEmbeddednessRollup:
+    """Weighted average of subscription embeddedness scores for a vendor → rollup."""
+    tenant_id = current_user.tenant_id
+    weights_cfg = await resolve_tenant_weights(session, tenant_id)
+
+    rollup_inputs = await repository.get_subscription_rollup_inputs(session, tenant_id, vendor_id)
+
+    rollup_weights = RollupWeights(
+        ew_cost=weights_cfg.embedded_rollup_weights.ew_cost,
+        ew_seat_count=weights_cfg.embedded_rollup_weights.ew_seat_count,
+        ew_criticality=weights_cfg.embedded_rollup_weights.ew_criticality,
+    )
+
+    rollup_score, rollup_label = rollup_to_vendor(rollup_inputs, rollup_weights)
+
+    # Batch-load product names for all rollup inputs in a single query
+    product_name_map: dict[UUID, str] = {}
+    if rollup_inputs:
+        unique_product_ids = list({inp.product_id for inp in rollup_inputs})
+        pid_list = "{" + ",".join(str(p) for p in unique_product_ids) + "}"
+        pnames = await session.execute(
+            text("""
+                SELECT product_id, product_name
+                FROM vendor_products
+                WHERE product_id = ANY(CAST(:pids AS uuid[]))
+            """).bindparams(pids=pid_list)
+        )
+        for pr in pnames.mappings():
+            product_name_map[UUID(str(pr["product_id"]))] = pr["product_name"]
+
+    # Build per-product driver list
+    drivers: list[ProductEmbeddednessDriver] = []
+    for inp in rollup_inputs:
+        product_name = product_name_map.get(inp.product_id, str(inp.product_id))
+
+        dims_label: str
+        if inp.score_0_to_12 >= 9:
+            dims_label = "HIGH"
+        elif inp.score_0_to_12 >= 6:
+            dims_label = "MEDIUM"
+        else:
+            dims_label = "LOW"
+
+        drivers.append(ProductEmbeddednessDriver(
+            product_id=inp.product_id,
+            product_name=product_name,
+            embeddedness_label=dims_label,
+            weighted_contribution=inp.score_0_to_12.quantize(Decimal("0.01")),
+        ))
+
+    # Get vendor name from vendor_risk_scores (already has the relationship loaded)
+    scores = await repository.get_vendor_risk_scores(session, tenant_id)
+    vendor_name = str(vendor_id)  # fallback
+    for s in scores:
+        if s.vendor_id == vendor_id:
+            vendor_name = s.vendor_name
+            break
+
+    if not vendor_name or vendor_name == str(vendor_id):
+        vrow = await session.execute(
+            text("SELECT vendor_name FROM vendors WHERE vendor_id = CAST(:vid AS uuid)")
+            .bindparams(vid=str(vendor_id))
+        )
+        vr = vrow.mappings().first()
+        if vr:
+            vendor_name = vr["vendor_name"]
+
+    return VendorEmbeddednessRollup(
+        vendor_id=vendor_id,
+        vendor_name=vendor_name,
+        rollup_score=rollup_score.quantize(Decimal("0.01")),
+        rollup_label=rollup_label,
+        drivers=drivers,
+    )
