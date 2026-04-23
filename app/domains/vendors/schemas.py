@@ -139,9 +139,12 @@ class VendorPortfolioItemRead(VendorListItemRead):
 
     Same shape as VendorListItemRead — membership is enforced server-side via an
     EXISTS subquery on Subscription → VendorProduct → Vendor, not by spend amount.
-    Kept as a distinct type so the two endpoints can evolve independently
-    (e.g. adding subscription_count here without touching the catalog schema).
+    Kept as a distinct type so the two endpoints can evolve independently.
     """
+
+    sector_served: str | None = None        # vendors.market_sector
+    spend_share_pct: Decimal = Decimal("0") # vendor_spend / tenant_total * 100
+    contract_count: int = 0                 # COUNT(DISTINCT active contracts)
 
 
 # ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────

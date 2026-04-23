@@ -191,14 +191,14 @@ async def list_portfolio_vendors(
     market_sector: str | None = None,
     switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
-) -> tuple[list[tuple[Vendor, int, float | None]], int]:
-    """List vendors the tenant actively subscribes to, with product counts and spend.
+) -> tuple[list[tuple[Vendor, int, float | None, int]], int]:
+    """List vendors the tenant actively subscribes to, with product counts, spend and contract count.
 
     Membership is defined as: at least one active Subscription → VendorProduct → Vendor.
     Uses an EXISTS subquery — semantically correct (membership, not spend-based).
-    tenant_spend is still computed as a correlated subquery for display purposes.
+    tenant_spend and contract_count are correlated subqueries for display purposes.
     """
-    from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+    from app.domains.contracts.models import Contract, Subscription  # cross-domain JOIN dependency
 
     product_count_subq = (
         select(func.count(VendorProduct.product_id))
@@ -222,6 +222,17 @@ async def list_portfolio_vendors(
         .scalar_subquery()
     )
 
+    contract_count_subq = (
+        select(func.count(func.distinct(Contract.contract_id)))
+        .where(
+            Contract.vendor_id == Vendor.vendor_id,
+            Contract.tenant_id == tenant_id,
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.notin_(["EXPIRED", "TERMINATED"]),
+        )
+        .scalar_subquery()
+    )
+
     # EXISTS: vendor is in portfolio iff tenant has ≥1 active subscription to its products
     has_subscription = (
         select(VendorProduct.vendor_id)
@@ -240,6 +251,7 @@ async def list_portfolio_vendors(
             Vendor,
             product_count_subq.label("product_count"),
             tenant_spend_subq.label("tenant_spend"),
+            contract_count_subq.label("contract_count"),
         )
         .where(
             Vendor.deleted_at.is_(None),
@@ -313,7 +325,12 @@ async def list_portfolio_vendors(
     result = await session.execute(q)
     rows = result.all()
     return [
-        (row.Vendor, row.product_count, float(row.tenant_spend) if row.tenant_spend is not None else None)
+        (
+            row.Vendor,
+            row.product_count,
+            float(row.tenant_spend) if row.tenant_spend is not None else None,
+            int(row.contract_count) if row.contract_count is not None else 0,
+        )
         for row in rows
     ], total
 

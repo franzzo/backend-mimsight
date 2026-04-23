@@ -180,13 +180,24 @@ async def list_portfolio_vendors(
         switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )
+    # Compute tenant total spend as sum of all portfolio vendor spends (denominator for share %)
+    tenant_total_spend = sum(
+        Decimal(str(spend)) for _, _, spend, _ in rows if spend is not None
+    )
     items = [
         VendorPortfolioItemRead(
             **VendorRead.model_validate(vendor).model_dump(),
             product_count=count,
             tenant_spend=Decimal(str(spend)) if spend is not None else None,
+            sector_served=vendor.market_sector,
+            spend_share_pct=(
+                (Decimal(str(spend)) / tenant_total_spend * 100).quantize(Decimal("0.01"))
+                if spend is not None and tenant_total_spend > 0
+                else Decimal("0")
+            ),
+            contract_count=contract_count,
         )
-        for vendor, count, spend in rows
+        for vendor, count, spend, contract_count in rows
     ]
     return items, total
 

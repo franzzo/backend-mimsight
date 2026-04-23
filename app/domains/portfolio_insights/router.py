@@ -1,4 +1,4 @@
-"""Portfolio Insights — router (Components 1, 2, 3, 4).
+"""Portfolio Insights — router (Components 1, 2, 3, 4, 5, 7).
 
 Session 2a endpoints:
   GET /portfolio-insights/concentration
@@ -16,6 +16,12 @@ Session 2b endpoints (Component 3):
   PUT    /portfolio-insights/embeddedness/subscription/{embeddedness_id}
   GET    /portfolio-insights/embeddedness/vendor/{vendor_id}
 
+Session 2c endpoints (Components 5, 7):
+  GET  /portfolio-insights/clusters
+  GET  /portfolio-insights/insights
+  POST /portfolio-insights/insights/{insight_id}/acknowledge
+  POST /portfolio-insights/insights/{insight_id}/dismiss
+
 Platform profile endpoints use get_async_session (no RLS — shared catalog).
 Tenant subscription endpoints use get_current_tenant_session (RLS active).
 """
@@ -31,8 +37,11 @@ from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.portfolio_insights import service
 from app.domains.portfolio_insights.schemas import (
+    ActionableInsightRead,
+    ClusterAnalysisResponse,
     ConcentrationResponse,
     DependencyMatrixResponse,
+    InsightDismissRequest,
     ProductEmbeddednessProfileCreate,
     ProductEmbeddednessProfileRead,
     ProductEmbeddednessProfileUpdate,
@@ -213,3 +222,58 @@ async def vendor_embeddedness_rollup(
 ) -> VendorEmbeddednessRollup:
     """Vendor-level embeddedness rollup (weighted average across subscriptions)."""
     return await service.get_vendor_embeddedness_rollup(session, vendor_id, current_user)
+
+
+# ─── Component 5: Cluster Analysis ───────────────────────────────────────────
+
+@router.get("/clusters", response_model=ClusterAnalysisResponse)
+async def cluster_analysis(
+    grouping: str = Query("segment", pattern="^(segment|market_sector)$"),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> ClusterAnalysisResponse:
+    """Vendor clusters grouped by segment or market_sector with overlap and spend."""
+    return await service.get_cluster_analysis(session, current_user, grouping=grouping)
+
+
+# ─── Component 7: Actionable Insights ────────────────────────────────────────
+
+@router.get("/insights", response_model=list[ActionableInsightRead])
+async def list_insights(
+    insight_type: str | None = Query(default=None),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> list[ActionableInsightRead]:
+    """Active (non-dismissed) insights for the current tenant."""
+    return await service.list_active_insights(session, current_user, insight_type=insight_type)
+
+
+@router.post(
+    "/insights/{insight_id}/acknowledge",
+    response_model=ActionableInsightRead,
+)
+async def acknowledge_insight(
+    insight_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> ActionableInsightRead:
+    """Mark an insight as acknowledged."""
+    result = await service.acknowledge_insight(session, insight_id, current_user)
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/insights/{insight_id}/dismiss",
+    response_model=ActionableInsightRead,
+)
+async def dismiss_insight(
+    insight_id: UUID,
+    body: InsightDismissRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> ActionableInsightRead:
+    """Dismiss an insight (excluded from future list responses)."""
+    result = await service.dismiss_insight(session, insight_id, body, current_user)
+    await session.commit()
+    return result

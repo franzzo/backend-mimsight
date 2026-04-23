@@ -10,10 +10,15 @@ Session 2b scope (Component 3 — Embeddedness CRUD):
   - get_subscription_embeddedness, create_subscription_embeddedness
   - update_subscription_embeddedness, get_vendor_embeddedness_rollup
 
+Session 2c scope (Components 5, 6, 7):
+  - get_cluster_analysis
+  - list_active_insights, acknowledge_insight, dismiss_insight
+  - regenerate_insights_for_tenant
+
 Cross-domain imports MUST NOT come from other domains' models.py (§18.5).
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -28,10 +33,14 @@ from app.domains.portfolio_insights.models import (
     TenantSubscriptionEmbeddedness,
     VendorRiskScore,
 )
+from app.domains.portfolio_insights.models import ActionableInsight
 from app.domains.portfolio_insights.schemas import (
+    ActionableInsightRead,
+    ClusterAnalysisResponse,
     ConcentrationResponse,
     DependencyMatrixBubble,
     DependencyMatrixResponse,
+    InsightDismissRequest,
     ProductEmbeddednessDriver,
     ProductEmbeddednessProfileCreate,
     ProductEmbeddednessProfileRead,
@@ -54,6 +63,7 @@ from app.domains.portfolio_insights.scoring.embeddedness import (
     compute_product_embeddedness,
     rollup_to_vendor,
 )
+from app.domains.portfolio_insights.scoring.insights import run_all_rules
 from app.domains.portfolio_insights.scoring.quadrant import classify_quadrant
 from app.domains.portfolio_insights.scoring.risk import RiskInputs, compute_risk
 from app.domains.portfolio_insights.scoring.weights import resolve_tenant_weights
@@ -811,3 +821,154 @@ async def get_vendor_embeddedness_rollup(
         rollup_label=rollup_label,
         drivers=drivers,
     )
+
+
+# ─── Component 5: Cluster Analysis ───────────────────────────────────────────
+
+async def get_cluster_analysis(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    grouping: str,
+) -> ClusterAnalysisResponse:
+    """Group portfolio vendors by segment or market_sector; compute combined spend and overlap."""
+    tenant_id = current_user.tenant_id
+    if grouping == "market_sector":
+        rows = await repository.get_cluster_rows_by_market_sector(session, tenant_id)
+    else:
+        rows = await repository.get_cluster_rows_by_segment(session, tenant_id)
+    return ClusterAnalysisResponse(
+        grouping=grouping,  # type: ignore[arg-type]
+        rows=rows,
+        currency_code="USD",
+    )
+
+
+# ─── Component 7: Actionable Insights ────────────────────────────────────────
+
+# Map rule insight_type codes (from scoring/insights.py) to DB CHECK constraint values
+_INSIGHT_TYPE_MAP: dict[str, str] = {
+    "OVERLAP": "OVERLAP_ALERT",
+    "RENEWAL": "HIGH_RISK_RENEWAL",
+    "CONCENTRATION": "CONCENTRATION_RISK",
+    "PRICING": "MARKET_PRICING",
+    "USAGE": "USAGE_WASTE",
+    "GOVERNANCE": "GOVERNANCE_GAP",
+    "EMBEDDEDNESS": "EMBEDDEDNESS_ALERT",
+    "RISK": "CONCENTRATION_RISK",
+}
+
+
+async def list_active_insights(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    insight_type: str | None = None,
+) -> list[ActionableInsightRead]:
+    """Return active (non-dismissed) insights for the current tenant."""
+    rule_code: str | None = None
+    rows = await repository.get_active_insights(session, current_user.tenant_id, rule_code=rule_code)
+    results = [ActionableInsightRead.model_validate(r) for r in rows]
+    if insight_type is not None:
+        results = [r for r in results if r.insight_type == insight_type]
+    return results
+
+
+async def acknowledge_insight(
+    session: AsyncSession, insight_id: UUID, current_user: CurrentUser,
+) -> ActionableInsightRead:
+    """Mark an insight as acknowledged; preserves it in the active list."""
+    row = await repository.get_insight_by_id(session, current_user.tenant_id, insight_id)
+    if row is None:
+        raise EntityNotFound("ActionableInsight", insight_id)
+    row.acknowledged_at = utcnow()
+    row.acknowledged_by = current_user.user_id
+    await session.flush()
+    return ActionableInsightRead.model_validate(row)
+
+
+async def dismiss_insight(
+    session: AsyncSession,
+    insight_id: UUID,
+    payload: InsightDismissRequest,
+    current_user: CurrentUser,
+) -> ActionableInsightRead:
+    """Dismiss an insight; it will be excluded from future list responses."""
+    row = await repository.get_insight_by_id(session, current_user.tenant_id, insight_id)
+    if row is None:
+        raise EntityNotFound("ActionableInsight", insight_id)
+    row.dismissed_at = utcnow()
+    row.dismissed_by = current_user.user_id
+    row.dismissed_reason = payload.reason
+    await session.flush()
+    return ActionableInsightRead.model_validate(row)
+
+
+async def regenerate_insights_for_tenant(
+    session: AsyncSession, tenant_id: UUID,
+) -> int:
+    """Run all insight rules, write new rows, expire stale ones. Returns new-row count.
+
+    Cooldown: skip a rule result when an active (non-dismissed) insight with the
+    same rule_code and overlapping primary vendor_id was generated within the last
+    insight_cooldown_days days.  The cooldown window is resolved from
+    tenant_scoring_configs.insight_cooldown_days (§8.5 / §16 Q3).
+    """
+    weights_cfg = await resolve_tenant_weights(session, tenant_id)
+    cooldown_days = weights_cfg.insight_cooldown_days
+
+    # Load full analytics context (all snapshots, one pass)
+    ctx = await repository.load_tenant_analytics_context(session, tenant_id)
+
+    # Run all rules (pure — no DB)
+    rule_results = run_all_rules(ctx)
+
+    # Expire insights older than cooldown_days that haven't been acknowledged/dismissed
+    cutoff = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
+    existing_all = await repository.get_active_insights(session, tenant_id, include_expired=True)
+    for existing in existing_all:
+        if existing.acknowledged_at is None and existing.generated_at < cutoff:
+            existing.expires_at = utcnow()
+    await session.flush()
+
+    # Load still-active (non-expired) insights for cooldown deduplication
+    cooldown_active = await repository.get_active_insights(session, tenant_id)
+
+    # Build index: rule_code → set of primary vendor_ids (first vendor in list)
+    active_primary_by_rule: dict[str, set[UUID]] = {}
+    for ai in cooldown_active:
+        primary_vendor = ai.vendor_ids[0] if ai.vendor_ids else None
+        if primary_vendor is not None:
+            active_primary_by_rule.setdefault(ai.rule_code, set()).add(primary_vendor)
+
+    # Build rule_code → insight_type lookup once (avoids repeated list scans)
+    from app.domains.portfolio_insights.scoring.insights import _ALL_RULES
+    rule_type_lookup: dict[str, str] = {
+        r.code: _INSIGHT_TYPE_MAP.get(r.insight_type, "CONCENTRATION_RISK")
+        for r in _ALL_RULES
+    }
+
+    # Build new ActionableInsight rows, respecting cooldown
+    new_rows: list[ActionableInsight] = []
+    for result in rule_results:
+        primary_vendor = result.vendor_ids[0] if result.vendor_ids else None
+        existing_primaries = active_primary_by_rule.get(result.rule_code, set())
+        if primary_vendor is not None and primary_vendor in existing_primaries:
+            continue  # cooldown hit
+
+        db_insight_type = rule_type_lookup.get(result.rule_code, "CONCENTRATION_RISK")
+
+        new_rows.append(ActionableInsight(
+            tenant_id=tenant_id,
+            rule_code=result.rule_code,
+            insight_type=db_insight_type,
+            severity=result.severity,
+            vendor_ids=result.vendor_ids,
+            subscription_ids=result.subscription_ids,
+            message=result.message,
+            suggested_action=result.suggested_action,
+            metric_json=result.metric_json,
+            confidence_score=result.confidence.quantize(Decimal("0.01")),
+            generated_at=utcnow(),
+        ))
+
+    count = await repository.insert_actionable_insights(session, new_rows)
+    return count

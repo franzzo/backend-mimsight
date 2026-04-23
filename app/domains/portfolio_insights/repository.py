@@ -9,12 +9,12 @@ lazy="selectin" relationships load within the async greenlet before serializatio
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # cross-domain JOIN dependency
@@ -47,6 +47,19 @@ if TYPE_CHECKING:
     # These types live in scoring/ (session 1c). Imported only for type-checking.
     from app.domains.portfolio_insights.scoring.concentration import SubscriptionConcentrationInput
     from app.domains.portfolio_insights.scoring.embeddedness import SubscriptionRollupInput
+    from app.domains.portfolio_insights.scoring.insights import TenantAnalyticsContext
+
+
+# ─── Cluster opportunity classifier ──────────────────────────────────────────
+
+def _classify_opportunity(overlap_pct: Decimal, vendor_count: int) -> str:
+    if overlap_pct >= Decimal("60"):
+        return "CONSOLIDATE"
+    if overlap_pct >= Decimal("35"):
+        return "RATIONALIZE"
+    if vendor_count >= 2 and overlap_pct > Decimal("0"):
+        return "HIGH_SAVINGS"
+    return "DIFFERENTIATED"
 
 
 # ─── Recompute input dataclass ────────────────────────────────────────────────
@@ -204,7 +217,10 @@ async def insert_actionable_insights(
     session: AsyncSession, rows: list[ActionableInsight],
 ) -> int:
     """Bulk insert new insight rows. Returns inserted count."""
-    raise NotImplementedError
+    for row in rows:
+        session.add(row)
+    await session.flush()
+    return len(rows)
 
 
 async def write_scoring_config_history(
@@ -317,13 +333,151 @@ async def get_subs_with_overlap_and_utilisation(
 async def get_cluster_rows_by_segment(
     session: AsyncSession, tenant_id: UUID,
 ) -> list[ClusterRow]:
-    raise NotImplementedError
+    """Group portfolio vendors by primary_segment, computing combined spend and avg overlap."""
+    rows = await session.execute(
+        text("""
+            WITH tenant_vendors AS (
+                SELECT DISTINCT c.vendor_id
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+            ),
+            vendor_spend AS (
+                SELECT c.vendor_id, COALESCE(SUM(s.annual_cost), 0) AS vendor_spend
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+                GROUP BY c.vendor_id
+            ),
+            vendor_meta AS (
+                SELECT v.vendor_id, v.vendor_name, v.primary_segment,
+                       COALESCE(vs.vendor_spend, 0) AS spend
+                FROM vendors v
+                JOIN tenant_vendors tv ON tv.vendor_id = v.vendor_id
+                LEFT JOIN vendor_spend vs ON vs.vendor_id = v.vendor_id
+                WHERE v.deleted_at IS NULL AND v.is_active = true
+                  AND v.primary_segment IS NOT NULL
+            ),
+            segment_overlaps AS (
+                SELECT
+                    vm_a.primary_segment,
+                    COALESCE(AVG(oa.composite_overlap_score), 0) AS avg_overlap
+                FROM overlap_analyses oa
+                JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
+                JOIN contracts ca ON ca.contract_id = sa.contract_id
+                JOIN vendor_meta vm_a ON vm_a.vendor_id = ca.vendor_id
+                JOIN subscriptions sb ON sb.subscription_id = oa.subscription_b_id
+                JOIN contracts cb ON cb.contract_id = sb.contract_id
+                JOIN vendor_meta vm_b ON vm_b.vendor_id = cb.vendor_id
+                WHERE oa.tenant_id = CAST(:tid AS uuid)
+                  AND vm_a.primary_segment = vm_b.primary_segment
+                  AND vm_a.vendor_id <> vm_b.vendor_id
+                  AND oa.is_excluded = false
+                  AND oa.deleted_at IS NULL
+                GROUP BY vm_a.primary_segment
+            )
+            SELECT
+                vm.primary_segment AS group_key,
+                SUM(vm.spend)::numeric AS combined_spend,
+                COALESCE(so.avg_overlap, 0)::numeric AS overlap_pct,
+                array_agg(vm.vendor_id::text ORDER BY vm.spend DESC) AS vendor_id_strs,
+                array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names
+            FROM vendor_meta vm
+            LEFT JOIN segment_overlaps so ON so.primary_segment = vm.primary_segment
+            GROUP BY vm.primary_segment, so.avg_overlap
+            ORDER BY combined_spend DESC
+        """).bindparams(tid=str(tenant_id))
+    )
+    return [
+        ClusterRow(
+            group_key=r.group_key,
+            vendors=list(r.vendor_names),
+            vendor_ids=[UUID(v) for v in r.vendor_id_strs],
+            overlap_pct=Decimal(str(r.overlap_pct)).quantize(Decimal("0.01")),
+            combined_spend=Decimal(str(r.combined_spend)),
+            opportunity_potential=_classify_opportunity(
+                Decimal(str(r.overlap_pct)), len(r.vendor_id_strs),
+            ),
+        )
+        for r in rows
+    ]
 
 
 async def get_cluster_rows_by_market_sector(
     session: AsyncSession, tenant_id: UUID,
 ) -> list[ClusterRow]:
-    raise NotImplementedError
+    """Group portfolio vendors by market_sector, computing combined spend and avg overlap."""
+    rows = await session.execute(
+        text("""
+            WITH tenant_vendors AS (
+                SELECT DISTINCT c.vendor_id
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+            ),
+            vendor_spend AS (
+                SELECT c.vendor_id, COALESCE(SUM(s.annual_cost), 0) AS vendor_spend
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+                GROUP BY c.vendor_id
+            ),
+            vendor_meta AS (
+                SELECT v.vendor_id, v.vendor_name, v.market_sector,
+                       COALESCE(vs.vendor_spend, 0) AS spend
+                FROM vendors v
+                JOIN tenant_vendors tv ON tv.vendor_id = v.vendor_id
+                LEFT JOIN vendor_spend vs ON vs.vendor_id = v.vendor_id
+                WHERE v.deleted_at IS NULL AND v.is_active = true
+                  AND v.market_sector IS NOT NULL
+            ),
+            sector_overlaps AS (
+                SELECT
+                    vm_a.market_sector,
+                    COALESCE(AVG(oa.composite_overlap_score), 0) AS avg_overlap
+                FROM overlap_analyses oa
+                JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
+                JOIN contracts ca ON ca.contract_id = sa.contract_id
+                JOIN vendor_meta vm_a ON vm_a.vendor_id = ca.vendor_id
+                JOIN subscriptions sb ON sb.subscription_id = oa.subscription_b_id
+                JOIN contracts cb ON cb.contract_id = sb.contract_id
+                JOIN vendor_meta vm_b ON vm_b.vendor_id = cb.vendor_id
+                WHERE oa.tenant_id = CAST(:tid AS uuid)
+                  AND vm_a.market_sector = vm_b.market_sector
+                  AND vm_a.vendor_id <> vm_b.vendor_id
+                  AND oa.is_excluded = false
+                  AND oa.deleted_at IS NULL
+                GROUP BY vm_a.market_sector
+            )
+            SELECT
+                vm.market_sector AS group_key,
+                SUM(vm.spend)::numeric AS combined_spend,
+                COALESCE(so.avg_overlap, 0)::numeric AS overlap_pct,
+                array_agg(vm.vendor_id::text ORDER BY vm.spend DESC) AS vendor_id_strs,
+                array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names
+            FROM vendor_meta vm
+            LEFT JOIN sector_overlaps so ON so.market_sector = vm.market_sector
+            GROUP BY vm.market_sector, so.avg_overlap
+            ORDER BY combined_spend DESC
+        """).bindparams(tid=str(tenant_id))
+    )
+    return [
+        ClusterRow(
+            group_key=r.group_key,
+            vendors=list(r.vendor_names),
+            vendor_ids=[UUID(v) for v in r.vendor_id_strs],
+            overlap_pct=Decimal(str(r.overlap_pct)).quantize(Decimal("0.01")),
+            combined_spend=Decimal(str(r.combined_spend)),
+            opportunity_potential=_classify_opportunity(
+                Decimal(str(r.overlap_pct)), len(r.vendor_id_strs),
+            ),
+        )
+        for r in rows
+    ]
 
 
 async def get_portfolio_overview_rows(
@@ -466,18 +620,316 @@ async def get_active_insights(
     tenant_id: UUID,
     rule_code: str | None = None,
     since: datetime | None = None,
+    include_expired: bool = False,
 ) -> list[ActionableInsight]:
-    raise NotImplementedError
+    """Return active (non-dismissed, non-deleted, non-expired) insights for a tenant.
+
+    Optionally filtered by rule_code (for cooldown checks) or since timestamp.
+    Pass include_expired=True to include rows where expires_at has passed
+    (used internally by regenerate_insights_for_tenant for cooldown dedup).
+    Results are RLS-filtered when called from a tenant session; pass explicit
+    tenant_id for worker/admin contexts.
+    """
+    now = datetime.now(timezone.utc)
+    stmt = select(ActionableInsight).where(
+        ActionableInsight.tenant_id == tenant_id,
+        ActionableInsight.deleted_at.is_(None),
+        ActionableInsight.dismissed_at.is_(None),
+    )
+    if not include_expired:
+        stmt = stmt.where(
+            or_(
+                ActionableInsight.expires_at.is_(None),
+                ActionableInsight.expires_at > now,
+            )
+        )
+    if rule_code is not None:
+        stmt = stmt.where(ActionableInsight.rule_code == rule_code)
+    if since is not None:
+        stmt = stmt.where(ActionableInsight.generated_at >= since)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_insight_by_id(
+    session: AsyncSession, tenant_id: UUID, insight_id: UUID,
+) -> ActionableInsight | None:
+    """Fetch a single active insight by PK within this tenant."""
+    result = await session.execute(
+        select(ActionableInsight).where(
+            ActionableInsight.insight_id == insight_id,
+            ActionableInsight.tenant_id == tenant_id,
+            ActionableInsight.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
 
 
 async def get_scoring_presets(session: AsyncSession) -> list[ScoringPreset]:
-    raise NotImplementedError
+    result = await session.execute(select(ScoringPreset))
+    return list(result.scalars().all())
 
 
 async def get_tenant_scoring_config(
     session: AsyncSession, tenant_id: UUID,
 ) -> TenantScoringConfig | None:
-    raise NotImplementedError
+    result = await session.execute(
+        select(TenantScoringConfig).where(
+            TenantScoringConfig.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def load_tenant_analytics_context(
+    session: AsyncSession, tenant_id: UUID,
+) -> "TenantAnalyticsContext":
+    """Load all snapshot data needed for insight rule evaluation.
+
+    All queries use explicit tenant_id params — safe for worker context (no RLS).
+    """
+    from app.domains.portfolio_insights.scoring.insights import (
+        BenchmarkSnapshot,
+        EmbeddednessSnapshot,
+        OverlapSnapshot,
+        RenewalSnapshot,
+        TenantAnalyticsContext,
+        UtilisationSnapshot,
+        VendorRiskScoreSnapshot,
+    )
+
+    # ── VendorRiskScoreSnapshot ──────────────────────────────────────────────
+    risk_rows = await session.execute(
+        text("""
+            SELECT vrs.vendor_id, v.vendor_name,
+                   vrs.final_score, vrs.risk_level,
+                   vrs.renewal_factor, vrs.concentration_factor, vrs.overlap_factor,
+                   vrs.pricing_factor, vrs.usage_factor, vrs.governance_factor,
+                   vrs.spend_share_pct
+            FROM vendor_risk_scores vrs
+            JOIN vendors v ON v.vendor_id = vrs.vendor_id
+            WHERE vrs.tenant_id = CAST(:tid AS uuid) AND vrs.deleted_at IS NULL
+        """).bindparams(tid=str(tenant_id))
+    )
+    risk_scores = [
+        VendorRiskScoreSnapshot(
+            vendor_id=UUID(str(r.vendor_id)),
+            vendor_name=r.vendor_name,
+            final_score=Decimal(str(r.final_score)),
+            risk_level=r.risk_level,
+            renewal_factor=Decimal(str(r.renewal_factor)),
+            concentration_factor=Decimal(str(r.concentration_factor)),
+            overlap_factor=Decimal(str(r.overlap_factor)),
+            pricing_factor=Decimal(str(r.pricing_factor)),
+            usage_factor=Decimal(str(r.usage_factor)),
+            governance_factor=Decimal(str(r.governance_factor)),
+            spend_pct=Decimal(str(r.spend_share_pct)),
+        )
+        for r in risk_rows
+    ]
+
+    # ── OverlapSnapshot ──────────────────────────────────────────────────────
+    overlap_rows = await session.execute(
+        text("""
+            SELECT oa.overlap_id,
+                   ca.vendor_id AS vendor_a_id, va.vendor_name AS vendor_a_name,
+                   cb.vendor_id AS vendor_b_id, vb.vendor_name AS vendor_b_name,
+                   oa.composite_overlap_score,
+                   (va.primary_segment = vb.primary_segment) AS segment_match,
+                   va.primary_segment AS market_segment
+            FROM overlap_analyses oa
+            JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
+            JOIN contracts ca ON ca.contract_id = sa.contract_id
+            JOIN vendors va ON va.vendor_id = ca.vendor_id
+            JOIN subscriptions sb ON sb.subscription_id = oa.subscription_b_id
+            JOIN contracts cb ON cb.contract_id = sb.contract_id
+            JOIN vendors vb ON vb.vendor_id = cb.vendor_id
+            WHERE oa.tenant_id = CAST(:tid AS uuid)
+              AND oa.is_excluded = false
+              AND oa.deleted_at IS NULL
+        """).bindparams(tid=str(tenant_id))
+    )
+    overlaps = [
+        OverlapSnapshot(
+            overlap_id=UUID(str(r.overlap_id)),
+            vendor_a_id=UUID(str(r.vendor_a_id)),
+            vendor_b_id=UUID(str(r.vendor_b_id)),
+            vendor_a_name=r.vendor_a_name,
+            vendor_b_name=r.vendor_b_name,
+            composite_overlap_score=Decimal(str(r.composite_overlap_score)),
+            segment_match=bool(r.segment_match),
+            market_segment=r.market_segment,
+        )
+        for r in overlap_rows
+    ]
+
+    # ── RenewalSnapshot ──────────────────────────────────────────────────────
+    from datetime import date as _date
+    today = _date.today()
+    renewal_rows = await session.execute(
+        text("""
+            SELECT
+                s.subscription_id,
+                c.vendor_id, v.vendor_name,
+                c.contract_id,
+                c.contract_end_date,
+                c.notice_period_days,
+                c.auto_renewal,
+                (c.internal_owner_id IS NOT NULL OR c.backup_owner_id IS NOT NULL
+                 OR s.internal_owner_id IS NOT NULL) AS has_owner,
+                COALESCE(tc.numeric_value, 1) AS criticality_value,
+                s.annual_cost
+            FROM subscriptions s
+            JOIN contracts c ON c.contract_id = s.contract_id
+            JOIN vendors v ON v.vendor_id = c.vendor_id
+            LEFT JOIN vendor_products vp ON vp.product_id = s.product_id
+            LEFT JOIN taxonomy_criticalities tc ON tc.code = vp.product_criticality
+            WHERE c.tenant_id = CAST(:tid AS uuid)
+              AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+        """).bindparams(tid=str(tenant_id))
+    )
+    renewals = []
+    for r in renewal_rows:
+        days_to_expiry: int | None = None
+        notice_deadline_days: int | None = None
+        if r.contract_end_date:
+            days_to_expiry = (r.contract_end_date - today).days
+            notice_pd = r.notice_period_days or 0
+            notice_deadline_days = days_to_expiry - notice_pd
+        renewals.append(RenewalSnapshot(
+            subscription_id=UUID(str(r.subscription_id)),
+            vendor_id=UUID(str(r.vendor_id)),
+            vendor_name=r.vendor_name,
+            contract_id=UUID(str(r.contract_id)),
+            days_to_expiry=days_to_expiry,
+            has_owner=bool(r.has_owner),
+            auto_renewal=bool(r.auto_renewal) if r.auto_renewal is not None else False,
+            notice_deadline_days=notice_deadline_days,
+            criticality_value=Decimal(str(r.criticality_value)),
+            annual_cost=Decimal(str(r.annual_cost)),
+        ))
+
+    # ── UtilisationSnapshot ──────────────────────────────────────────────────
+    util_rows = await session.execute(
+        text("""
+            SELECT
+                s.subscription_id,
+                c.vendor_id, v.vendor_name,
+                AVG(ur.utilisation_pct) AS avg_util,
+                s.licensed_seats,
+                NULL::int AS active_seats,
+                s.annual_cost
+            FROM subscriptions s
+            JOIN contracts c ON c.contract_id = s.contract_id
+            JOIN vendors v ON v.vendor_id = c.vendor_id
+            LEFT JOIN usage_records ur
+                ON ur.subscription_id = s.subscription_id
+                AND ur.tenant_id = CAST(:tid AS uuid)
+            WHERE c.tenant_id = CAST(:tid AS uuid)
+              AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+            GROUP BY s.subscription_id, c.vendor_id, v.vendor_name, s.licensed_seats, s.annual_cost
+        """).bindparams(tid=str(tenant_id))
+    )
+    utilisation = [
+        UtilisationSnapshot(
+            subscription_id=UUID(str(r.subscription_id)),
+            vendor_id=UUID(str(r.vendor_id)),
+            vendor_name=r.vendor_name,
+            avg_utilisation_pct=Decimal(str(r.avg_util)) if r.avg_util is not None else None,
+            licensed_seats=r.licensed_seats,
+            active_seats=int(r.active_seats) if r.active_seats is not None else None,
+            annual_cost=Decimal(str(r.annual_cost)),
+        )
+        for r in util_rows
+    ]
+
+    # ── EmbeddednessSnapshot ─────────────────────────────────────────────────
+    embed_rows = await session.execute(
+        text("""
+            SELECT
+                tse.subscription_id,
+                c.vendor_id, v.vendor_name,
+                tse.embeddedness_score,
+                tse.embeddedness_label,
+                COALESCE(vrs.switching_difficulty, 50)::numeric AS switching_difficulty
+            FROM tenant_subscription_embeddedness tse
+            JOIN subscriptions s ON s.subscription_id = tse.subscription_id
+            JOIN contracts c ON c.contract_id = s.contract_id
+            JOIN vendors v ON v.vendor_id = c.vendor_id
+            LEFT JOIN vendor_risk_scores vrs
+                ON vrs.vendor_id = c.vendor_id
+                AND vrs.tenant_id = CAST(:tid AS uuid)
+                AND vrs.deleted_at IS NULL
+            WHERE tse.tenant_id = CAST(:tid AS uuid)
+              AND tse.deleted_at IS NULL
+        """).bindparams(tid=str(tenant_id))
+    )
+    embeddedness = [
+        EmbeddednessSnapshot(
+            subscription_id=UUID(str(r.subscription_id)),
+            vendor_id=UUID(str(r.vendor_id)),
+            vendor_name=r.vendor_name,
+            embed_score=Decimal(str(r.embeddedness_score)),
+            embed_label=r.embeddedness_label,
+            switching_difficulty=Decimal(str(r.switching_difficulty)),
+        )
+        for r in embed_rows
+    ]
+
+    # ── BenchmarkSnapshot ────────────────────────────────────────────────────
+    bench_rows = await session.execute(
+        text("""
+            SELECT DISTINCT ON (s.subscription_id)
+                s.subscription_id,
+                c.vendor_id, v.vendor_name,
+                vp.product_id,
+                CASE
+                    WHEN ba.median_annual_cost > 0
+                    THEN ((s.annual_cost / ba.median_annual_cost) - 1) * 100
+                    ELSE NULL
+                END AS benchmark_delta_pct,
+                ba.avg_discount_from_list AS discount_vs_typical_pct
+            FROM subscriptions s
+            JOIN contracts c ON c.contract_id = s.contract_id
+            JOIN vendors v ON v.vendor_id = c.vendor_id
+            JOIN vendor_products vp ON vp.product_id = s.product_id
+            LEFT JOIN LATERAL (
+                SELECT median_annual_cost, avg_discount_from_list
+                FROM benchmark_aggregates
+                WHERE product_id = vp.product_id
+                  AND deleted_at IS NULL
+                  AND contributor_count >= 3
+                ORDER BY computed_at DESC
+                LIMIT 1
+            ) ba ON true
+            WHERE c.tenant_id = CAST(:tid AS uuid)
+              AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+        """).bindparams(tid=str(tenant_id))
+    )
+    benchmarks = [
+        BenchmarkSnapshot(
+            subscription_id=UUID(str(r.subscription_id)),
+            vendor_id=UUID(str(r.vendor_id)),
+            vendor_name=r.vendor_name,
+            product_id=UUID(str(r.product_id)),
+            benchmark_delta_pct=Decimal(str(r.benchmark_delta_pct)) if r.benchmark_delta_pct is not None else None,
+            discount_vs_typical_pct=Decimal(str(r.discount_vs_typical_pct)) if r.discount_vs_typical_pct is not None else None,
+        )
+        for r in bench_rows
+    ]
+
+    return TenantAnalyticsContext(
+        tenant_id=tenant_id,
+        risk_scores=risk_scores,
+        overlaps=overlaps,
+        renewals=renewals,
+        utilisation=utilisation,
+        embeddedness=embeddedness,
+        benchmarks=benchmarks,
+    )
 
 
 # ─── Recompute helpers ────────────────────────────────────────────────────────
