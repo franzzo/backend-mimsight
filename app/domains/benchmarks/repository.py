@@ -19,6 +19,7 @@ from app.domains.benchmarks.utils import _percentile  # re-exported; implementat
 from app.domains.vendors.models import (
     ProductCommodityCoverage,
     ProductGeographyCoverage,
+    Vendor,
     VendorProduct,
 )  # cross-domain JOIN dependency
 
@@ -351,5 +352,24 @@ async def get_aggregates_by_vendor_filtered(
 
     result = await session.execute(query)
     return list(result.scalars().all())
+
+
+async def get_product_and_vendor_names(
+    session: AsyncSession, product_id: UUID
+) -> tuple[str | None, str | None, UUID | None]:
+    """Return (product_name, vendor_name, vendor_id) for a product via explicit JOIN.
+
+    Replaces hybrid_property traversals removed from BenchmarkContribution
+    and BenchmarkAggregate models. Cross-domain JOIN dependency.
+    """
+    result = await session.execute(
+        select(VendorProduct.product_name, Vendor.vendor_name, Vendor.vendor_id)
+        .join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+        .where(VendorProduct.product_id == product_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None, None, None
+    return row[0], row[1], row[2]
 
 

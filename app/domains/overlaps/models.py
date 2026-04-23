@@ -6,7 +6,6 @@ from decimal import Decimal
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -87,50 +86,6 @@ class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    product_a: Mapped["VendorProduct"] = relationship(  # noqa: F821
-        foreign_keys=[product_a_id], lazy="selectin",
-    )
-    product_b: Mapped["VendorProduct"] = relationship(  # noqa: F821
-        foreign_keys=[product_b_id], lazy="selectin",
-    )
-
-    @hybrid_property
-    def product_a_name(self) -> str | None:
-        """Denormalized product A name."""
-        return self.product_a.product_name if self.product_a else None
-
-    @hybrid_property
-    def vendor_a_name(self) -> str | None:
-        """Denormalized vendor A name via product A."""
-        if self.product_a and self.product_a.vendor:
-            return self.product_a.vendor.vendor_name
-        return None
-
-    @hybrid_property
-    def product_b_name(self) -> str | None:
-        """Denormalized product B name."""
-        return self.product_b.product_name if self.product_b else None
-
-    @hybrid_property
-    def vendor_a_id(self) -> uuid.UUID | None:
-        """Denormalized vendor A ID via product A."""
-        if self.product_a and self.product_a.vendor:
-            return self.product_a.vendor.vendor_id
-        return None
-
-    @hybrid_property
-    def vendor_b_name(self) -> str | None:
-        """Denormalized vendor B name via product B."""
-        if self.product_b and self.product_b.vendor:
-            return self.product_b.vendor.vendor_name
-        return None
-
-    @hybrid_property
-    def vendor_b_id(self) -> uuid.UUID | None:
-        """Denormalized vendor B ID via product B."""
-        if self.product_b and self.product_b.vendor:
-            return self.product_b.vendor.vendor_id
-        return None
 
 
 # ─── OverlapCoverageDetail (Phase 4) ──────────────────────────────────────────

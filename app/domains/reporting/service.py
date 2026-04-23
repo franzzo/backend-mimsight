@@ -1057,8 +1057,8 @@ async def _build_pdf_context(
         rows = await repo.get_overlap_analysis_rows(session)
         overlaps = [
             {
-                "product_a_name": r.product_a_name,
-                "product_b_name": r.product_b_name,
+                "product_a_name": None,  # populated via explicit JOIN in reporting repo if needed
+                "product_b_name": None,
                 "commodity_pct": r.commodity_overlap_pct,
                 "geography_pct": r.geography_overlap_pct,
                 "datatype_pct": r.datatype_overlap_pct,

@@ -3,14 +3,54 @@
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
+from uuid import UUID
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.budget.models import BudgetAllocation, SpendForecast
-from app.domains.budget.schemas import BudgetAllocationCreate, BudgetAllocationUpdate
+from app.domains.budget.schemas import BudgetAllocationCreate, BudgetAllocationRead, BudgetAllocationUpdate, SpendForecastRead
+from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr
+from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
+from app.domains.vendors.models import Vendor, VendorProduct  # cross-domain JOIN dependency
+
+
+# ─── BudgetAllocation helpers ────────────────────────────────────────────────
+
+
+def _budget_allocation_join_query():
+    """Build a SELECT that JOINs BusinessUnit and UserAccount onto BudgetAllocation."""
+    return (
+        select(
+            BudgetAllocation,
+            BusinessUnit.unit_name.label("business_unit_name"),
+            UserAccount.full_name.label("approved_by_name"),
+        )
+        .outerjoin(BusinessUnit, BudgetAllocation.business_unit_id == BusinessUnit.business_unit_id)
+        .outerjoin(UserAccount, BudgetAllocation.approved_by == UserAccount.user_id)
+    )
+
+
+def _row_to_budget_allocation_read(row) -> BudgetAllocationRead:
+    ba = row.BudgetAllocation
+    return BudgetAllocationRead(
+        budget_id=ba.budget_id,
+        tenant_id=ba.tenant_id,
+        fiscal_year=ba.fiscal_year,
+        business_unit_id=ba.business_unit_id,
+        business_unit_name=row.business_unit_name,
+        budget_amount=ba.budget_amount,
+        currency_code=ba.currency_code,
+        budget_status=ba.budget_status,
+        approved_by=ba.approved_by,
+        approved_by_name=row.approved_by_name,
+        approved_at=ba.approved_at,
+        notes=ba.notes,
+        created_at=ba.created_at,
+        updated_at=ba.updated_at,
+    )
 
 
 # ─── BudgetAllocation CRUD ───────────────────────────────────────────────────
@@ -19,14 +59,14 @@ from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalis
 async def list_budget_allocations(
     session: AsyncSession,
     fiscal_year: int | None = None,
-) -> list[BudgetAllocation]:
-    """List all budget allocations for the session tenant."""
-    q = select(BudgetAllocation).where(BudgetAllocation.deleted_at.is_(None))
+) -> list[BudgetAllocationRead]:
+    """List all budget allocations for the session tenant, with BU and approver names via JOIN."""
+    q = _budget_allocation_join_query().where(BudgetAllocation.deleted_at.is_(None))
     if fiscal_year is not None:
         q = q.where(BudgetAllocation.fiscal_year == fiscal_year)
     q = q.order_by(BudgetAllocation.fiscal_year.desc(), BudgetAllocation.created_at)
-    result = await session.execute(q)
-    return list(result.scalars().all())
+    rows = (await session.execute(q)).all()
+    return [_row_to_budget_allocation_read(row) for row in rows]
 
 
 async def get_budget_allocation(
@@ -42,25 +82,27 @@ async def get_budget_allocation(
 
 async def create_budget_allocation(
     session: AsyncSession, body: BudgetAllocationCreate
-) -> BudgetAllocation:
+) -> BudgetAllocationRead:
     allocation = BudgetAllocation(**body.model_dump())
     session.add(allocation)
     await session.flush()
-    result = await session.execute(select(BudgetAllocation).where(BudgetAllocation.budget_id == allocation.budget_id))
-    return result.scalar_one()
+    q = _budget_allocation_join_query().where(BudgetAllocation.budget_id == allocation.budget_id)
+    row = (await session.execute(q)).one()
+    return _row_to_budget_allocation_read(row)
 
 
 async def update_budget_allocation(
     session: AsyncSession,
     allocation: BudgetAllocation,
     body: BudgetAllocationUpdate,
-) -> BudgetAllocation:
+) -> BudgetAllocationRead:
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(allocation, field, value)
     allocation.updated_at = datetime.now(timezone.utc)
     await session.flush()
-    await session.refresh(allocation)
-    return allocation
+    q = _budget_allocation_join_query().where(BudgetAllocation.budget_id == allocation.budget_id)
+    row = (await session.execute(q)).one()
+    return _row_to_budget_allocation_read(row)
 
 
 async def delete_budget_allocation(
@@ -76,14 +118,45 @@ async def delete_budget_allocation(
 async def list_forecasts(
     session: AsyncSession,
     fiscal_year: int | None = None,
-) -> list[SpendForecast]:
-    """List all spend forecasts for the session tenant."""
-    q = select(SpendForecast)
+) -> list[SpendForecastRead]:
+    """List all spend forecasts with product/vendor/BU names via JOIN."""
+    q = (
+        select(
+            SpendForecast,
+            VendorProduct.product_name.label("product_name"),
+            Vendor.vendor_name.label("vendor_name"),
+            Vendor.vendor_id.label("vendor_id_joined"),
+            BusinessUnit.unit_name.label("business_unit_name"),
+        )
+        .outerjoin(Subscription, SpendForecast.subscription_id == Subscription.subscription_id)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .outerjoin(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+        .outerjoin(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
+    )
     if fiscal_year is not None:
         q = q.where(SpendForecast.fiscal_year == fiscal_year)
     q = q.order_by(SpendForecast.fiscal_year.desc(), SpendForecast.computed_at.desc())
-    result = await session.execute(q)
-    return list(result.scalars().all())
+    rows = (await session.execute(q)).all()
+    return [
+        SpendForecastRead(
+            forecast_id=row.SpendForecast.forecast_id,
+            tenant_id=row.SpendForecast.tenant_id,
+            subscription_id=row.SpendForecast.subscription_id,
+            product_name=row.product_name,
+            vendor_name=row.vendor_name,
+            vendor_id=row.vendor_id_joined,
+            business_unit_name=row.business_unit_name,
+            fiscal_year=row.SpendForecast.fiscal_year,
+            forecast_amount=row.SpendForecast.forecast_amount,
+            currency_code=row.SpendForecast.currency_code,
+            forecast_basis=row.SpendForecast.forecast_basis,
+            confidence=row.SpendForecast.confidence,
+            computed_at=row.SpendForecast.computed_at,
+            created_at=row.SpendForecast.created_at,
+            updated_at=row.SpendForecast.updated_at,
+        )
+        for row in rows
+    ]
 
 
 async def upsert_forecast(

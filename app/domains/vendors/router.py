@@ -358,7 +358,30 @@ async def get_product(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    return await service.get_product(session, product_id)
+    product = await service.get_product(session, product_id)
+    comm_rows = await repository.get_commodity_coverages_for_product_with_names(session, product_id)
+    geo_rows = await repository.get_geography_coverages_for_product_with_names(session, product_id)
+    dt_rows = await repository.get_datatype_coverages_for_product_with_names(session, product_id)
+    return ProductDetailRead.model_validate(
+        {
+            **product.__dict__,
+            "commodity_coverage_count": len(comm_rows),
+            "geography_coverage_count": len(geo_rows),
+            "datatype_coverage_count": len(dt_rows),
+            "commodity_coverages": [
+                CommodityCoverageRead.model_validate({**r["coverage"].__dict__, "commodity_name": r["commodity_name"], "category_name": r["category_name"]})
+                for r in comm_rows
+            ],
+            "geography_coverages": [
+                GeographyCoverageRead.model_validate({**r["coverage"].__dict__, "geography_name": r["geography_name"], "region_name": r["region_name"]})
+                for r in geo_rows
+            ],
+            "datatype_coverages": [
+                DatatypeCoverageRead.model_validate({**r["coverage"].__dict__, "data_type_name": r["data_type_name"]})
+                for r in dt_rows
+            ],
+        }
+    )
 
 
 @product_router.post("", response_model=ProductRead, status_code=201)
@@ -390,11 +413,24 @@ async def get_product_coverage(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    product = await service.get_product(session, product_id)
+    from app.domains.vendors.schemas import CommodityCoverageRead, GeographyCoverageRead, DatatypeCoverageRead
+    await service.get_product(session, product_id)  # validate product exists
+    comm_rows = await repository.get_commodity_coverages_for_product_with_names(session, product_id)
+    geo_rows = await repository.get_geography_coverages_for_product_with_names(session, product_id)
+    dt_rows = await repository.get_datatype_coverages_for_product_with_names(session, product_id)
     return ProductCoverageRead(
-        commodity_coverages=product.commodity_coverages,
-        geography_coverages=product.geography_coverages,
-        datatype_coverages=product.datatype_coverages,
+        commodity_coverages=[
+            CommodityCoverageRead.model_validate({**r["coverage"].__dict__, "commodity_name": r["commodity_name"], "category_name": r["category_name"]})
+            for r in comm_rows
+        ],
+        geography_coverages=[
+            GeographyCoverageRead.model_validate({**r["coverage"].__dict__, "geography_name": r["geography_name"], "region_name": r["region_name"]})
+            for r in geo_rows
+        ],
+        datatype_coverages=[
+            DatatypeCoverageRead.model_validate({**r["coverage"].__dict__, "data_type_name": r["data_type_name"]})
+            for r in dt_rows
+        ],
     )
 
 

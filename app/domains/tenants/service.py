@@ -5,7 +5,11 @@ Business rules, audit logging, permission checks.
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from app.domains.tenants.schemas import BusinessUnitCostRollUp
 
 from sqlalchemy.ext.asyncio import AsyncSession
 

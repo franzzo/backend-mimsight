@@ -17,6 +17,7 @@ from app.domains.vendors.models import (  # cross-domain JOIN dependency — rep
     VendorProduct,
     ProductCapability,
 )
+from app.shared.reference_data import Commodity, DataType, Geography  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapDimension
 from app.domains.overlaps.schemas import (
     CancellationImpactRead,
@@ -79,6 +80,38 @@ async def compute_cancellation_impact(
     dependencies = await _get_mission_critical_dependencies(session, subscription_id, tenant_id)
     ctx = _ImpactContext(has_mc_dependency=len(dependencies) > 0)
 
+    # Pre-fetch coverage item names in three batch queries (no N+1).
+    # The hybrid_properties commodity_name/geography_name/data_type_name were removed
+    # from the coverage ORM models (cross-domain relationship refactor); names are now
+    # fetched explicitly here and passed into the synchronous analyzer functions.
+    commodity_ids = {c.commodity_id for c in subscription.product.commodity_coverages}
+    geography_ids = {g.geography_id for g in subscription.product.geography_coverages}
+    data_type_ids = {d.data_type_id for d in subscription.product.datatype_coverages}
+
+    commodity_name_map: dict[UUID, str] = {}
+    if commodity_ids:
+        rows = await session.execute(
+            select(Commodity.commodity_id, Commodity.commodity_name)
+            .where(Commodity.commodity_id.in_(commodity_ids))
+        )
+        commodity_name_map = {row.commodity_id: row.commodity_name for row in rows}
+
+    geography_name_map: dict[UUID, str] = {}
+    if geography_ids:
+        rows = await session.execute(
+            select(Geography.geography_id, Geography.geography_name)
+            .where(Geography.geography_id.in_(geography_ids))
+        )
+        geography_name_map = {row.geography_id: row.geography_name for row in rows}
+
+    data_type_name_map: dict[UUID, str] = {}
+    if data_type_ids:
+        rows = await session.execute(
+            select(DataType.data_type_id, DataType.label)
+            .where(DataType.data_type_id.in_(data_type_ids))
+        )
+        data_type_name_map = {row.data_type_id: row.label for row in rows}
+
     # Step 4: Analyze each coverage item (synchronous — no per-item DB queries)
     coverage_items_lost = []
     coverage_items_degraded = []
@@ -86,7 +119,8 @@ async def compute_cancellation_impact(
 
     # Analyze commodities
     for commodity in subscription.product.commodity_coverages:
-        impact_item = _analyze_commodity_impact(commodity, other_subscriptions, ctx)
+        item_name = commodity_name_map.get(commodity.commodity_id, "")
+        impact_item = _analyze_commodity_impact(commodity, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -96,7 +130,8 @@ async def compute_cancellation_impact(
 
     # Analyze geographies
     for geography in subscription.product.geography_coverages:
-        impact_item = _analyze_geography_impact(geography, other_subscriptions, ctx)
+        item_name = geography_name_map.get(geography.geography_id, "")
+        impact_item = _analyze_geography_impact(geography, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -106,7 +141,8 @@ async def compute_cancellation_impact(
 
     # Analyze datatypes (with depth consideration)
     for datatype in subscription.product.datatype_coverages:
-        impact_item = _analyze_datatype_impact(datatype, other_subscriptions, ctx)
+        item_name = data_type_name_map.get(datatype.data_type_id, "")
+        impact_item = _analyze_datatype_impact(datatype, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -349,6 +385,7 @@ async def _get_other_active_subscriptions(
 
 def _analyze_commodity_impact(
     commodity_coverage,
+    item_name: str,
     other_subscriptions: list[Subscription],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
@@ -372,7 +409,7 @@ def _analyze_commodity_impact(
     return CoverageImpactItem(
         dimension=OverlapDimension.COMMODITY,
         item_id=commodity_coverage.commodity_id,
-        item_name=commodity_coverage.commodity_name,
+        item_name=item_name,
         current_depth=commodity_coverage.coverage_depth
         if commodity_coverage.coverage_depth
         else None,
@@ -385,6 +422,7 @@ def _analyze_commodity_impact(
 
 def _analyze_geography_impact(
     geography_coverage,
+    item_name: str,
     other_subscriptions: list[Subscription],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
@@ -408,7 +446,7 @@ def _analyze_geography_impact(
     return CoverageImpactItem(
         dimension=OverlapDimension.GEOGRAPHY,
         item_id=geography_coverage.geography_id,
-        item_name=geography_coverage.geography_name,
+        item_name=item_name,
         current_depth=geography_coverage.coverage_depth
         if geography_coverage.coverage_depth
         else None,
@@ -421,6 +459,7 @@ def _analyze_geography_impact(
 
 def _analyze_datatype_impact(
     datatype_coverage,
+    item_name: str,
     other_subscriptions: list[Subscription],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
@@ -455,7 +494,7 @@ def _analyze_datatype_impact(
     return CoverageImpactItem(
         dimension=OverlapDimension.DATATYPE,
         item_id=datatype_coverage.data_type_id,
-        item_name=datatype_coverage.data_type_name,
+        item_name=item_name,
         current_depth=current_depth if current_depth else None,
         covered_elsewhere=covered_elsewhere,
         alternative_depth=best_alternative_depth if best_alternative_depth else None,

@@ -21,8 +21,7 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.enums import CompanySizeBand
@@ -112,19 +111,6 @@ class BenchmarkContribution(SoftDeleteMixin, TimestampMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def product_name(self) -> str | None:
-        """Denormalized product name for display."""
-        return self.product.product_name if self.product else None
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via product relationship."""
-        if self.product and self.product.vendor:
-            return self.product.vendor.vendor_name
-        return None
 
 
 class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
@@ -193,24 +179,6 @@ class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def product_name(self) -> str | None:
-        """Denormalized product name."""
-        return self.product.product_name if self.product else None
-
-    @hybrid_property
-    def vendor_id(self) -> uuid.UUID | None:
-        """Denormalized vendor ID via product."""
-        return self.product.vendor_id if self.product else None
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via product."""
-        if self.product and self.product.vendor:
-            return self.product.vendor.vendor_name
-        return None
 
 
 class TenantBenchmarkProfile(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):

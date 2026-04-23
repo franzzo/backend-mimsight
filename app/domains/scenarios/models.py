@@ -5,7 +5,6 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
-from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -74,17 +73,9 @@ class OptimisationScenario(SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    creator: Mapped["UserAccount | None"] = relationship(  # noqa: F821
-        foreign_keys=[created_by], lazy="selectin",
-    )
     actions: Mapped[list["ScenarioAction"]] = relationship(
         back_populates="scenario", lazy="selectin",
     )
-
-    @hybrid_property
-    def created_by_name(self) -> str | None:
-        """Denormalized creator name for API responses."""
-        return self.creator.full_name if self.creator else None
 
 
 class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
@@ -180,42 +171,3 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
         back_populates="actions",
         lazy="selectin",
     )
-    subscription: Mapped["Subscription"] = relationship(  # noqa: F821
-        foreign_keys=[subscription_id], lazy="selectin",
-    )
-    target_vendor: Mapped["Vendor | None"] = relationship(  # noqa: F821
-        foreign_keys=[target_vendor_id], lazy="selectin",
-    )
-    implementer: Mapped["UserAccount | None"] = relationship(  # noqa: F821
-        foreign_keys=[implemented_by], lazy="selectin",
-    )
-
-    @hybrid_property
-    def product_name(self) -> str:
-        """Denormalized product name via subscription relationship."""
-        return self.subscription.product.product_name
-
-    @hybrid_property
-    def vendor_name(self) -> str:
-        """Denormalized vendor name via subscription → contract → vendor."""
-        return self.subscription.contract.vendor.vendor_name
-
-    @hybrid_property
-    def vendor_id(self) -> uuid.UUID:
-        """Denormalized vendor ID via subscription → contract."""
-        return self.subscription.contract.vendor_id
-
-    @hybrid_property
-    def contract_id(self) -> uuid.UUID:
-        """Denormalized contract ID via subscription."""
-        return self.subscription.contract_id
-
-    @hybrid_property
-    def target_vendor_name(self) -> str | None:
-        """Denormalized name of the vendor this CONSOLIDATE_VENDOR action consolidates onto."""
-        return self.target_vendor.vendor_name if self.target_vendor else None
-
-    @hybrid_property
-    def implementer_name(self) -> str | None:
-        """Denormalized name of the user who implemented this action."""
-        return self.implementer.full_name if self.implementer else None

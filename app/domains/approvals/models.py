@@ -115,9 +115,6 @@ class ApprovalRequest(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     )
 
     chain: Mapped["ApprovalChain"] = relationship(lazy="selectin")
-    requester: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[requested_by], lazy="selectin",
-    )
     decisions: Mapped[list["ApprovalDecision"]] = relationship(
         back_populates="request", lazy="selectin",
     )
@@ -126,11 +123,6 @@ class ApprovalRequest(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     def chain_name(self) -> str | None:
         """Denormalized chain name."""
         return self.chain.chain_name if self.chain else None
-
-    @hybrid_property
-    def requester_name(self) -> str | None:
-        """Denormalized requester full name."""
-        return self.requester.full_name if self.requester else None
 
     @hybrid_property
     def total_steps(self) -> int:
@@ -179,11 +171,3 @@ class ApprovalDecision(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base)
     request: Mapped["ApprovalRequest"] = relationship(
         back_populates="decisions", lazy="selectin",
     )
-    approver: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[approver_id], lazy="selectin",
-    )
-
-    @hybrid_property
-    def approver_name(self) -> str | None:
-        """Denormalized approver full name."""
-        return self.approver.full_name if self.approver else None

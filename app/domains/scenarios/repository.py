@@ -9,11 +9,14 @@ from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
-from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+from app.domains.contracts.models import Contract, Subscription  # cross-domain JOIN dependency
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
+from app.domains.scenarios.schemas import ScenarioActionRead
+from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+from app.domains.vendors.models import Vendor, VendorProduct  # cross-domain JOIN dependency
 from app.shared.enums import ScenarioStatus
 
 SCENARIO_SORT_COLUMNS = {
@@ -325,3 +328,104 @@ async def delete_action(
 ) -> None:
     action.deleted_at = datetime.now(timezone.utc)
     await session.flush()
+
+
+# ─── ScenarioAction read helpers (JOIN-based) ──────────────────────────────
+
+
+def _make_action_join_query():
+    """Build a SELECT with all JOINs needed to construct ScenarioActionRead objects."""
+    TargetVendor = aliased(Vendor, name="target_vendor")
+    Implementer = aliased(UserAccount, name="implementer")
+    return (
+        select(
+            ScenarioAction,
+            Subscription.contract_id.label("contract_id"),
+            VendorProduct.product_name.label("product_name"),
+            Contract.vendor_id.label("vendor_id"),
+            Vendor.vendor_name.label("vendor_name"),
+            TargetVendor.vendor_name.label("target_vendor_name"),
+            Implementer.full_name.label("implementer_name"),
+        )
+        .outerjoin(Subscription, ScenarioAction.subscription_id == Subscription.subscription_id)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .outerjoin(Contract, Subscription.contract_id == Contract.contract_id)
+        .outerjoin(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        .outerjoin(TargetVendor, ScenarioAction.target_vendor_id == TargetVendor.vendor_id)
+        .outerjoin(Implementer, ScenarioAction.implemented_by == Implementer.user_id)
+    ), TargetVendor, Implementer
+
+
+def _row_to_action_read(row) -> ScenarioActionRead:
+    a = row.ScenarioAction
+    return ScenarioActionRead(
+        action_id=a.action_id,
+        scenario_id=a.scenario_id,
+        tenant_id=a.tenant_id,
+        action_type=a.action_type,
+        subscription_id=a.subscription_id,
+        contract_id=row.contract_id,
+        product_name=row.product_name or "",
+        vendor_name=row.vendor_name or "",
+        vendor_id=row.vendor_id,
+        current_cost=a.current_cost,
+        proposed_cost=a.proposed_cost,
+        savings_amount=a.savings_amount,
+        current_seats=a.current_seats,
+        proposed_seats=a.proposed_seats,
+        substitute_product_id=a.substitute_product_id,
+        coverage_gap_notes=a.coverage_gap_notes,
+        affected_users_count=a.affected_users_count,
+        affected_business_unit_id=a.affected_business_unit_id,
+        action_notes=a.action_notes,
+        created_at=a.created_at,
+        updated_at=a.updated_at,
+        target_vendor_id=a.target_vendor_id,
+        target_vendor_name=row.target_vendor_name,
+        target_subscription_id=a.target_subscription_id,
+        action_status=a.action_status,
+        implemented_date=a.implemented_date,
+        implemented_by=a.implemented_by,
+        implementer_name=row.implementer_name,
+        actual_savings=a.actual_savings,
+        variance_notes=a.variance_notes,
+    )
+
+
+async def list_actions_read(
+    session: AsyncSession,
+    scenario_id: UUID,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list[ScenarioActionRead]:
+    """List scenario actions with all cross-domain names via JOIN."""
+    stmt, _, _ = _make_action_join_query()
+    stmt = stmt.where(
+        ScenarioAction.scenario_id == scenario_id,
+        ScenarioAction.deleted_at.is_(None),
+    ).order_by(ScenarioAction.created_at.asc())
+    if bu_ids is not None:
+        stmt = stmt.where(
+            or_(
+                ScenarioAction.affected_business_unit_id.in_(bu_ids),
+                ScenarioAction.affected_business_unit_id.is_(None),
+            )
+        )
+    rows = (await session.execute(stmt)).all()
+    return [_row_to_action_read(row) for row in rows]
+
+
+async def get_action_read(
+    session: AsyncSession,
+    scenario_id: UUID,
+    action_id: UUID,
+) -> ScenarioActionRead | None:
+    """Fetch a single action with all cross-domain names via JOIN."""
+    stmt, _, _ = _make_action_join_query()
+    stmt = stmt.where(
+        ScenarioAction.action_id == action_id,
+        ScenarioAction.scenario_id == scenario_id,
+        ScenarioAction.deleted_at.is_(None),
+    )
+    row = (await session.execute(stmt)).one_or_none()
+    return _row_to_action_read(row) if row else None

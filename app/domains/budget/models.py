@@ -16,8 +16,7 @@ from sqlalchemy import (
     Uuid,
     text as sa_text,
 )
-from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.enums import BudgetStatus, ConfidenceLevel, ForecastBasis
@@ -88,22 +87,6 @@ class BudgetAllocation(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base)
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    business_unit: Mapped["BusinessUnit"] = relationship(  # noqa: F821
-        foreign_keys=[business_unit_id], lazy="selectin",
-    )
-    approver: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[approved_by], lazy="selectin",
-    )
-
-    @hybrid_property
-    def business_unit_name(self) -> str | None:
-        """Denormalized business unit name."""
-        return self.business_unit.unit_name if self.business_unit else None
-
-    @hybrid_property
-    def approved_by_name(self) -> str | None:
-        """Denormalized approver full name."""
-        return self.approver.full_name if self.approver else None
 
 
 class SpendForecast(SoftDeleteMixin, TimestampMixin, TenantScopedMixin, Base):
@@ -155,50 +138,3 @@ class SpendForecast(SoftDeleteMixin, TimestampMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    subscription: Mapped["Subscription"] = relationship(  # noqa: F821
-        lazy="selectin",
-    )
-
-    @hybrid_property
-    def product_name(self) -> str | None:
-        """Denormalized product name via subscription."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via subscription → product → vendor.
-
-        ORM traversal across domain boundaries is acceptable here —
-        hybrid properties on the model itself are the one allowed place.
-        """
-        if (
-            self.subscription
-            and self.subscription.product
-            and self.subscription.product.vendor
-        ):
-            return self.subscription.product.vendor.vendor_name
-        return None
-
-    @hybrid_property
-    def vendor_id(self) -> uuid.UUID | None:
-        """Denormalized vendor ID via subscription → product → vendor.
-
-        Same traversal chain as vendor_name. ORM traversal across domain
-        boundaries is acceptable in hybrid properties on the model itself.
-        """
-        if (
-            self.subscription
-            and self.subscription.product
-            and self.subscription.product.vendor
-        ):
-            return self.subscription.product.vendor.vendor_id
-        return None
-
-    @hybrid_property
-    def business_unit_name(self) -> str | None:
-        """Denormalized business unit name via subscription."""
-        if self.subscription and self.subscription.business_unit:
-            return self.subscription.business_unit.unit_name
-        return None

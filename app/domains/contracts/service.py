@@ -31,6 +31,7 @@ from app.domains.contracts.schemas import (
     ClauseCreate,
     ClauseUpdate,
     ContractCreate,
+    ContractRead,
     ContractUpdate,
     CostComponentCreate,
     CostComponentUpdate,
@@ -40,6 +41,7 @@ from app.domains.contracts.schemas import (
     SubscriptionCreate,
     SubscriptionDependencyCreate,
     SubscriptionDependencyUpdate,
+    SubscriptionRead,
     SubscriptionUpdate,
     SubscriptionUserAssignmentCreate,
     SubscriptionUserAssignmentUpdate,
@@ -65,6 +67,35 @@ def _compute_per_seat_cost(
     if licensed_seats and licensed_seats > 0:
         return (annual_cost / Decimal(licensed_seats)).quantize(Decimal("0.01"))
     return None
+
+
+async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") -> SubscriptionRead:
+    """Build SubscriptionRead from ORM Subscription with cross-domain JOIN data.
+
+    vendor_id is required (non-nullable) in SubscriptionRead — must come from
+    explicit JOIN since the Subscription.vendor_id hybrid_property was removed.
+    """
+    cross = await repo.get_subscription_cross_domain_names(session, sub.subscription_id)
+    return SubscriptionRead.model_validate(
+        {
+            **sub.__dict__,
+            "vendor_id": cross["vendor_id"],
+            "vendor_name": cross["vendor_name"],
+            "product_name": cross["product_name"],
+            "business_unit_name": cross["business_unit_name"],
+        }
+    )
+
+
+async def _contract_to_read(session: "AsyncSession", c: "Contract") -> ContractRead:
+    """Build ContractRead from ORM Contract with cross-domain JOIN data."""
+    from app.domains.vendors import repository as vendor_repo
+    vendor_obj = await vendor_repo.get_vendor_by_id(session, c.vendor_id)
+    vendor_name_val = vendor_obj.vendor_name if vendor_obj else None
+    cross = await repo.get_contract_cross_domain_names(session, c.contract_id)
+    return ContractRead.model_validate(
+        {**c.__dict__, "vendor_name": cross["vendor_name"], "backup_owner_name": cross["backup_owner_name"]}
+    )
 
 
 # ─── Contract ───────────────────────────────────────────────────────────────
@@ -872,19 +903,18 @@ async def get_bu_user_density(
     enriched_results = []
     for row in rows:
         # Get subscription to access product_name via hybrid property
-        subscription = await get_subscription(session, row.subscription_id)
-
         # Get business unit for the name
         from app.domains.business_units import repository as bu_repo
 
         bu = await bu_repo.get_business_unit(session, row.business_unit_id)
+        cross_domain = await repo.get_subscription_cross_domain_names(session, row.subscription_id)
 
         enriched_results.append(
             {
                 "business_unit_id": str(row.business_unit_id),
                 "business_unit_name": bu.unit_name if bu else None,
                 "subscription_id": str(row.subscription_id),
-                "product_name": subscription.product_name,
+                "product_name": cross_domain["product_name"],
                 "user_count": row.user_count,
             }
         )
@@ -1244,6 +1274,14 @@ async def get_clause_analysis(
 
     total_active = len(missing_contracts) + len(with_clause_contracts)
 
+    # Bulk-resolve vendor names via vendor_id FK (hybrid_property removed — cross-domain)
+    from app.domains.vendors import repository as vendor_repo  # cross-domain JOIN dependency
+    all_vendor_ids = list({c.vendor_id for c in missing_contracts + with_clause_contracts})
+    vendor_name_map: dict = {}
+    for vid in all_vendor_ids:
+        vendor = await vendor_repo.get_vendor_by_id(session, vid)
+        vendor_name_map[vid] = vendor.vendor_name if vendor else None
+
     return {
         "clause_type": clause_type,
         "total_contracts": total_active,
@@ -1254,7 +1292,7 @@ async def get_clause_analysis(
             {
                 "contract_id": str(c.contract_id),
                 "contract_reference": c.contract_reference,
-                "vendor_name": c.vendor_name,
+                "vendor_name": vendor_name_map.get(c.vendor_id),
                 "contract_end_date": c.contract_end_date.isoformat() if c.contract_end_date else None,
             }
             for c in missing_contracts
@@ -1263,7 +1301,7 @@ async def get_clause_analysis(
             {
                 "contract_id": str(c.contract_id),
                 "contract_reference": c.contract_reference,
-                "vendor_name": c.vendor_name,
+                "vendor_name": vendor_name_map.get(c.vendor_id),
                 "contract_end_date": c.contract_end_date.isoformat() if c.contract_end_date else None,
             }
             for c in with_clause_contracts
@@ -1516,6 +1554,14 @@ async def get_ownership_directory(
         for u in users
     }
 
+    # Batch-resolve vendor names (hybrid_property removed — cross-domain)
+    from app.domains.vendors import repository as vendor_repo  # cross-domain JOIN dependency
+    all_vendor_ids = list({c.vendor_id for c in active_contracts})
+    vendor_name_map: dict = {}
+    for vid in all_vendor_ids:
+        vendor_obj = await vendor_repo.get_vendor_by_id(session, vid)
+        vendor_name_map[vid] = vendor_obj.vendor_name if vendor_obj else None
+
     def _build_entry(c) -> dict:
         """Build a ContractOwnershipEntry dict for a single contract."""
         owner_info = user_map.get(c.internal_owner_id, {}) if c.internal_owner_id else {}
@@ -1523,7 +1569,7 @@ async def get_ownership_directory(
         return {
             "contract_id": c.contract_id,
             "contract_reference": c.contract_reference,
-            "vendor_name": c.vendor_name or "Unknown",
+            "vendor_name": vendor_name_map.get(c.vendor_id) or "Unknown",
             "annual_contract_value": c.annual_contract_value,
             "currency_code": c.currency_code,
             "internal_owner_id": c.internal_owner_id,
@@ -1585,22 +1631,35 @@ async def get_raci_matrix(
     contracts, total = await repo.list_contracts(session, limit=10000, offset=0)
     active_contracts = [c for c in contracts if c.deleted_at is None]
 
+    # Batch-resolve vendor names (hybrid_property removed — cross-domain)
+    from app.domains.vendors import repository as vendor_repo  # cross-domain JOIN dependency
+    all_vendor_ids = list({c.vendor_id for c in active_contracts})
+    vendor_name_map: dict = {}
+    for vid in all_vendor_ids:
+        vendor_obj = await vendor_repo.get_vendor_by_id(session, vid)
+        vendor_name_map[vid] = vendor_obj.vendor_name if vendor_obj else None
+
+    # Batch-resolve backup_owner names (hybrid_property removed — cross-domain)
+    backup_owner_ids = list({c.backup_owner_id for c in active_contracts if c.backup_owner_id})
+    from app.domains.tenants import repository as tenant_repo
+    backup_users = await tenant_repo.get_users_by_ids(session, backup_owner_ids)
+    backup_name_map = {u.user_id: u.full_name for u in backup_users}
+
     entries = []
     for c in active_contracts:
         entries.append({
             "contract_id": c.contract_id,
             "contract_reference": c.contract_reference,
-            "vendor_name": c.vendor_name,
+            "vendor_name": vendor_name_map.get(c.vendor_id),
             "annual_contract_value": c.annual_contract_value,
             "owner_id": c.internal_owner_id,
             "owner_name": None,
             "backup_owner_id": c.backup_owner_id,
-            "backup_owner_name": c.backup_owner_name,
+            "backup_owner_name": backup_name_map.get(c.backup_owner_id) if c.backup_owner_id else None,
             "ownership_role": c.ownership_role.value if c.ownership_role else "RESPONSIBLE",
         })
 
     # Resolve primary owner names in a single batch query
-    from app.domains.tenants import repository as tenant_repo
     owner_ids = list({e["owner_id"] for e in entries if e["owner_id"] is not None})
     users = await tenant_repo.get_users_by_ids(session, owner_ids)
     user_name_map = {u.user_id: u.full_name for u in users}

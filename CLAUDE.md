@@ -22,7 +22,8 @@ Steps: model → `alembic revision --autogenerate` → apply RLS if TenantScoped
 ### Hybrid Property
 Steps: `@hybrid_property` on model → field on `{Entity}Read` only — no migration needed.
 - Return `str` (not `str | None`) when FK is NOT NULL + `lazy="selectin"` — no defensive `if x else None` guards.
-- Examples: `VendorProduct.vendor_name` · `Subscription.product_name` · `OverlapAnalysis.vendor_a_name`
+- **Single-hop within own domain only.** Cross-domain traversals (e.g. `subscription.product.vendor.vendor_name`) belong in the Service-Layer Calculation branch via explicit repo JOINs.
+- Examples: `VendorProduct.vendor_name` · `Subscription.contract_reference` (same-domain contract FK) — *not* `OverlapAnalysis.vendor_a_name` (cross-domain → use Service-Layer Calculation branch instead)
 
 ### Service-Layer Calculation (Aggregations)
 Steps: repo method → `ApiResponseModel` subclass → `response_model=list[XxxRead]` on router.
@@ -175,6 +176,8 @@ No inline imports, no ORM traversal beyond join keys (`vendor_id`, `vendor_name`
 
 **ORM traversal ban:** `subscription.contract.vendor.vendor_name` and similar multi-hop traversals are banned.
 Replace with explicit JOINs in repository or `vendor_service` calls in service.
+
+**Model layer:** Domain models that reference other domains via `relationship()` must use `TYPE_CHECKING` imports to resolve forward-reference string annotations for mypy without creating runtime circular imports. No `# noqa: F821` suppressors — resolve the name properly or remove the relationship. Cross-domain `hybrid_property` traversals that chain through cross-domain relationships are banned; those fields must come from explicit repository JOINs returning typed schema objects.
 
 ---
 

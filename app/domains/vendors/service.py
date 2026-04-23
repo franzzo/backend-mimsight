@@ -2,7 +2,11 @@
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from app.domains.vendors.schemas import VendorCoverageSummaryRead
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,8 +45,11 @@ from app.domains.vendors.models import (
 )
 from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
+    CommodityCoverageRead,
     DatatypeCoverageCreate,
+    DatatypeCoverageRead,
     GeographyCoverageCreate,
+    GeographyCoverageRead,
     ProductCapabilityCreate,
     ProductCapabilityUpdate,
     ProductCreate,
@@ -58,6 +65,7 @@ from app.domains.vendors.schemas import (
     SwitchingDifficultyConditionUpdate,
     SwitchingDifficultyConditionRead,
     TenantVendorNoteCreate,
+    TenantVendorNoteRead,
     VendorContactCreate,
     VendorContactUpdate,
     VendorCreate,
@@ -492,7 +500,7 @@ async def add_commodity_coverage(
     product_id: UUID,
     data: CommodityCoverageCreate,
     current_user: CurrentUser,
-) -> ProductCommodityCoverage:
+) -> CommodityCoverageRead:
     await get_product(session, product_id)
     # Check for duplicate
     existing = await repo.get_commodity_coverage(session, product_id, data.commodity_id)
@@ -517,7 +525,10 @@ async def add_commodity_coverage(
         entity_id=coverage.id,
         new_values=model_to_dict(coverage),
     )
-    return coverage
+    row = await repo.get_commodity_coverage_with_names(session, coverage.id)
+    return CommodityCoverageRead.model_validate(
+        {**coverage.__dict__, "commodity_name": row["commodity_name"], "category_name": row["category_name"]}
+    )
 
 
 async def delete_commodity_coverage(
@@ -544,7 +555,7 @@ async def add_geography_coverage(
     product_id: UUID,
     data: GeographyCoverageCreate,
     current_user: CurrentUser,
-) -> ProductGeographyCoverage:
+) -> GeographyCoverageRead:
     await get_product(session, product_id)
     # Check for duplicate
     existing = await repo.get_geography_coverage(session, product_id, data.geography_id)
@@ -568,7 +579,10 @@ async def add_geography_coverage(
         entity_id=coverage.id,
         new_values=model_to_dict(coverage),
     )
-    return coverage
+    row = await repo.get_geography_coverage_with_names(session, coverage.id)
+    return GeographyCoverageRead.model_validate(
+        {**coverage.__dict__, "geography_name": row["geography_name"], "region_name": row["region_name"]}
+    )
 
 
 async def delete_geography_coverage(
@@ -595,7 +609,7 @@ async def add_datatype_coverage(
     product_id: UUID,
     data: DatatypeCoverageCreate,
     current_user: CurrentUser,
-) -> ProductDatatypeCoverage:
+) -> DatatypeCoverageRead:
     await get_product(session, product_id)
     # Check for duplicate
     existing = await repo.get_datatype_coverage(session, product_id, data.data_type_id)
@@ -618,7 +632,10 @@ async def add_datatype_coverage(
         entity_id=coverage.id,
         new_values=model_to_dict(coverage),
     )
-    return coverage
+    row = await repo.get_datatype_coverage_with_name(session, coverage.id)
+    return DatatypeCoverageRead.model_validate(
+        {**coverage.__dict__, "data_type_name": row["data_type_name"]}
+    )
 
 
 async def delete_datatype_coverage(
@@ -649,12 +666,19 @@ async def list_vendor_notes(
     *,
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[TenantVendorNote], int]:
+) -> tuple[list[TenantVendorNoteRead], int]:
     # Validate vendor exists before listing notes
     vendor = await repo.get_vendor_by_id(session, vendor_id)
     if not vendor:
         raise EntityNotFound("Vendor", vendor_id)
-    return await repo.list_vendor_notes(session, vendor_id, limit=limit, offset=offset)
+    rows, total = await repo.get_vendor_notes_with_creator_names(session, vendor_id, limit=limit, offset=offset)
+    notes = [
+        TenantVendorNoteRead.model_validate(
+            {**row["note"].__dict__, "created_by_name": row["created_by_name"]}
+        )
+        for row in rows
+    ]
+    return notes, total
 
 
 async def create_vendor_note(
@@ -662,7 +686,7 @@ async def create_vendor_note(
     vendor_id: UUID,
     data: TenantVendorNoteCreate,
     current_user: CurrentUser,
-) -> TenantVendorNote:
+) -> TenantVendorNoteRead:
     # Validate vendor exists before creating note
     await get_vendor(session, vendor_id)
 
@@ -683,7 +707,10 @@ async def create_vendor_note(
         entity_id=note.note_id,
         new_values=model_to_dict(note),
     )
-    return note
+    row = await repo.get_vendor_note_with_creator_name(session, note.note_id)
+    return TenantVendorNoteRead.model_validate(
+        {**note.__dict__, "created_by_name": row["created_by_name"] if row else None}
+    )
 
 
 # ─── ProductCapability (Phase 4a) ──────────────────────────────────────────
@@ -1068,11 +1095,18 @@ async def list_relationship_scores(
     *,
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[VendorRelationshipScore], int]:
+) -> tuple[list[VendorRelationshipScoreRead], int]:
     await get_vendor(session, vendor_id)
-    return await repo.list_relationship_scores(
+    rows, total = await repo.get_relationship_scores_with_names(
         session, vendor_id, current_user.tenant_id, limit=limit, offset=offset
     )
+    scores = [
+        VendorRelationshipScoreRead.model_validate(
+            {**row["score"].__dict__, "vendor_name": row["vendor_name"], "assessed_by_name": row["assessed_by_name"]}
+        )
+        for row in rows
+    ]
+    return scores, total
 
 
 async def create_relationship_score(
@@ -1080,7 +1114,7 @@ async def create_relationship_score(
     vendor_id: UUID,
     data: VendorRelationshipScoreCreate,
     current_user: CurrentUser,
-) -> VendorRelationshipScore:
+) -> VendorRelationshipScoreRead:
     await get_vendor(session, vendor_id)
     score = VendorRelationshipScore(
         tenant_id=current_user.tenant_id,
@@ -1098,7 +1132,10 @@ async def create_relationship_score(
         entity_id=score.score_id,
         new_values=model_to_dict(score),
     )
-    return score
+    row = await repo.get_relationship_score_with_names(session, score.score_id, current_user.tenant_id)
+    return VendorRelationshipScoreRead.model_validate(
+        {**score.__dict__, "vendor_name": row["vendor_name"] if row else None, "assessed_by_name": row["assessed_by_name"] if row else None}
+    )
 
 
 async def get_relationship_trend(
@@ -1113,14 +1150,20 @@ async def get_relationship_trend(
     suitable for rendering a left-to-right trend chart.
     """
     vendor = await get_vendor(session, vendor_id)
-    scores, _ = await repo.list_relationship_scores(
+    rows, _ = await repo.get_relationship_scores_with_names(
         session, vendor_id, current_user.tenant_id, limit=200, offset=0
     )
-    scores.reverse()  # ASC chronological order for trend chart
+    score_reads = [
+        VendorRelationshipScoreRead.model_validate(
+            {**row["score"].__dict__, "vendor_name": row["vendor_name"], "assessed_by_name": row["assessed_by_name"]}
+        )
+        for row in rows
+    ]
+    score_reads.reverse()  # ASC chronological order for trend chart
     return RelationshipTrendRead(
         vendor_id=vendor_id,
         vendor_name=vendor.vendor_name,
-        scores=scores,
+        scores=score_reads,
     )
 
 
@@ -1131,19 +1174,23 @@ async def get_relationship_summary(
     """Return latest score for every vendor that has been assessed.
 
     Uses a single bulk query (get_latest_scores_per_vendor) instead of
-    N+1 individual lookups. Vendor name is read from the loaded relationship.
+    N+1 individual lookups. Vendor name and assessor name come from JOINs.
     """
-    latest_scores = await repo.get_latest_scores_per_vendor(
-        session, current_user.tenant_id
-    )
-    entries: list[RelationshipSummaryEntry] = [
-        RelationshipSummaryEntry(
-            vendor_id=score.vendor_id,
-            vendor_name=score.vendor_name,
-            latest_score=score,
-        )
-        for score in latest_scores
-    ]
+    vendor_ids = await repo.get_all_vendor_ids_with_scores(session, current_user.tenant_id)
+    entries: list[RelationshipSummaryEntry] = []
+    for vid in vendor_ids:
+        row = await repo.get_latest_relationship_score_with_names(session, vid, current_user.tenant_id)
+        if row:
+            score_read = VendorRelationshipScoreRead.model_validate(
+                {**row["score"].__dict__, "vendor_name": row["vendor_name"], "assessed_by_name": row["assessed_by_name"]}
+            )
+            entries.append(RelationshipSummaryEntry(
+                vendor_id=vid,
+                vendor_name=row["vendor_name"],
+                latest_score=score_read,
+            ))
+        else:
+            entries.append(RelationshipSummaryEntry(vendor_id=vid, vendor_name=None, latest_score=None))
     return RelationshipSummaryRead(
         tenant_id=current_user.tenant_id,
         vendors=entries,
@@ -1353,10 +1400,12 @@ async def get_latest_vendor_relationship_score(
     session: AsyncSession, vendor_id: UUID, tenant_id: UUID
 ) -> VendorRelationshipScoreRead | None:
     """Return the latest relationship score for a vendor+tenant. Cross-domain API."""
-    score = await repo.get_latest_relationship_score(session, vendor_id, tenant_id)
-    if not score:
+    row = await repo.get_latest_relationship_score_with_names(session, vendor_id, tenant_id)
+    if not row:
         return None
-    return VendorRelationshipScoreRead.model_validate(score)
+    return VendorRelationshipScoreRead.model_validate(
+        {**row["score"].__dict__, "vendor_name": row["vendor_name"], "assessed_by_name": row["assessed_by_name"]}
+    )
 
 
 async def get_vendor_switching_conditions(

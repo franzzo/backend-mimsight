@@ -10,6 +10,14 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.shared.enums import SwitchingDifficulty
+from app.shared.reference_data import (  # cross-domain JOIN dependency
+    Commodity,
+    CommodityCategory,
+    DataType,
+    Geography,
+    GeographyRegion,
+)
+from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
 from app.domains.vendors.models import (
     ProductCapability,
     ProductCommodityCoverage,
@@ -574,6 +582,258 @@ async def delete_datatype_coverage(
         await session.flush()
         return True
     return False
+
+
+# ─── Coverage JOIN-based reads (cross-domain data — no hybrid_property) ──────
+
+
+async def get_commodity_coverage_with_names(
+    session: AsyncSession, coverage_id: UUID
+) -> dict | None:
+    """Return commodity coverage row with commodity_name and category_name via JOIN.
+
+    Replaces hybrid_property traversal removed from ProductCommodityCoverage.
+    """
+    result = await session.execute(
+        select(
+            ProductCommodityCoverage,
+            Commodity.commodity_name,
+            CommodityCategory.category_name,
+        )
+        .join(Commodity, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
+        .join(CommodityCategory, Commodity.category_id == CommodityCategory.category_id)
+        .where(ProductCommodityCoverage.id == coverage_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    cov, commodity_name, category_name = row
+    return {"coverage": cov, "commodity_name": commodity_name, "category_name": category_name}
+
+
+async def get_commodity_coverages_for_product_with_names(
+    session: AsyncSession, product_id: UUID
+) -> list[dict]:
+    """Return all commodity coverages for a product with joined names."""
+    result = await session.execute(
+        select(
+            ProductCommodityCoverage,
+            Commodity.commodity_name,
+            CommodityCategory.category_name,
+        )
+        .join(Commodity, ProductCommodityCoverage.commodity_id == Commodity.commodity_id)
+        .join(CommodityCategory, Commodity.category_id == CommodityCategory.category_id)
+        .where(
+            ProductCommodityCoverage.product_id == product_id,
+            ProductCommodityCoverage.deleted_at.is_(None),
+        )
+        .order_by(Commodity.commodity_name)
+    )
+    return [
+        {"coverage": row[0], "commodity_name": row[1], "category_name": row[2]}
+        for row in result.all()
+    ]
+
+
+async def get_geography_coverage_with_names(
+    session: AsyncSession, coverage_id: UUID
+) -> dict | None:
+    """Return geography coverage row with geography_name and region_name via JOIN."""
+    result = await session.execute(
+        select(
+            ProductGeographyCoverage,
+            Geography.geography_name,
+            GeographyRegion.region_name,
+        )
+        .join(Geography, ProductGeographyCoverage.geography_id == Geography.geography_id)
+        .join(GeographyRegion, Geography.region_id == GeographyRegion.region_id)
+        .where(ProductGeographyCoverage.id == coverage_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    cov, geography_name, region_name = row
+    return {"coverage": cov, "geography_name": geography_name, "region_name": region_name}
+
+
+async def get_geography_coverages_for_product_with_names(
+    session: AsyncSession, product_id: UUID
+) -> list[dict]:
+    """Return all geography coverages for a product with joined names."""
+    result = await session.execute(
+        select(
+            ProductGeographyCoverage,
+            Geography.geography_name,
+            GeographyRegion.region_name,
+        )
+        .join(Geography, ProductGeographyCoverage.geography_id == Geography.geography_id)
+        .join(GeographyRegion, Geography.region_id == GeographyRegion.region_id)
+        .where(
+            ProductGeographyCoverage.product_id == product_id,
+            ProductGeographyCoverage.deleted_at.is_(None),
+        )
+        .order_by(Geography.geography_name)
+    )
+    return [
+        {"coverage": row[0], "geography_name": row[1], "region_name": row[2]}
+        for row in result.all()
+    ]
+
+
+async def get_datatype_coverage_with_name(
+    session: AsyncSession, coverage_id: UUID
+) -> dict | None:
+    """Return datatype coverage row with data_type_name (label) via JOIN."""
+    result = await session.execute(
+        select(
+            ProductDatatypeCoverage,
+            DataType.label,
+        )
+        .join(DataType, ProductDatatypeCoverage.data_type_id == DataType.data_type_id)
+        .where(ProductDatatypeCoverage.id == coverage_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    cov, data_type_name = row
+    return {"coverage": cov, "data_type_name": data_type_name}
+
+
+async def get_datatype_coverages_for_product_with_names(
+    session: AsyncSession, product_id: UUID
+) -> list[dict]:
+    """Return all datatype coverages for a product with joined names."""
+    result = await session.execute(
+        select(
+            ProductDatatypeCoverage,
+            DataType.label,
+        )
+        .join(DataType, ProductDatatypeCoverage.data_type_id == DataType.data_type_id)
+        .where(
+            ProductDatatypeCoverage.product_id == product_id,
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+        .order_by(DataType.label)
+    )
+    return [
+        {"coverage": row[0], "data_type_name": row[1]}
+        for row in result.all()
+    ]
+
+
+async def get_vendor_note_with_creator_name(
+    session: AsyncSession, note_id: UUID
+) -> dict | None:
+    """Return vendor note with created_by_name via JOIN to user_accounts."""
+    result = await session.execute(
+        select(TenantVendorNote, UserAccount.full_name)
+        .outerjoin(UserAccount, TenantVendorNote.created_by == UserAccount.user_id)
+        .where(TenantVendorNote.note_id == note_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    note, created_by_name = row
+    return {"note": note, "created_by_name": created_by_name}
+
+
+async def get_vendor_notes_with_creator_names(
+    session: AsyncSession, vendor_id: UUID, *, limit: int = 50, offset: int = 0
+) -> tuple[list[dict], int]:
+    """Return vendor notes with creator names for list endpoint."""
+    count_q = (
+        select(func.count())
+        .select_from(TenantVendorNote)
+        .where(TenantVendorNote.vendor_id == vendor_id)
+    )
+    total = (await session.execute(count_q)).scalar_one()
+
+    result = await session.execute(
+        select(TenantVendorNote, UserAccount.full_name)
+        .outerjoin(UserAccount, TenantVendorNote.created_by == UserAccount.user_id)
+        .where(TenantVendorNote.vendor_id == vendor_id)
+        .order_by(TenantVendorNote.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return [
+        {"note": row[0], "created_by_name": row[1]}
+        for row in result.all()
+    ], total
+
+
+async def get_relationship_score_with_names(
+    session: AsyncSession, score_id: UUID, tenant_id: UUID
+) -> dict | None:
+    """Return relationship score with vendor_name and assessed_by_name via JOIN."""
+    result = await session.execute(
+        select(VendorRelationshipScore, Vendor.vendor_name, UserAccount.full_name)
+        .join(Vendor, VendorRelationshipScore.vendor_id == Vendor.vendor_id)
+        .outerjoin(UserAccount, VendorRelationshipScore.assessed_by == UserAccount.user_id)
+        .where(
+            VendorRelationshipScore.score_id == score_id,
+            VendorRelationshipScore.tenant_id == tenant_id,
+        )
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    score, vendor_name, assessed_by_name = row
+    return {"score": score, "vendor_name": vendor_name, "assessed_by_name": assessed_by_name}
+
+
+async def get_relationship_scores_with_names(
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID, *, limit: int = 50, offset: int = 0
+) -> tuple[list[dict], int]:
+    """Return relationship scores with vendor_name and assessed_by_name for list endpoint."""
+    count_q = (
+        select(func.count())
+        .select_from(VendorRelationshipScore)
+        .where(
+            VendorRelationshipScore.vendor_id == vendor_id,
+            VendorRelationshipScore.tenant_id == tenant_id,
+        )
+    )
+    total = (await session.execute(count_q)).scalar_one()
+
+    result = await session.execute(
+        select(VendorRelationshipScore, Vendor.vendor_name, UserAccount.full_name)
+        .join(Vendor, VendorRelationshipScore.vendor_id == Vendor.vendor_id)
+        .outerjoin(UserAccount, VendorRelationshipScore.assessed_by == UserAccount.user_id)
+        .where(
+            VendorRelationshipScore.vendor_id == vendor_id,
+            VendorRelationshipScore.tenant_id == tenant_id,
+        )
+        .order_by(VendorRelationshipScore.assessment_date.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return [
+        {"score": row[0], "vendor_name": row[1], "assessed_by_name": row[2]}
+        for row in result.all()
+    ], total
+
+
+async def get_latest_relationship_score_with_names(
+    session: AsyncSession, vendor_id: UUID, tenant_id: UUID
+) -> dict | None:
+    """Return latest relationship score with vendor_name and assessed_by_name."""
+    result = await session.execute(
+        select(VendorRelationshipScore, Vendor.vendor_name, UserAccount.full_name)
+        .join(Vendor, VendorRelationshipScore.vendor_id == Vendor.vendor_id)
+        .outerjoin(UserAccount, VendorRelationshipScore.assessed_by == UserAccount.user_id)
+        .where(
+            VendorRelationshipScore.vendor_id == vendor_id,
+            VendorRelationshipScore.tenant_id == tenant_id,
+        )
+        .order_by(VendorRelationshipScore.assessment_date.desc())
+        .limit(1)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    score, vendor_name, assessed_by_name = row
+    return {"score": score, "vendor_name": vendor_name, "assessed_by_name": assessed_by_name}
 
 
 # ─── ProductCapability (Phase 4a) ──────────────────────────────────────────

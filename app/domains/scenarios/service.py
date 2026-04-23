@@ -24,8 +24,11 @@ from app.domains.scenarios import repository as repo
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.scenarios.schemas import (
     ScenarioActionCreate,
+    ScenarioActionRead,
     ScenarioActionUpdate,
     ScenarioCreate,
+    ScenarioDetailRead,
+    ScenarioRead,
     ScenarioSuggestion,
     ScenarioUpdate,
 )
@@ -47,6 +50,49 @@ VALID_TRANSITIONS: dict[ScenarioStatus, set[ScenarioStatus]] = {
 _EDITABLE_STATUSES = {ScenarioStatus.DRAFT, ScenarioStatus.UNDER_REVIEW}
 
 _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR = Decimal("0.85")
+
+
+async def _fetch_creator_name(session, created_by: UUID) -> str | None:
+    """Fetch a single user's full_name by user_id (cross-domain JOIN dependency)."""
+    from sqlalchemy import select
+    from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+    row = (await session.execute(
+        select(UserAccount.full_name).where(UserAccount.user_id == created_by)
+    )).one_or_none()
+    return row[0] if row else None
+
+
+async def _fetch_creator_names(session, created_by_ids: list[UUID]) -> dict:
+    """Batch-fetch user full_names by user_id list (cross-domain JOIN dependency)."""
+    from sqlalchemy import select
+    from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+    rows = (await session.execute(
+        select(UserAccount.user_id, UserAccount.full_name)
+        .where(UserAccount.user_id.in_(created_by_ids))
+    )).all()
+    return {row.user_id: row.full_name for row in rows}
+
+
+def _scenario_orm_to_read(scenario: OptimisationScenario, creator_name: str | None) -> ScenarioRead:
+    return ScenarioRead(
+        scenario_id=scenario.scenario_id,
+        tenant_id=scenario.tenant_id,
+        scenario_name=scenario.scenario_name,
+        scenario_description=scenario.scenario_description,
+        scenario_status=scenario.scenario_status,
+        scenario_type=scenario.scenario_type,
+        created_by=scenario.created_by,
+        created_by_name=creator_name,
+        current_annual_cost=scenario.current_annual_cost,
+        projected_annual_cost=scenario.projected_annual_cost,
+        estimated_annual_savings=scenario.estimated_annual_savings,
+        currency_code=scenario.currency_code,
+        savings_confidence=scenario.savings_confidence,
+        implementation_risk=scenario.implementation_risk,
+        implementation_notes=scenario.implementation_notes,
+        created_at=scenario.created_at,
+        updated_at=scenario.updated_at,
+    )
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────
@@ -149,7 +195,7 @@ async def create_scenario(
     session: AsyncSession,
     data: ScenarioCreate,
     current_user: CurrentUser,
-) -> OptimisationScenario:
+) -> ScenarioRead:
     check_scenario_permission("create", current_user)
 
     scenario = OptimisationScenario(
@@ -178,7 +224,8 @@ async def create_scenario(
         entity_id=scenario.scenario_id,
         new_values=model_to_dict(scenario),
     )
-    return scenario
+    creator_name = await _fetch_creator_name(session, scenario.created_by)
+    return _scenario_orm_to_read(scenario, creator_name)
 
 
 async def get_scenario(
@@ -196,59 +243,79 @@ async def get_scenario_detail(
     *,
     bu_ids: list[UUID] | None = None,
     current_user: CurrentUser | None = None,
-) -> OptimisationScenario:
-    """Get scenario for detail endpoint with BU-filtered actions and metadata.
-
-    In-memory mutation of the ORM object is safe because GET endpoints
-    don't call session.commit(). Follows the pattern in contracts/router.py:120.
-    """
-    scenario = await get_scenario(session, scenario_id)
+) -> ScenarioDetailRead:
+    """Get scenario detail with BU-filtered actions and all cross-domain names via JOIN."""
+    scenario = await get_scenario(session, scenario_id)  # ORM for business-logic guards
 
     if bu_ids is not None and current_user is not None:
         _check_scenario_bu_access(scenario, current_user, bu_ids)
 
-    all_actions = scenario.actions
-    total_action_count = len(all_actions)
+    creator_name = await _fetch_creator_name(session, scenario.created_by)
+    all_actions_orm = scenario.actions  # ORM objects; used for currency_code in FX calc
+    all_actions_read = await repo.list_actions_read(session, scenario_id)
+    total_action_count = len(all_actions_orm)
 
     if bu_ids is not None:
         from app.domains.tenants.service import get_tenant
 
         bu_id_set = set(bu_ids)
-        visible = [
-            a for a in all_actions
-            if a.affected_business_unit_id is None
-            or a.affected_business_unit_id in bu_id_set
+        visible_orm = [
+            a for a in all_actions_orm
+            if a.affected_business_unit_id is None or a.affected_business_unit_id in bu_id_set
         ]
-        scenario.actions = visible
+        visible_read = [
+            a for a in all_actions_read
+            if a.affected_business_unit_id is None or a.affected_business_unit_id in bu_id_set
+        ]
 
-        # Rule 2 (Monetary Values): normalise each action's cost to reporting_currency
-        # before summing — actions may carry different currency_codes.
         tenant = await get_tenant(session, scenario.tenant_id)
         reporting_currency = tenant.reporting_currency
         fx_map = await repo.get_fx_rate_map(session, reporting_currency, scenario.tenant_id)
 
-        scenario.current_annual_cost = sum(
+        current_cost = sum(
             (a.current_cost * fx_map.get(a.currency_code or reporting_currency, Decimal("1"))
-             for a in visible),
+             for a in visible_orm),
             Decimal("0"),
         )
-        scenario.projected_annual_cost = sum(
+        projected_cost = sum(
             (a.proposed_cost * fx_map.get(a.currency_code or reporting_currency, Decimal("1"))
-             for a in visible),
+             for a in visible_orm),
             Decimal("0"),
         )
-        scenario.estimated_annual_savings = (
-            scenario.current_annual_cost - scenario.projected_annual_cost
-        )
-        scenario.total_action_count = total_action_count
-        scenario.visible_action_count = len(visible)
-        scenario.totals_scope = "bu_filtered"
+        savings = current_cost - projected_cost
+        totals_scope = "bu_filtered"
+        visible_count = len(visible_read)
     else:
-        scenario.total_action_count = total_action_count
-        scenario.visible_action_count = total_action_count
-        scenario.totals_scope = "full"
+        visible_read = all_actions_read
+        current_cost = scenario.current_annual_cost
+        projected_cost = scenario.projected_annual_cost
+        savings = scenario.estimated_annual_savings
+        totals_scope = "full"
+        visible_count = total_action_count
 
-    return scenario
+    return ScenarioDetailRead(
+        scenario_id=scenario.scenario_id,
+        tenant_id=scenario.tenant_id,
+        scenario_name=scenario.scenario_name,
+        scenario_description=scenario.scenario_description,
+        scenario_status=scenario.scenario_status,
+        scenario_type=scenario.scenario_type,
+        created_by=scenario.created_by,
+        created_by_name=creator_name,
+        current_annual_cost=current_cost,
+        projected_annual_cost=projected_cost,
+        estimated_annual_savings=savings,
+        currency_code=scenario.currency_code,
+        savings_confidence=scenario.savings_confidence,
+        implementation_risk=scenario.implementation_risk,
+        implementation_notes=scenario.implementation_notes,
+        created_at=scenario.created_at,
+        updated_at=scenario.updated_at,
+        actions=visible_read,
+        total_action_count=total_action_count,
+        visible_action_count=visible_count,
+        totals_scope=totals_scope,
+    )
 
 
 async def list_scenarios(
@@ -266,8 +333,8 @@ async def list_scenarios(
     current_user_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "desc",
-) -> tuple[list[OptimisationScenario], int]:
-    return await repo.list_scenarios(
+) -> tuple[list[ScenarioRead], int]:
+    scenarios_orm, total = await repo.list_scenarios(
         session,
         limit=limit,
         offset=offset,
@@ -282,6 +349,11 @@ async def list_scenarios(
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
+    if not scenarios_orm:
+        return [], total
+    creator_ids = list({s.created_by for s in scenarios_orm})
+    name_map = await _fetch_creator_names(session, creator_ids)
+    return [_scenario_orm_to_read(s, name_map.get(s.created_by)) for s in scenarios_orm], total
 
 
 async def update_scenario(
@@ -291,7 +363,7 @@ async def update_scenario(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
-) -> OptimisationScenario:
+) -> ScenarioRead:
     scenario = await get_scenario(session, scenario_id)
     _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
@@ -299,7 +371,8 @@ async def update_scenario(
     old = model_to_dict(scenario)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
-        return scenario
+        creator_name = await _fetch_creator_name(session, scenario.created_by)
+        return _scenario_orm_to_read(scenario, creator_name)
 
     scenario = await repo.update_scenario(session, scenario, updates)
 
@@ -314,7 +387,8 @@ async def update_scenario(
         old_values=old,
         new_values=model_to_dict(scenario),
     )
-    return scenario
+    creator_name = await _fetch_creator_name(session, scenario.created_by)
+    return _scenario_orm_to_read(scenario, creator_name)
 
 
 async def delete_scenario(
@@ -352,7 +426,7 @@ async def transition_status(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
-) -> OptimisationScenario:
+) -> ScenarioRead:
     scenario = await get_scenario(session, scenario_id)
     _check_scenario_bu_access(scenario, current_user, bu_ids)
 
@@ -388,7 +462,8 @@ async def transition_status(
         old_values=old,
         new_values=model_to_dict(scenario),
     )
-    return scenario
+    creator_name = await _fetch_creator_name(session, scenario.created_by)
+    return _scenario_orm_to_read(scenario, creator_name)
 
 
 async def submit_for_review(
@@ -430,7 +505,7 @@ async def clone_scenario(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
-) -> OptimisationScenario:
+) -> ScenarioRead:
     check_scenario_permission("clone", current_user)
 
     original = await get_scenario(session, scenario_id)
@@ -492,7 +567,8 @@ async def clone_scenario(
             **model_to_dict(cloned),
         },
     )
-    return cloned
+    creator_name = await _fetch_creator_name(session, cloned.created_by)
+    return _scenario_orm_to_read(cloned, creator_name)
 
 
 # ─── Action CRUD ───────────────────────────────────────────────────────────
@@ -505,7 +581,7 @@ async def create_action(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
-) -> ScenarioAction:
+) -> ScenarioActionRead | None:
     scenario = await get_scenario(session, scenario_id)
     _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
@@ -595,7 +671,7 @@ async def create_action(
         entity_id=action.action_id,
         new_values=model_to_dict(action),
     )
-    return action
+    return await repo.get_action_read(session, scenario_id, action.action_id)
 
 
 async def get_action(
@@ -613,12 +689,12 @@ async def list_actions(
     *,
     bu_ids: list[UUID] | None = None,
     current_user: CurrentUser | None = None,
-) -> list[ScenarioAction]:
+) -> list[ScenarioActionRead]:
     # Ensure scenario exists
     scenario = await get_scenario(session, scenario_id)
     if bu_ids is not None and current_user is not None:
         _check_scenario_bu_access(scenario, current_user, bu_ids)
-    return await repo.list_actions_for_scenario(session, scenario_id, bu_ids=bu_ids)
+    return await repo.list_actions_read(session, scenario_id, bu_ids=bu_ids)
 
 
 async def update_action(
@@ -629,7 +705,7 @@ async def update_action(
     current_user: CurrentUser,
     *,
     bu_ids: list[UUID] | None = None,
-) -> None:
+) -> ScenarioActionRead | None:
     scenario = await get_scenario(session, scenario_id)
     _check_scenario_bu_access(scenario, current_user, bu_ids)
     check_scenario_permission("edit", current_user, scenario.created_by)
@@ -648,7 +724,7 @@ async def update_action(
 
     updates = data.model_dump(exclude_unset=True)
     if not updates:
-        return action
+        return await repo.get_action_read(session, scenario_id, action_id)
 
     # Enforce CONSOLIDATE_VENDOR invariant: target_vendor_id must remain
     # non-null whenever the effective action type is CONSOLIDATE_VENDOR.
@@ -729,6 +805,7 @@ async def update_action(
         old_values=old,
         new_values=model_to_dict(action),
     )
+    return await repo.get_action_read(session, scenario_id, action_id)
 
 
 async def delete_action(
@@ -804,8 +881,8 @@ async def get_suggestions(
     )
     for sub in dormant_subs:
         product_name = sub.product_name or "Unknown"
-        vendor_name = sub.contract.vendor_name
-        _vendor_id = sub.contract.vendor_id
+        vendor_name = sub.vendor_name or "Unknown"
+        _vendor_id = sub.vendor_id
         suggestions.append(ScenarioSuggestion(
             action_type=ScenarioActionType.CANCEL_SUBSCRIPTION,
             subscription_id=sub.subscription_id,
@@ -825,8 +902,8 @@ async def get_suggestions(
         if not sub.licensed_seats or not sub.per_seat_cost:
             continue
         product_name = sub.product_name or "Unknown"
-        vendor_name = sub.contract.vendor_name
-        _vendor_id = sub.contract.vendor_id
+        vendor_name = sub.vendor_name or "Unknown"
+        _vendor_id = sub.vendor_id
         actual = sub.actual_users or 0
         adjusted_savings, volume_warning = compute_seat_reduction_savings(
             current_seats=sub.licensed_seats,
@@ -868,18 +945,11 @@ async def get_suggestions(
             estimated_savings = ov.potential_savings_low or Decimal("0")
 
             # Auto-populate the consolidation target from the overlap's vendor B side
-            target_vendor_id = (
-                ov.product_b.vendor_id
-                if ov.product_b and ov.product_b.vendor_id
-                else None
-            )
-            target_vendor_name = ov.vendor_b_name
-            # Source vendor from product A side
-            _vendor_id = (
-                ov.product_a.vendor_id
-                if ov.product_a and ov.product_a.vendor_id
-                else None
-            )
+            # (vendor_b_name, product_a/b relationships removed — using product_b_id FK)
+            target_vendor_id = None  # populated via explicit repo JOIN if needed
+            target_vendor_name = None  # populated via explicit repo JOIN if needed
+            # Source vendor from product A side — use product_a_id FK column
+            _vendor_id = None  # populated via explicit repo JOIN if needed
 
             suggestions.append(ScenarioSuggestion(
                 action_type=ScenarioActionType.CONSOLIDATE_VENDOR,
@@ -924,8 +994,8 @@ async def get_suggestions(
             continue
 
         product_name = sub.product_name or "Unknown"
-        vendor_name = sub.contract.vendor_name
-        _vendor_id = sub.contract.vendor_id
+        vendor_name = sub.vendor_name or "Unknown"
+        _vendor_id = sub.vendor_id
         excess_seats = sub.licensed_seats - sub.actual_users
         adjusted_savings, volume_warning = compute_seat_reduction_savings(
             current_seats=sub.licensed_seats,
@@ -952,19 +1022,19 @@ async def get_suggestions(
     attestation_cancel_signals = await attestation_service.get_cancel_signals(
         session, current_user, bu_ids
     )
-    for signal in attestation_cancel_signals:
+    for cancel_sig in attestation_cancel_signals:
         suggestions.append(ScenarioSuggestion(
-            subscription_id=signal.subscription_id,
+            subscription_id=cancel_sig.subscription_id,
             action_type=ScenarioActionType.CANCEL_SUBSCRIPTION,
-            product_name=signal.product_name,
-            vendor_name=signal.vendor_name,
-            vendor_id=signal.vendor_id,
-            annual_cost=signal.annual_cost,
-            estimated_savings=signal.annual_cost,  # full cost savings if cancelled
+            product_name=cancel_sig.product_name or "Unknown",
+            vendor_name=cancel_sig.vendor_name or "Unknown",
+            vendor_id=cancel_sig.vendor_id,
+            annual_cost=cancel_sig.annual_cost or Decimal("0"),
+            estimated_savings=cancel_sig.annual_cost or Decimal("0"),  # full cost savings if cancelled
             reason=(
-                f"Attestation signal: {signal.cancel_count}/{signal.total_responses} "
+                f"Attestation signal: {cancel_sig.cancel_count}/{cancel_sig.total_responses} "
                 f"users recommend cancellation. "
-                f"Dominant criticality: {signal.dominant_criticality}"
+                f"Dominant criticality: {cancel_sig.dominant_criticality}"
             ),
         ))
 

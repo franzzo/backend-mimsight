@@ -288,17 +288,6 @@ class ProductCommodityCoverage(SoftDeleteMixin, TimestampMixin, Base):
         back_populates="commodity_coverages",
         lazy="selectin",
     )
-    commodity: Mapped["Commodity"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def commodity_name(self) -> str:
-        """Denormalized commodity name."""
-        return self.commodity.commodity_name
-
-    @hybrid_property
-    def category_name(self) -> str:
-        """Denormalized category name via commodity relationship."""
-        return self.commodity.category.category_name
 
 
 class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
@@ -327,17 +316,6 @@ class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
         back_populates="geography_coverages",
         lazy="selectin",
     )
-    geography: Mapped["Geography"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def geography_name(self) -> str:
-        """Denormalized geography name."""
-        return self.geography.geography_name
-
-    @hybrid_property
-    def region_name(self) -> str:
-        """Denormalized region name via geography relationship."""
-        return self.geography.region.region_name
 
 
 class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
@@ -366,12 +344,6 @@ class ProductDatatypeCoverage(SoftDeleteMixin, TimestampMixin, Base):
         back_populates="datatype_coverages",
         lazy="selectin",
     )
-    data_type: Mapped["DataType"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def data_type_name(self) -> str:
-        """Denormalized data type label."""
-        return self.data_type.label
 
 
 # ─── ProductDeliveryMethod (junction table replacing delivery_method[]) ──────
@@ -449,12 +421,6 @@ class TenantVendorNote(SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    creator: Mapped["UserAccount"] = relationship(foreign_keys=[created_by], lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def created_by_name(self) -> str | None:
-        """Denormalized creator name."""
-        return self.creator.full_name if self.creator else None
 
 
 # ─── ProductCapability (Phase 4) ──────────────────────────────────────────────
@@ -627,17 +593,6 @@ class VendorRelationshipScore(SoftDeleteMixin, TenantScopedMixin, TimestampMixin
     )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")
-    assessor: Mapped["UserAccount"] = relationship(foreign_keys=[assessed_by], lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name."""
-        return self.vendor.vendor_name if self.vendor else None
-
-    @hybrid_property
-    def assessed_by_name(self) -> str | None:
-        """Denormalized assessor full name."""
-        return self.assessor.full_name if self.assessor else None
 
 
 # ─── VendorSwitchingDifficultyCondition (Gap 5) ───────────────────────────────

@@ -5,8 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Date, DateTime, ForeignKey, Numeric, String, Text, Uuid
-from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.enums import ConfidenceLevel, DataSource, PeriodType, UsageType
@@ -66,10 +65,6 @@ class UsageRecord(TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    subscription: Mapped["Subscription"] = relationship(  # noqa: F821
-        back_populates="usage_records",
-        lazy="selectin",
-    )
 
 
 class UsageMetric(TenantScopedMixin, TimestampMixin, Base):
@@ -130,19 +125,3 @@ class UsageMetric(TenantScopedMixin, TimestampMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821
-    user_assignment: Mapped["SubscriptionUserAssignment"] = relationship(  # noqa: F821
-        lazy="selectin",
-    )
-
-    @hybrid_property
-    def product_name(self) -> str | None:
-        """Denormalized product name via subscription relationship."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
-
-    @hybrid_property
-    def user_name(self) -> str | None:
-        """Denormalized user name via user_assignment relationship."""
-        return self.user_assignment.user_name if self.user_assignment else None

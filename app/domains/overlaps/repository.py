@@ -3,19 +3,28 @@
 All SQL lives here.
 """
 
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, or_, select, over, case, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+
+if TYPE_CHECKING:
+    from app.domains.overlaps.engine import CoverageSet
 
 from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
 from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
-from app.domains.vendors.models import VendorProduct, ProductCapability  # cross-domain JOIN dependency
-from app.shared.enums import OverlapDimension, SubscriptionStatus
+from app.domains.vendors.models import (  # cross-domain JOIN dependency
+    ProductCapability,
+    ProductCommodityCoverage,
+    ProductDatatypeCoverage,
+    ProductGeographyCoverage,
+    VendorProduct,
+)
+from app.shared.enums import DatatypeCoverageDepth, OverlapDimension, SubscriptionStatus
 
 OVERLAP_SORT_COLUMNS = {
     "composite_overlap_score": OverlapAnalysis.composite_overlap_score,
@@ -200,32 +209,100 @@ async def delete_all_non_excluded_overlaps(
 
 async def get_active_subscriptions_with_coverage(
     session: AsyncSession,
-) -> list[Subscription]:
-    """Load all active subscriptions with eagerly loaded product and coverage data.
+) -> list["CoverageSet"]:
+    """Load all active subscriptions with coverage data via explicit JOINs.
 
     R-OVL-03: Only active subscriptions within the current tenant (RLS-scoped).
+    Returns CoverageSet objects directly — no ORM relationship traversal.
     """
-    result = await session.execute(
-        select(Subscription)
+    from app.domains.overlaps.engine import CoverageSet
+
+    # Fetch active subscriptions
+    sub_result = await session.execute(
+        select(
+            Subscription.subscription_id,
+            Subscription.product_id,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+            VendorProduct.product_criticality,
+            VendorProduct.embeddedness_indicators,
+        )
+        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
         .where(
             Subscription.deleted_at.is_(None),
             Subscription.subscription_status.in_(
                 [SubscriptionStatus.ACTIVE, SubscriptionStatus.PENDING_RENEWAL]
             ),
         )
-        .options(
-            selectinload(Subscription.product).selectinload(
-                VendorProduct.commodity_coverages
-            ),
-            selectinload(Subscription.product).selectinload(
-                VendorProduct.geography_coverages
-            ),
-            selectinload(Subscription.product).selectinload(
-                VendorProduct.datatype_coverages
-            ),
+    )
+    sub_rows = sub_result.all()
+
+    if not sub_rows:
+        return []
+
+    product_ids = list({row.product_id for row in sub_rows})
+
+    # Fetch commodity coverages for all products
+    comm_result = await session.execute(
+        select(ProductCommodityCoverage.product_id, ProductCommodityCoverage.commodity_id)
+        .where(
+            ProductCommodityCoverage.product_id.in_(product_ids),
+            ProductCommodityCoverage.deleted_at.is_(None),
         )
     )
-    return list(result.scalars().all())
+    commodity_map: dict = {}
+    for row in comm_result.all():
+        commodity_map.setdefault(row.product_id, set()).add(row.commodity_id)
+
+    # Fetch geography coverages for all products
+    geo_result = await session.execute(
+        select(ProductGeographyCoverage.product_id, ProductGeographyCoverage.geography_id)
+        .where(
+            ProductGeographyCoverage.product_id.in_(product_ids),
+            ProductGeographyCoverage.deleted_at.is_(None),
+        )
+    )
+    geography_map: dict = {}
+    for row in geo_result.all():
+        geography_map.setdefault(row.product_id, set()).add(row.geography_id)
+
+    # Fetch datatype coverages for all products
+    dt_result = await session.execute(
+        select(
+            ProductDatatypeCoverage.product_id,
+            ProductDatatypeCoverage.data_type_id,
+            ProductDatatypeCoverage.coverage_depth,
+        )
+        .where(
+            ProductDatatypeCoverage.product_id.in_(product_ids),
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+    )
+    datatype_map: dict = {}  # product_id -> {data_type_id: depth}
+    for row in dt_result.all():
+        if row.product_id not in datatype_map:
+            datatype_map[row.product_id] = {}
+        datatype_map[row.product_id][row.data_type_id] = row.coverage_depth
+
+    coverage_sets = []
+    for row in sub_rows:
+        pid = row.product_id
+        dt_depths = datatype_map.get(pid, {})
+        embeddedness = row.embeddedness_indicators or []
+        coverage_sets.append(CoverageSet(
+            subscription_id=row.subscription_id,
+            product_id=pid,
+            annual_cost=row.annual_cost,
+            currency_code=row.currency_code,
+            commodity_ids=frozenset(commodity_map.get(pid, set())),
+            geography_ids=frozenset(geography_map.get(pid, set())),
+            datatype_ids=frozenset(dt_depths.keys()),
+            datatype_depths=dt_depths,
+            product_criticality=row.product_criticality,
+            embeddedness_count=len(embeddedness),
+        ))
+
+    return coverage_sets
 
 
 # ─── Excluded pairs ───────────────────────────────────────────────────────
@@ -534,31 +611,22 @@ async def get_subscriptions_with_coverage(
     """Get all active subscriptions with their coverage details for clustering.
 
     Returns list of dicts with subscription info + coverage arrays.
+    Uses CoverageSet objects from get_active_subscriptions_with_coverage (no ORM traversal).
     """
-    subscriptions = await get_active_subscriptions_with_coverage(session)
+    coverage_sets = await get_active_subscriptions_with_coverage(session)
 
-    results = []
-    for sub in subscriptions:
-        if not sub.product:
-            continue
-
-        results.append({
-            "subscription_id": sub.subscription_id,
-            "product_id": sub.product_id,
-            "annual_cost": sub.annual_cost,
-            "currency_code": sub.currency_code,
-            "commodity_ids": [
-                cov.commodity_id for cov in (sub.product.commodity_coverages or [])
-            ],
-            "geography_ids": [
-                cov.geography_id for cov in (sub.product.geography_coverages or [])
-            ],
-            "datatype_ids": [
-                cov.data_type_id for cov in (sub.product.datatype_coverages or [])
-            ],
-        })
-
-    return results
+    return [
+        {
+            "subscription_id": cs.subscription_id,
+            "product_id": cs.product_id,
+            "annual_cost": cs.annual_cost,
+            "currency_code": cs.currency_code,
+            "commodity_ids": list(cs.commodity_ids),
+            "geography_ids": list(cs.geography_ids),
+            "datatype_ids": list(cs.datatype_ids),
+        }
+        for cs in coverage_sets
+    ]
 
 
 # ─── Phase 2B: Product queries for overlap detail enrichment ───────────────

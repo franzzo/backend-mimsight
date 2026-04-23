@@ -60,12 +60,6 @@ class NegotiationPlaybook(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    vendor: Mapped["Vendor | None"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name (None for generic playbooks)."""
-        return self.vendor.vendor_name if self.vendor else None
 
 
 class NegotiationEvent(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
@@ -133,31 +127,6 @@ class NegotiationEvent(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base)
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    contract: Mapped["Contract"] = relationship(lazy="selectin")  # noqa: F821
-    conductor: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[conducted_by], lazy="selectin",
-    )
-    vendor_contact: Mapped["VendorContact | None"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def contract_reference(self) -> str | None:
-        """Denormalized contract reference."""
-        return self.contract.contract_reference
-
-    @hybrid_property
-    def vendor_name(self) -> str:
-        """Denormalized vendor name via contract."""
-        return self.contract.vendor_name
-
-    @hybrid_property
-    def conducted_by_name(self) -> str | None:
-        """Denormalized conductor full name."""
-        return self.conductor.full_name if self.conductor else None
-
-    @hybrid_property
-    def vendor_contact_name(self) -> str | None:
-        """Denormalized vendor contact name."""
-        return self.vendor_contact.contact_name if self.vendor_contact else None
 
 
 class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
@@ -232,31 +201,11 @@ class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Bas
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    contract: Mapped["Contract"] = relationship(lazy="selectin")  # noqa: F821
-    vendor: Mapped["Vendor"] = relationship(lazy="selectin")  # noqa: F821
-    conductor: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[conducted_by], lazy="selectin",
-    )
     playbook: Mapped["NegotiationPlaybook | None"] = relationship(lazy="selectin")
 
     @hybrid_property
-    def vendor_name(self) -> str:
-        """Denormalized vendor name."""
-        return self.vendor.vendor_name
-
-    @hybrid_property
-    def contract_reference(self) -> str | None:
-        """Denormalized contract reference."""
-        return self.contract.contract_reference
-
-    @hybrid_property
-    def conducted_by_name(self) -> str | None:
-        """Denormalized conductor full name."""
-        return self.conductor.full_name if self.conductor else None
-
-    @hybrid_property
     def playbook_name(self) -> str | None:
-        """Denormalized playbook name."""
+        """Denormalized playbook name (same-domain traversal)."""
         return self.playbook.playbook_name if self.playbook else None
 
 
@@ -298,20 +247,12 @@ class InstantiatedPlaybook(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, B
     )
 
     playbook: Mapped["NegotiationPlaybook"] = relationship(lazy="selectin")
-    contract: Mapped["Contract"] = relationship(lazy="selectin")  # noqa: F821
     steps: Mapped[list["InstantiatedPlaybookStep"]] = relationship(
         back_populates="instantiated_playbook",
         order_by="InstantiatedPlaybookStep.step_order",
         lazy="selectin",
         cascade="all, delete-orphan",
     )
-    creator: Mapped["UserAccount | None"] = relationship(  # noqa: F821
-        foreign_keys=[created_by], lazy="selectin",
-    )
-
-    @hybrid_property
-    def created_by_name(self) -> str | None:
-        return self.creator.full_name if self.creator else None
 
     @hybrid_property
     def total_steps(self) -> int:
@@ -384,10 +325,3 @@ class InstantiatedPlaybookStep(TimestampMixin, Base):
     instantiated_playbook: Mapped["InstantiatedPlaybook"] = relationship(
         back_populates="steps",
     )
-    completer: Mapped["UserAccount | None"] = relationship(  # noqa: F821
-        foreign_keys=[completed_by], lazy="selectin",
-    )
-
-    @hybrid_property
-    def completed_by_name(self) -> str | None:
-        return self.completer.full_name if self.completer else None

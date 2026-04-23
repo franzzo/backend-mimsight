@@ -24,10 +24,13 @@ from app.domains.negotiation.schemas import (
     LeverageEffectivenessRead,
     LeverageTacticStat,
     NegotiationEventCreate,
+    NegotiationEventRead,
     NegotiationEventUpdate,
     NegotiationOutcomeCreate,
+    NegotiationOutcomeRead,
     NegotiationPlaybookCreate,
     NegotiationPlaybookDetailRead,
+    NegotiationPlaybookRead,
     NegotiationPlaybookUpdate,
     RenewalDecisionPackRead,
     VendorNegotiationSummary,
@@ -279,8 +282,8 @@ async def list_playbooks(
     scenario_type: str | None = None,
     is_template: bool | None = None,
     vendor_id: UUID | None = None,
-) -> tuple[list[NegotiationPlaybook], int]:
-    return await repo.list_playbooks(
+):
+    return await repo.list_playbooks_read(
         session, current_user.tenant_id,
         limit=limit, offset=offset,
         search=search, scenario_type=scenario_type, is_template=is_template, vendor_id=vendor_id,
@@ -302,22 +305,25 @@ async def get_playbook_detail(
     """Return a playbook enriched with vendor procurement and market intelligence."""
     from app.domains.vendors import service as vendor_service
 
-    playbook = await get_playbook(session, playbook_id, current_user)
+    playbook_read = await repo.get_playbook_read(session, playbook_id, current_user.tenant_id)
+    if not playbook_read:
+        raise EntityNotFound("NegotiationPlaybook", playbook_id)
+    playbook = await get_playbook(session, playbook_id, current_user)  # ORM for FK checks
 
-    # Start with base playbook fields
+    # Start with base playbook fields (vendor_name comes from JOIN in playbook_read)
     detail_data: dict = {
-        "playbook_id": playbook.playbook_id,
-        "tenant_id": playbook.tenant_id,
-        "vendor_id": playbook.vendor_id,
-        "vendor_name": playbook.vendor_name,
-        "scenario_type": playbook.scenario_type,
-        "playbook_name": playbook.playbook_name,
-        "description": playbook.description,
-        "is_template": playbook.is_template,
-        "steps": playbook.steps,
-        "is_active": playbook.is_active,
-        "created_at": playbook.created_at,
-        "updated_at": playbook.updated_at,
+        "playbook_id": playbook_read.playbook_id,
+        "tenant_id": playbook_read.tenant_id,
+        "vendor_id": playbook_read.vendor_id,
+        "vendor_name": playbook_read.vendor_name,
+        "scenario_type": playbook_read.scenario_type,
+        "playbook_name": playbook_read.playbook_name,
+        "description": playbook_read.description,
+        "is_template": playbook_read.is_template,
+        "steps": playbook_read.steps,
+        "is_active": playbook_read.is_active,
+        "created_at": playbook_read.created_at,
+        "updated_at": playbook_read.updated_at,
     }
 
     # Enrich with vendor intelligence when vendor_id is present
@@ -359,15 +365,15 @@ async def get_playbook_detail(
 
 async def get_system_templates(
     session: AsyncSession, current_user: CurrentUser
-) -> list[NegotiationPlaybook]:
-    return await repo.get_system_templates(session, current_user.tenant_id)
+):
+    return await repo.get_system_templates_read(session, current_user.tenant_id)
 
 
 async def create_playbook(
     session: AsyncSession,
     data: NegotiationPlaybookCreate,
     current_user: CurrentUser,
-) -> NegotiationPlaybook:
+) -> NegotiationPlaybookRead | None:
     steps_raw = [s.model_dump() for s in data.steps]
     playbook = NegotiationPlaybook(
         tenant_id=current_user.tenant_id,
@@ -388,7 +394,7 @@ async def create_playbook(
         entity_id=playbook.playbook_id,
         new_values=model_to_dict(playbook),
     )
-    return playbook
+    return await repo.get_playbook_read(session, playbook.playbook_id, current_user.tenant_id)
 
 
 async def update_playbook(
@@ -396,14 +402,14 @@ async def update_playbook(
     playbook_id: UUID,
     data: NegotiationPlaybookUpdate,
     current_user: CurrentUser,
-) -> NegotiationPlaybook:
+) -> NegotiationPlaybookRead | None:
     playbook = await get_playbook(session, playbook_id, current_user)
     old = model_to_dict(playbook)
     updates = data.model_dump(exclude_unset=True)
     if "steps" in updates and updates["steps"] is not None:
-        updates["steps"] = [s.model_dump() if hasattr(s, "model_dump") else s for s in data.steps]
+        updates["steps"] = [s.model_dump() if hasattr(s, "model_dump") else s for s in (data.steps or [])]
     if not updates:
-        return playbook
+        return await repo.get_playbook_read(session, playbook.playbook_id, current_user.tenant_id)
     playbook = await repo.update_playbook(session, playbook, updates)
     await write_audit_log(
         session,
@@ -415,7 +421,7 @@ async def update_playbook(
         old_values=old,
         new_values=model_to_dict(playbook),
     )
-    return playbook
+    return await repo.get_playbook_read(session, playbook.playbook_id, current_user.tenant_id)
 
 
 async def delete_playbook(
@@ -438,7 +444,7 @@ async def instantiate_playbook(
     playbook_id: UUID,
     contract_id: UUID,
     current_user: CurrentUser,
-) -> InstantiatedPlaybook:
+) -> InstantiatedPlaybookRead | None:
     """Persist a playbook instance applied to a contract.
 
     Snapshots all steps with computed action dates. The resulting record is a
@@ -505,20 +511,22 @@ async def instantiate_playbook(
         entity_id=saved.instantiated_playbook_id,
     )
 
-    return saved
+    return await repo.get_instantiated_playbook_read(
+        session, saved.instantiated_playbook_id, current_user.tenant_id
+    )
 
 
 async def get_instantiated_playbook(
     session: AsyncSession,
     instance_id: UUID,
     current_user: CurrentUser,
-) -> InstantiatedPlaybook:
-    instance = await repo.get_instantiated_playbook_by_id(
+):
+    result = await repo.get_instantiated_playbook_read(
         session, instance_id, current_user.tenant_id
     )
-    if not instance:
+    if not result:
         raise EntityNotFound("InstantiatedPlaybook", instance_id)
-    return instance
+    return result
 
 
 async def list_instantiated_playbooks(
@@ -530,8 +538,8 @@ async def list_instantiated_playbooks(
     contract_id: UUID | None = None,
     playbook_id: UUID | None = None,
     status: str | None = None,
-) -> tuple[list[InstantiatedPlaybook], int]:
-    return await repo.list_instantiated_playbooks(
+):
+    return await repo.list_instantiated_playbooks_read(
         session,
         current_user.tenant_id,
         limit=limit,
@@ -546,8 +554,8 @@ async def get_instantiated_playbooks_by_contract(
     session: AsyncSession,
     contract_id: UUID,
     current_user: CurrentUser,
-) -> list[InstantiatedPlaybook]:
-    return await repo.get_instantiated_playbooks_by_contract(
+):
+    return await repo.get_instantiated_playbooks_by_contract_read(
         session, current_user.tenant_id, contract_id
     )
 
@@ -556,10 +564,11 @@ async def get_instantiated_playbooks_by_playbook(
     session: AsyncSession,
     playbook_id: UUID,
     current_user: CurrentUser,
-) -> list[InstantiatedPlaybook]:
-    return await repo.get_instantiated_playbooks_by_playbook(
-        session, current_user.tenant_id, playbook_id
+):
+    items, _ = await repo.list_instantiated_playbooks_read(
+        session, current_user.tenant_id, playbook_id=playbook_id
     )
+    return items
 
 
 async def update_instantiated_step(
@@ -568,7 +577,7 @@ async def update_instantiated_step(
     step_index: int,
     body: InstantiatedPlaybookStepUpdate,
     current_user: CurrentUser,
-) -> InstantiatedPlaybook:
+) -> InstantiatedPlaybookRead | None:
     """Update a step's completion state and outcome.
 
     Auto-sets completed_at/completed_by when is_completed transitions to True.
@@ -624,7 +633,9 @@ async def update_instantiated_step(
         await session.flush()
 
     await session.refresh(instance)
-    return instance
+    return await repo.get_instantiated_playbook_read(
+        session, instance_id, current_user.tenant_id
+    )
 
 
 # ─── NegotiationIntelligenceService ──────────────────────────────────────────
@@ -634,11 +645,36 @@ async def list_events_for_scenario(
     session: AsyncSession,
     current_user: CurrentUser,
     scenario_id: UUID,
-) -> list[NegotiationEvent]:
+):
     """Return negotiation events linked to a specific scenario via linked_scenario_id."""
-    return await repo.get_events_by_scenario_id(
-        session, current_user.tenant_id, scenario_id
+    from sqlalchemy.orm import aliased
+    from app.domains.contracts.models import Contract  # cross-domain JOIN dependency
+    from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+    from app.domains.vendors.models import Vendor, VendorContact  # cross-domain JOIN dependency
+    from sqlalchemy import select
+    Conductor = aliased(UserAccount, name="conductor")
+    stmt = (
+        select(
+            NegotiationEvent,
+            Contract.contract_reference.label("contract_reference"),
+            Vendor.vendor_name.label("vendor_name"),
+            Conductor.full_name.label("conducted_by_name"),
+            VendorContact.contact_name.label("vendor_contact_name"),
+        )
+        .outerjoin(Contract, NegotiationEvent.contract_id == Contract.contract_id)
+        .outerjoin(Vendor, Contract.vendor_id == Vendor.vendor_id)
+        .outerjoin(Conductor, NegotiationEvent.conducted_by == Conductor.user_id)
+        .outerjoin(VendorContact, NegotiationEvent.vendor_contact_id == VendorContact.contact_id)
+        .where(
+            NegotiationEvent.tenant_id == current_user.tenant_id,
+            NegotiationEvent.linked_scenario_id == scenario_id,
+            NegotiationEvent.deleted_at.is_(None),
+        )
+        .order_by(NegotiationEvent.event_date.desc())
     )
+    from app.domains.negotiation.repository import _event_to_read
+    rows = (await session.execute(stmt)).all()
+    return [_event_to_read(row) for row in rows]
 
 
 async def list_events(
@@ -648,8 +684,8 @@ async def list_events(
     *,
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[NegotiationEvent], int]:
-    return await repo.list_events(
+):
+    return await repo.list_events_read(
         session, current_user.tenant_id, contract_id, limit=limit, offset=offset
     )
 
@@ -668,7 +704,7 @@ async def create_event(
     contract_id: UUID,
     data: NegotiationEventCreate,
     current_user: CurrentUser,
-) -> NegotiationEvent:
+) -> NegotiationEventRead | None:
     from app.domains.contracts.models import Contract
     from app.domains.vendors import service as vendor_service
 
@@ -716,7 +752,7 @@ async def create_event(
         entity_id=event.event_id,
         new_values=model_to_dict(event),
     )
-    return event
+    return await repo.get_event_read(session, event.event_id, current_user.tenant_id)
 
 
 async def update_event(
@@ -725,14 +761,14 @@ async def update_event(
     contract_id: UUID,
     data: NegotiationEventUpdate,
     current_user: CurrentUser,
-) -> NegotiationEvent:
+) -> NegotiationEventRead | None:
     event = await get_event(session, event_id, current_user)
     if event.contract_id != contract_id:
         raise EntityNotFound("NegotiationEvent", event_id)
     old = model_to_dict(event)
     updates = data.model_dump(exclude_unset=True)
     if not updates:
-        return event
+        return await repo.get_event_read(session, event.event_id, current_user.tenant_id)
     event = await repo.update_event(session, event, updates)
     await write_audit_log(
         session,
@@ -744,7 +780,7 @@ async def update_event(
         old_values=old,
         new_values=model_to_dict(event),
     )
-    return event
+    return await repo.get_event_read(session, event.event_id, current_user.tenant_id)
 
 
 async def list_outcomes(
@@ -754,8 +790,8 @@ async def list_outcomes(
     *,
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[NegotiationOutcome], int]:
-    return await repo.list_outcomes(
+):
+    return await repo.list_outcomes_read(
         session, current_user.tenant_id, contract_id, limit=limit, offset=offset
     )
 
@@ -774,7 +810,7 @@ async def create_outcome(
     contract_id: UUID,
     data: NegotiationOutcomeCreate,
     current_user: CurrentUser,
-) -> NegotiationOutcome:
+) -> NegotiationOutcomeRead | None:
     from app.domains.contracts.models import Contract
 
     # Guard: contract must belong to the current tenant.
@@ -804,7 +840,7 @@ async def create_outcome(
         entity_id=outcome.outcome_id,
         new_values=model_to_dict(outcome),
     )
-    return outcome
+    return await repo.get_outcome_read(session, outcome.outcome_id, current_user.tenant_id)
 
 
 
@@ -820,14 +856,17 @@ async def get_vendor_negotiation_summary(
     if not vendor_ref:
         raise EntityNotFound("Vendor", vendor_id)
 
-    outcomes = await repo.get_vendor_negotiation_outcomes(
+    outcomes_read = await repo.get_vendor_negotiation_outcomes_read(
+        session, current_user.tenant_id, vendor_id
+    )
+    outcomes_orm = await repo.get_vendor_negotiation_outcomes(
         session, current_user.tenant_id, vendor_id
     )
     vendor_name = vendor_ref.vendor_name
-    total = len(outcomes)
+    total = len(outcomes_read)
     discounts = [
         float(o.discount_from_ask_pct)
-        for o in outcomes
+        for o in outcomes_orm
         if o.discount_from_ask_pct is not None
     ]
     avg_discount = sum(discounts) / len(discounts) if discounts else None
@@ -837,7 +876,7 @@ async def get_vendor_negotiation_summary(
     from app.shared.enums import OutcomeAssessment
     tactic_total: dict[str, int] = {}
     tactic_wins: dict[str, int] = {}
-    for o in outcomes:
+    for o in outcomes_orm:
         rating = o.outcome_rating.value if hasattr(o.outcome_rating, "value") else o.outcome_rating
         is_win = rating in (OutcomeAssessment.EXCELLENT.value, OutcomeAssessment.GOOD.value)
         for t in (o.tactics_used or []):
@@ -858,7 +897,7 @@ async def get_vendor_negotiation_summary(
         avg_discount_from_ask_pct=avg_discount,
         best_discount_from_ask_pct=best_discount,
         most_effective_tactics=most_effective,
-        outcomes=outcomes,
+        outcomes=outcomes_read,
     )
 
 
@@ -1138,6 +1177,10 @@ async def get_renewal_decision_pack(
     product_ids = [sub.product_id for sub in (contract.subscriptions or [])]
     sub_ids = [sub.subscription_id for sub in (contract.subscriptions or [])]
 
+    # Fetch vendor name via cross-domain service (vendor_name was removed from Contract in prior session)
+    vendor_identity = await vendor_service.get_vendor_identity(session, contract.vendor_id)
+    contract_vendor_name: str | None = vendor_identity.vendor_name if vendor_identity else None
+
     # Latest relationship score for vendor (cross-domain service call)
     latest_score = await vendor_service.get_latest_vendor_relationship_score(
         session, contract.vendor_id, current_user.tenant_id
@@ -1175,13 +1218,17 @@ async def get_renewal_decision_pack(
     event_count = await repo.count_events_for_contract(
         session, current_user.tenant_id, contract_id
     )
-    recent_events = await repo.get_recent_events(
+    recent_events = await repo.get_recent_events_read(
         session, current_user.tenant_id, contract_id, limit=5
     )
 
     # Latest outcome
-    latest_outcome = await repo.get_latest_outcome_for_contract(
+    latest_outcome_orm = await repo.get_latest_outcome_for_contract(
         session, current_user.tenant_id, contract_id
+    )
+    latest_outcome = (
+        await repo.get_outcome_read(session, latest_outcome_orm.outcome_id, current_user.tenant_id)
+        if latest_outcome_orm else None
     )
 
     # BATNA score
@@ -1193,7 +1240,7 @@ async def get_renewal_decision_pack(
     return RenewalDecisionPackRead(
         contract_id=contract_id,
         vendor_id=contract.vendor_id,
-        vendor_name=contract.vendor_name,
+        vendor_name=contract_vendor_name,
         contract_reference=contract.contract_reference,
         annual_contract_value=contract.annual_contract_value,
         contract_end_date=contract.contract_end_date,

@@ -83,17 +83,9 @@ class AttestationCampaign(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    creator: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[created_by], lazy="selectin",
-    )
     responses: Mapped[list["AttestationResponse"]] = relationship(
         back_populates="campaign", lazy="selectin",
     )
-
-    @hybrid_property
-    def creator_name(self) -> str:
-        """Denormalized creator full name."""
-        return self.creator.full_name
 
     @hybrid_property
     def response_rate_pct(self) -> float | None:
@@ -152,20 +144,6 @@ class AttestationResponse(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Ba
     campaign: Mapped["AttestationCampaign"] = relationship(
         back_populates="responses", lazy="selectin",
     )
-    respondent: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[respondent_id], lazy="selectin",
-    )
-    subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def respondent_name(self) -> str:
-        """Denormalized respondent full name."""
-        return self.respondent.full_name
-
-    @hybrid_property
-    def subscription_product_name(self) -> str:
-        """Denormalized product name via subscription."""
-        return self.subscription.product.product_name
 
 
 class AttestationCampaignRecipient(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
@@ -201,7 +179,3 @@ class AttestationCampaignRecipient(SoftDeleteMixin, TenantScopedMixin, Timestamp
     campaign: Mapped["AttestationCampaign"] = relationship(
         foreign_keys=[campaign_id], lazy="selectin",
     )
-    user: Mapped["UserAccount"] = relationship(  # noqa: F821
-        foreign_keys=[user_id], lazy="selectin",
-    )
-    subscription: Mapped["Subscription"] = relationship(lazy="selectin")  # noqa: F821

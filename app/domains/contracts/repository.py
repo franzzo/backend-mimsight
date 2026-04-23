@@ -24,7 +24,7 @@ from app.domains.contracts.models import (
 )
 from app.domains.contracts.schemas import BUAllocationMatrixRead
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
-from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
+from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCommodityCoverage,
     Vendor,
@@ -125,8 +125,7 @@ async def list_contracts(
         order = Contract.contract_end_date.asc()
 
     total = (await session.execute(count_q)).scalar_one()
-    # Add eager loading for vendor relationship to prevent N+1 queries
-    q = base.options(selectinload(Contract.vendor)).order_by(order)
+    q = base.order_by(order)
     if limit is not None:
         q = q.limit(limit).offset(offset)
     result = await session.execute(q)
@@ -286,6 +285,63 @@ async def update_subscription(
     await session.flush()
     await session.refresh(subscription)
     return subscription
+
+
+async def get_subscription_cross_domain_names(
+    session: AsyncSession, subscription_id: UUID
+) -> dict:
+    """Return cross-domain fields for a subscription via explicit JOINs.
+
+    Replaces hybrid_property traversals removed from Subscription model.
+    Returns: vendor_id, vendor_name, product_name, business_unit_name.
+    vendor_id is required for SubscriptionRead (non-nullable).
+    """
+    result = await session.execute(
+        select(
+            VendorProduct.vendor_id,
+            Vendor.vendor_name,
+            VendorProduct.product_name,
+            BusinessUnit.unit_name,
+        )
+        .join(Subscription, Subscription.subscription_id == subscription_id)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .join(BusinessUnit, BusinessUnit.business_unit_id == Subscription.business_unit_id)
+        .where(Subscription.subscription_id == subscription_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"vendor_id": None, "vendor_name": None, "product_name": None, "business_unit_name": None}
+    return {
+        "vendor_id": row[0],
+        "vendor_name": row[1],
+        "product_name": row[2],
+        "business_unit_name": row[3],
+    }
+
+
+async def get_contract_cross_domain_names(
+    session: AsyncSession, contract_id: UUID
+) -> dict:
+    """Return cross-domain fields for a contract via explicit JOINs.
+
+    Replaces hybrid_property traversals removed from Contract model.
+    Returns: vendor_name, backup_owner_name.
+    """
+    result = await session.execute(
+        select(
+            Vendor.vendor_name,
+            UserAccount.full_name,
+        )
+        .join(Contract, Contract.contract_id == contract_id)
+        .join(Vendor, Vendor.vendor_id == Contract.vendor_id)
+        .outerjoin(UserAccount, UserAccount.user_id == Contract.backup_owner_id)
+        .where(Contract.contract_id == contract_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"vendor_name": None, "backup_owner_name": None}
+    return {"vendor_name": row[0], "backup_owner_name": row[1]}
 
 
 async def count_active_subscriptions_for_contract(

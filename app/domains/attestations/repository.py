@@ -8,11 +8,58 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.attestations.models import AttestationCampaign, AttestationCampaignRecipient, AttestationResponse
-from app.domains.attestations.schemas import AlternativeProductSignal
-from app.domains.contracts.models import SubscriptionUserAssignment  # cross-domain JOIN dependency
+from app.domains.attestations.schemas import AlternativeProductSignal, AttestationCampaignRead, AttestationResponseRead
+from app.domains.contracts.models import Subscription, SubscriptionUserAssignment  # cross-domain JOIN dependency
+from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+from app.domains.vendors.models import VendorProduct  # cross-domain JOIN dependency
 
 
 # ─── AttestationCampaign ────────────────────────────────────────────────────
+
+
+def _campaign_to_read(row) -> AttestationCampaignRead:
+    c = row.AttestationCampaign
+    rate_pct = None
+    if c.total_recipients and c.total_recipients > 0:
+        rate_pct = round((c.response_count / c.total_recipients) * 100, 1)
+    return AttestationCampaignRead(
+        campaign_id=c.campaign_id,
+        tenant_id=c.tenant_id,
+        campaign_name=c.campaign_name,
+        campaign_type=c.campaign_type,
+        created_by=c.created_by,
+        creator_name=row.creator_name or "",
+        target_subscriptions=c.target_subscriptions,
+        target_business_units=c.target_business_units,
+        due_date=c.due_date,
+        status=c.status,
+        response_count=c.response_count,
+        total_recipients=c.total_recipients,
+        response_rate_pct=rate_pct,
+        notes=c.notes,
+        created_at=c.created_at,
+        updated_at=c.updated_at,
+    )
+
+
+def _response_to_read(row) -> AttestationResponseRead:
+    r = row.AttestationResponse
+    return AttestationResponseRead(
+        response_id=r.response_id,
+        campaign_id=r.campaign_id,
+        tenant_id=r.tenant_id,
+        subscription_id=r.subscription_id,
+        subscription_product_name=row.product_name or "",
+        respondent_id=r.respondent_id,
+        respondent_name=row.respondent_name or "",
+        usage_frequency=r.usage_frequency,
+        criticality_assessment=r.criticality_assessment,
+        renewal_recommendation=r.renewal_recommendation,
+        comments=r.comments,
+        alternative_product_ids=r.alternative_product_ids,
+        would_notice_if_removed=r.would_notice_if_removed,
+        responded_at=r.responded_at,
+    )
 
 
 async def list_campaigns(
@@ -39,6 +86,52 @@ async def list_campaigns(
         base.order_by(AttestationCampaign.created_at.desc()).limit(limit).offset(offset)
     )
     return list(result.scalars().all()), total
+
+
+async def list_campaigns_read(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[AttestationCampaignRead], int]:
+    """List campaigns with creator_name via JOIN — returns typed schema objects."""
+    where = [
+        AttestationCampaign.tenant_id == tenant_id,
+        AttestationCampaign.deleted_at.is_(None),
+    ]
+    count_q = (
+        select(func.count())
+        .select_from(AttestationCampaign)
+        .where(*where)
+    )
+    total = (await session.execute(count_q)).scalar_one()
+    stmt = (
+        select(AttestationCampaign, UserAccount.full_name.label("creator_name"))
+        .outerjoin(UserAccount, AttestationCampaign.created_by == UserAccount.user_id)
+        .where(*where)
+        .order_by(AttestationCampaign.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = (await session.execute(stmt)).all()
+    return [_campaign_to_read(row) for row in rows], total
+
+
+async def get_campaign_read(
+    session: AsyncSession, campaign_id: UUID
+) -> AttestationCampaignRead | None:
+    """Fetch a single campaign with creator_name via JOIN — returns typed schema object."""
+    stmt = (
+        select(AttestationCampaign, UserAccount.full_name.label("creator_name"))
+        .outerjoin(UserAccount, AttestationCampaign.created_by == UserAccount.user_id)
+        .where(
+            AttestationCampaign.campaign_id == campaign_id,
+            AttestationCampaign.deleted_at.is_(None),
+        )
+    )
+    row = (await session.execute(stmt)).one_or_none()
+    return _campaign_to_read(row) if row else None
 
 
 async def get_campaign_by_id(
@@ -87,6 +180,51 @@ async def list_responses_for_campaign(
         .order_by(AttestationResponse.responded_at.asc())
     )
     return list(result.scalars().all())
+
+
+async def list_responses_read(
+    session: AsyncSession, campaign_id: UUID
+) -> list[AttestationResponseRead]:
+    """List responses with respondent_name and product_name via JOIN."""
+    stmt = (
+        select(
+            AttestationResponse,
+            UserAccount.full_name.label("respondent_name"),
+            VendorProduct.product_name.label("product_name"),
+        )
+        .outerjoin(UserAccount, AttestationResponse.respondent_id == UserAccount.user_id)
+        .outerjoin(Subscription, AttestationResponse.subscription_id == Subscription.subscription_id)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .where(
+            AttestationResponse.campaign_id == campaign_id,
+            AttestationResponse.deleted_at.is_(None),
+        )
+        .order_by(AttestationResponse.responded_at.asc())
+    )
+    rows = (await session.execute(stmt)).all()
+    return [_response_to_read(row) for row in rows]
+
+
+async def get_response_read(
+    session: AsyncSession, response_id: UUID
+) -> AttestationResponseRead | None:
+    """Fetch a single response with respondent_name and product_name via JOIN."""
+    stmt = (
+        select(
+            AttestationResponse,
+            UserAccount.full_name.label("respondent_name"),
+            VendorProduct.product_name.label("product_name"),
+        )
+        .outerjoin(UserAccount, AttestationResponse.respondent_id == UserAccount.user_id)
+        .outerjoin(Subscription, AttestationResponse.subscription_id == Subscription.subscription_id)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .where(
+            AttestationResponse.response_id == response_id,
+            AttestationResponse.deleted_at.is_(None),
+        )
+    )
+    row = (await session.execute(stmt)).one_or_none()
+    return _response_to_read(row) if row else None
 
 
 async def list_responses_for_subscription(

@@ -9,6 +9,7 @@ Business logic orchestration:
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,15 @@ from app.domains.tenants.service import get_configuration
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import OverlapDimension
+
+if TYPE_CHECKING:
+    from app.domains.overlaps.engine import OverlapResult
+    from app.domains.overlaps.schemas import (
+        OverlapDetailRead,
+        OverlapDiffRead,
+        OverlapSummaryRead,
+        OverlapTrendRead,
+    )
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────
@@ -163,25 +173,37 @@ async def compute_overlaps(
     config = await get_configuration(session, current_user.tenant_id)
     weights = _build_weights_from_config(config)
 
-    # 2. Load active subscriptions with coverage
-    subscriptions = await repo.get_active_subscriptions_with_coverage(session)
+    # 2. Load active subscriptions with coverage — returns CoverageSet objects directly
+    #    (repo now uses explicit JOINs; no ORM relationship traversal needed)
+    raw_coverage_sets = await repo.get_active_subscriptions_with_coverage(session)
 
     # 3. Fetch FX rates so costs are normalised to reporting_currency before the engine
     #    sees them (Monetary Rule 2 — no cross-currency aggregation).
     from app.domains.contracts.repository import get_fx_rate_map
     from app.domains.tenants.service import get_tenant
+    from app.domains.overlaps.engine import CoverageSet as _CS
     tenant = await get_tenant(session, current_user.tenant_id)
     reporting_currency = tenant.reporting_currency
     fx_map = await get_fx_rate_map(session, reporting_currency, current_user.tenant_id)
 
-    def _normalise(sub) -> Decimal:
-        rate = fx_map.get(sub.currency_code, Decimal("1"))
-        return (sub.annual_cost * rate).quantize(Decimal("0.01"))
-
+    # Normalise annual_cost in each CoverageSet to reporting_currency
     coverage_sets = [
-        extract_coverage_set(sub, normalised_cost=_normalise(sub), reporting_currency=reporting_currency)
-        for sub in subscriptions
+        _CS(
+            subscription_id=cs.subscription_id,
+            product_id=cs.product_id,
+            annual_cost=(cs.annual_cost * fx_map.get(cs.currency_code, Decimal("1"))).quantize(Decimal("0.01")),
+            currency_code=reporting_currency,
+            commodity_ids=cs.commodity_ids,
+            geography_ids=cs.geography_ids,
+            datatype_ids=cs.datatype_ids,
+            datatype_depths=cs.datatype_depths,
+            product_criticality=cs.product_criticality,
+            embeddedness_count=cs.embeddedness_count,
+        )
+        for cs in raw_coverage_sets
     ]
+    # Keep reference to raw coverage sets for usage_by_sub lookups (same set of IDs)
+    subscriptions = raw_coverage_sets
 
     # 4. Get excluded pairs (to skip during computation)
     excluded_pairs = await repo.get_excluded_overlap_pairs(session)
@@ -576,13 +598,14 @@ async def get_overlap_trend(
 
     overlaps = await repo.get_overlap_history(session, product_a_id, product_b_id, tenant_id)
 
-    # Get product names from the first overlap's hybrid properties (avoids
-    # cross-domain VendorProduct import — Phase 2B coupling fix)
+    # Get product names via cross-domain repo query (hybrid_property removed — cross-domain FK only)
     product_a_name: str | None = None
     product_b_name: str | None = None
     if overlaps:
-        product_a_name = overlaps[0].product_a_name
-        product_b_name = overlaps[0].product_b_name
+        prod_a = await repo.get_product_for_overlap(session, product_a_id)
+        prod_b = await repo.get_product_for_overlap(session, product_b_id)
+        product_a_name = prod_a.product_name if prod_a else None
+        product_b_name = prod_b.product_name if prod_b else None
 
     trend_points = [
         OverlapTrendPoint(

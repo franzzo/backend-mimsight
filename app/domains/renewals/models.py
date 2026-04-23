@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, Text, UniqueConstraint, Uuid
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.shared.enums import AlertStatus, MilestoneType, RenewalRiskLevel
@@ -72,7 +72,3 @@ class RenewalMilestone(SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    contract: Mapped["Contract"] = relationship(  # noqa: F821
-        back_populates="renewal_milestones",
-        lazy="selectin",
-    )

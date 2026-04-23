@@ -25,8 +25,10 @@ from app.domains.attestations import repository as repo
 from app.domains.attestations.models import AttestationCampaign, AttestationResponse
 from app.domains.attestations.schemas import (
     AttestationCampaignCreate,
+    AttestationCampaignRead,
     AttestationCampaignUpdate,
     AttestationResponseCreate,
+    AttestationResponseRead,
     AttestationResponseUpdate,
     CancelSignal,
     MySurveyRead,
@@ -67,8 +69,8 @@ async def list_campaigns(
     *,
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[AttestationCampaign], int]:
-    return await repo.list_campaigns(
+):
+    return await repo.list_campaigns_read(
         session, current_user.tenant_id, limit=limit, offset=offset,
     )
 
@@ -94,16 +96,16 @@ async def get_response(
 async def list_responses(
     session: AsyncSession,
     campaign_id: UUID,
-) -> list[AttestationResponse]:
-    """Return all attestation responses for a given campaign."""
-    return await repo.list_responses_for_campaign(session, campaign_id)
+):
+    """Return all attestation responses for a given campaign (with respondent/product names)."""
+    return await repo.list_responses_read(session, campaign_id)
 
 
 async def create_campaign(
     session: AsyncSession,
     data: AttestationCampaignCreate,
     current_user: CurrentUser,
-) -> AttestationCampaign:
+) -> AttestationCampaignRead | None:
     # Validate subscription IDs are strings for ARRAY storage
     target_sub_strs = [str(uid) for uid in data.target_subscriptions]
     target_bu_strs = (
@@ -136,7 +138,7 @@ async def create_campaign(
         entity_id=campaign.campaign_id,
         new_values=model_to_dict(campaign),
     )
-    return campaign
+    return await repo.get_campaign_read(session, campaign.campaign_id)
 
 
 async def delete_campaign(
@@ -172,14 +174,14 @@ async def update_campaign_status(
     campaign_id: UUID,
     data: AttestationCampaignUpdate,
     current_user: CurrentUser,
-) -> AttestationCampaign:
+) -> AttestationCampaignRead | None:
     campaign = await get_campaign(session, campaign_id)
     old = model_to_dict(campaign)
     old_status = campaign.status
 
     updates = data.model_dump(exclude_unset=True)
     if not updates:
-        return campaign
+        return await repo.get_campaign_read(session, campaign_id)
 
     new_status = updates.get("status")
 
@@ -253,7 +255,7 @@ async def update_campaign_status(
         old_values=old,
         new_values=model_to_dict(campaign),
     )
-    return campaign
+    return await repo.get_campaign_read(session, campaign_id)
 
 
 # ─── Response Submission ─────────────────────────────────────────────────────
@@ -264,7 +266,7 @@ async def submit_response(
     campaign_id: UUID,
     data: AttestationResponseCreate,
     current_user: CurrentUser,
-) -> AttestationResponse:
+) -> AttestationResponseRead | None:
     """Record a business user's attestation response for a subscription."""
     campaign = await get_campaign(session, campaign_id)
 
@@ -329,7 +331,7 @@ async def submit_response(
             "criticality_assessment": data.criticality_assessment.value,
         },
     )
-    return response
+    return await repo.get_response_read(session, response.response_id)
 
 
 # ─── Summary & Signal ────────────────────────────────────────────────────────
@@ -342,7 +344,7 @@ async def get_campaign_summary(
 ) -> dict:
     """Compute aggregated response rates and sentiment for a campaign."""
     campaign = await get_campaign(session, campaign_id)
-    responses = await repo.list_responses_for_campaign(session, campaign_id)
+    responses = await repo.list_responses_read(session, campaign_id)
 
     freq_counts = {f.value: 0 for f in AccessFrequency}
     crit_counts = {c.value: 0 for c in CriticalityAssessment}
@@ -477,6 +479,19 @@ async def _notify_campaign_recipients(
     count = 0
     survey_base_url = f"{settings.app_base_url}/survey/{campaign.campaign_id}"
 
+    # Batch-fetch user data for email sending (cross-domain, no ORM relationship)
+    if send_email_flag and recipients:
+        from sqlalchemy import select as sa_select
+        from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+        user_ids = [r.user_id for r in recipients]
+        user_rows = (await session.execute(
+            sa_select(UserAccount.user_id, UserAccount.full_name, UserAccount.email)
+            .where(UserAccount.user_id.in_(user_ids))
+        )).all()
+        user_email_map = {row.user_id: row for row in user_rows}
+    else:
+        user_email_map = {}
+
     for r in recipients:
         # In-app notification (if channel allows)
         if send_in_app:
@@ -499,18 +514,20 @@ async def _notify_campaign_recipients(
             )
 
         # Email (if channel allows, best-effort, non-blocking)
-        if send_email_flag and r.user and r.user.email:
-            await send_email(
-                to_email=r.user.email,
-                to_name=r.user.full_name,
-                subject=survey_invitation_subject(campaign.campaign_name),
-                html_content=survey_invitation_html(
-                    recipient_name=r.user.full_name,
-                    campaign_name=campaign.campaign_name,
-                    due_date=str(campaign.due_date),
-                    survey_url=survey_base_url,
-                ),
-            )
+        if send_email_flag:
+            user_row = user_email_map.get(r.user_id)
+            if user_row and user_row.email:
+                await send_email(
+                    to_email=user_row.email,
+                    to_name=user_row.full_name,
+                    subject=survey_invitation_subject(campaign.campaign_name),
+                    html_content=survey_invitation_html(
+                        recipient_name=user_row.full_name,
+                        campaign_name=campaign.campaign_name,
+                        due_date=str(campaign.due_date),
+                        survey_url=survey_base_url,
+                    ),
+                )
 
         count += 1
 
@@ -533,17 +550,35 @@ async def get_my_surveys(
         if r.campaign and r.campaign.status == AttestationCampaignStatus.ACTIVE:
             campaigns_map[r.campaign_id].append(r)
 
+    # Batch-fetch subscription product/vendor data (cross-domain, no ORM relationship)
+    all_sub_ids = [r.subscription_id for r in recipients]
+    if all_sub_ids:
+        from sqlalchemy import select as sa_select
+        from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+        from app.domains.vendors.models import Vendor, VendorProduct  # cross-domain JOIN dependency
+        sub_rows = (await session.execute(
+            sa_select(
+                Subscription.subscription_id,
+                VendorProduct.product_name,
+                Vendor.vendor_name,
+            )
+            .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            .outerjoin(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+            .where(Subscription.subscription_id.in_(all_sub_ids))
+        )).all()
+        sub_data_map = {row.subscription_id: row for row in sub_rows}
+    else:
+        sub_data_map = {}
+
     results: list[MySurveyRead] = []
     for campaign_id, campaign_recipients in campaigns_map.items():
         campaign = campaign_recipients[0].campaign
 
         subscriptions: list[MySurveySubscription] = []
         for r in campaign_recipients:
-            sub = r.subscription
-            product_name = (
-                sub.product.product_name if sub and sub.product else None
-            )
-            vendor_name = sub.vendor_name if sub else None
+            sub_data = sub_data_map.get(r.subscription_id)
+            product_name = sub_data.product_name if sub_data else None
+            vendor_name = sub_data.vendor_name if sub_data else None
             subscriptions.append(MySurveySubscription(
                 subscription_id=r.subscription_id,
                 product_name=product_name,
@@ -597,20 +632,42 @@ async def get_recipient_tracking(
         else None
     )
 
+    # Batch-fetch user and subscription/product data (cross-domain, no ORM relationship)
+    if recipients:
+        from sqlalchemy import select as sa_select
+        from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+        from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+        from app.domains.vendors.models import VendorProduct  # cross-domain JOIN dependency
+
+        user_ids = [r.user_id for r in recipients]
+        sub_ids = [r.subscription_id for r in recipients]
+
+        user_rows = (await session.execute(
+            sa_select(UserAccount.user_id, UserAccount.full_name, UserAccount.email)
+            .where(UserAccount.user_id.in_(user_ids))
+        )).all()
+        user_map = {row.user_id: row for row in user_rows}
+
+        product_rows = (await session.execute(
+            sa_select(Subscription.subscription_id, VendorProduct.product_name)
+            .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            .where(Subscription.subscription_id.in_(sub_ids))
+        )).all()
+        product_map = {row.subscription_id: row.product_name for row in product_rows}
+    else:
+        user_map = {}
+        product_map = {}
+
     entries: list[RecipientTrackingEntry] = []
     for r in recipients:
-        product_name = (
-            r.subscription.product.product_name
-            if r.subscription and r.subscription.product
-            else None
-        )
+        user_row = user_map.get(r.user_id)
         entries.append(RecipientTrackingEntry(
             recipient_id=r.recipient_id,
             user_id=r.user_id,
-            user_name=r.user.full_name if r.user else None,
-            user_email=r.user.email if r.user else None,
+            user_name=user_row.full_name if user_row else None,
+            user_email=user_row.email if user_row else None,
             subscription_id=r.subscription_id,
-            subscription_product_name=product_name,
+            subscription_product_name=product_map.get(r.subscription_id),
             email_sent_at=r.email_sent_at,
             responded_at=r.responded_at,
         ))
@@ -679,7 +736,7 @@ async def update_response(
     response_id: UUID,
     data: AttestationResponseUpdate,
     current_user: CurrentUser,
-) -> AttestationResponse:
+) -> AttestationResponseRead | None:
     """Allow the original respondent to update their response (campaign must be ACTIVE)."""
     campaign = await get_campaign(session, campaign_id)
 
@@ -713,7 +770,7 @@ async def update_response(
         entity_id=response_id,
         new_values={k: str(v) for k, v in updates.items()},
     )
-    return response
+    return await repo.get_response_read(session, response_id)
 
 
 # ─── Phase 5: Cancel Signals ─────────────────────────────────────────────────

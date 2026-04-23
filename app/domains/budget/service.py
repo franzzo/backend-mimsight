@@ -11,6 +11,7 @@ from app.domains.budget import repository
 from app.domains.budget.models import BudgetAllocation
 from app.domains.budget.schemas import (
     BudgetAllocationCreate,
+    BudgetAllocationRead,
     BudgetAllocationUpdate,
     BudgetSummaryRead,
     BudgetVsActualRead,
@@ -27,11 +28,12 @@ from app.shared.enums import ConfidenceLevel, ForecastBasis
 async def list_budgets(
     session: AsyncSession,
     fiscal_year: int | None = None,
-) -> list[BudgetAllocation]:
+) -> list[BudgetAllocationRead]:
     return await repository.list_budget_allocations(session, fiscal_year=fiscal_year)
 
 
 async def get_budget(session: AsyncSession, budget_id: uuid.UUID) -> BudgetAllocation:
+    """Return the ORM object — used internally for mutation operations."""
     allocation = await repository.get_budget_allocation(session, budget_id)
     if not allocation:
         raise EntityNotFound("BudgetAllocation", str(budget_id))
@@ -42,7 +44,7 @@ async def create_budget(
     session: AsyncSession,
     body: BudgetAllocationCreate,
     current_user: CurrentUser,
-) -> BudgetAllocation:
+) -> BudgetAllocationRead:
     return await repository.create_budget_allocation(session, body)
 
 
@@ -51,7 +53,7 @@ async def update_budget(
     budget_id: uuid.UUID,
     body: BudgetAllocationUpdate,
     current_user: CurrentUser,
-) -> BudgetAllocation:
+) -> BudgetAllocationRead:
     allocation = await get_budget(session, budget_id)
     return await repository.update_budget_allocation(session, allocation, body)
 
@@ -142,8 +144,8 @@ async def get_budget_variance_by_bu(
         fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
     # Build BU-keyed map of allocations
-    bu_budgets: dict[str | None, BudgetAllocation] = {}
-    company_wide: BudgetAllocation | None = None
+    bu_budgets: dict[str | None, BudgetAllocationRead] = {}
+    company_wide: BudgetAllocationRead | None = None
     for alloc in allocations:
         bu_key = str(alloc.business_unit_id) if alloc.business_unit_id else None
         if bu_key is None:
@@ -155,7 +157,7 @@ async def get_budget_variance_by_bu(
     all_bu_ids = set(committed_by_bu.keys()) | set(forecast_by_bu.keys()) | set(bu_budgets.keys())
 
     rows: list[BudgetVarianceByBuRead] = []
-    for bu_id in sorted(all_bu_ids):
+    for bu_id in sorted(all_bu_ids, key=lambda x: x or ""):
         budget_alloc = bu_budgets.get(bu_id) or company_wide
         if budget_alloc:
             rate = fx_map.get(budget_alloc.currency_code, Decimal("1"))
@@ -168,8 +170,8 @@ async def get_budget_variance_by_bu(
             else ("Company-Wide" if budget_alloc else "Unknown")
         )
 
-        actual = float(committed_by_bu.get(bu_id, Decimal("0")))
-        forecast = float(forecast_by_bu.get(bu_id, Decimal("0"))) or actual
+        actual = float(committed_by_bu.get(bu_id or "", Decimal("0")))
+        forecast = float(forecast_by_bu.get(bu_id or "", Decimal("0"))) or actual
         variance = forecast - budget_amount
         variance_pct = (variance / budget_amount * 100) if budget_amount > 0 else 0.0
 
@@ -427,6 +429,8 @@ async def list_forecasts_enriched(
     subscription's current annual_cost and compares it against the
     vendor's typical_annual_uplift_low/high band.
     """
+    from sqlalchemy import select
+    from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
     from app.domains.vendors import service as vendor_service
     from app.domains.vendors.schemas import VendorProcurementIntelRef
 
@@ -434,12 +438,19 @@ async def list_forecasts_enriched(
     if not forecasts:
         return []
 
+    # Batch-fetch subscription annual costs for uplift computation
+    sub_ids = [f.subscription_id for f in forecasts]
+    sub_rows = (await session.execute(
+        select(Subscription.subscription_id, Subscription.annual_cost)
+        .where(Subscription.subscription_id.in_(sub_ids))
+    )).all()
+    sub_cost_map = {row.subscription_id: row.annual_cost for row in sub_rows}
+
     # Collect unique vendor_ids and batch-fetch procurement intel
     vendor_ids: set[uuid.UUID] = set()
     for f in forecasts:
-        vid = f.vendor_id
-        if vid:
-            vendor_ids.add(vid)
+        if f.vendor_id:
+            vendor_ids.add(f.vendor_id)
 
     vendor_intel: dict[uuid.UUID, VendorProcurementIntelRef] = {}
     for vid in vendor_ids:
@@ -449,22 +460,17 @@ async def list_forecasts_enriched(
 
     enriched: list[SpendForecastRead] = []
     for f in forecasts:
-        dto = SpendForecastRead.model_validate(f)
+        dto = f  # already a SpendForecastRead from the JOIN-based repo function
 
-        vid = f.vendor_id
-        if vid and vid in vendor_intel:
-            intel = vendor_intel[vid]
+        fvid = f.vendor_id
+        if fvid and fvid in vendor_intel:
+            intel = vendor_intel[fvid]
             dto = dto.model_copy(update={
                 "vendor_annual_uplift_low": intel.typical_annual_uplift_low,
                 "vendor_annual_uplift_high": intel.typical_annual_uplift_high,
             })
 
-            # Compute projected increase % from subscription base cost
-            base_cost = (
-                float(f.subscription.annual_cost)
-                if f.subscription and f.subscription.annual_cost
-                else 0.0
-            )
+            base_cost = float(sub_cost_map.get(f.subscription_id) or 0)
             if base_cost > 0:
                 increase_pct = round(
                     (float(f.forecast_amount) - base_cost) / base_cost * 100, 2

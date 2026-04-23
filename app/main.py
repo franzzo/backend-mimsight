@@ -264,7 +264,13 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     async def startup_event():
         import logging
+        from sqlalchemy.orm import configure_mappers
         from app.core.cache import get_redis
+
+        # Fail fast at boot if any relationship("ClassName") string annotation
+        # cannot be resolved in the mapper registry. Mirrors what worker.py does.
+        configure_mappers()
+
         await get_redis()
 
         # Uvicorn installs its own handlers on uvicorn.error and uvicorn.access

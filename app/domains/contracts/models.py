@@ -43,6 +43,12 @@ from app.shared.models import (
     new_uuid,
     utcnow,
 )
+# Cross-domain imports — no circular import risk (vendors/tenants do not import contracts).
+# These relationships are intentionally retained because coverage_impact_service.py
+# uses selectinload(Subscription.product) to traverse coverage data without N+1 queries.
+# Removing them would require restructuring the entire cancellation impact analysis.
+from app.domains.vendors.models import VendorProduct  # noqa: E402
+from app.domains.tenants.models import BusinessUnit, UserAccount  # noqa: E402
 
 
 class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
@@ -117,33 +123,16 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
 
-    vendor: Mapped["Vendor"] = relationship(lazy="selectin")  # noqa: F821
     subscriptions: Mapped[list["Subscription"]] = relationship(
         back_populates="contract",
         lazy="selectin",
         primaryjoin="and_(Contract.contract_id == Subscription.contract_id, Subscription.deleted_at == None)",
     )
-    renewal_milestones: Mapped[list["RenewalMilestone"]] = relationship(  # noqa: F821
-        back_populates="contract", lazy="selectin",
-    )
-    backup_owner: Mapped["UserAccount | None"] = relationship(  # noqa: F821
-        foreign_keys=[backup_owner_id], lazy="selectin",
-    )
-
-    @hybrid_property
-    def vendor_name(self) -> str:
-        """Denormalized vendor name."""
-        return self.vendor.vendor_name
 
     @hybrid_property
     def subscription_count(self) -> int:
         """Count of subscriptions under this contract."""
         return len(self.subscriptions) if self.subscriptions else 0
-
-    @hybrid_property
-    def backup_owner_name(self) -> str | None:
-        """Denormalized name of backup owner."""
-        return self.backup_owner.full_name if self.backup_owner else None
 
 
 class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
@@ -206,12 +195,12 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
 
     contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
-    product: Mapped["VendorProduct"] = relationship(lazy="selectin")  # noqa: F821
-    business_unit: Mapped["BusinessUnit"] = relationship(lazy="selectin")  # noqa: F821
+    # Cross-domain relationships intentionally retained: coverage_impact_service.py uses
+    # selectinload(Subscription.product).selectinload(VendorProduct.*_coverages) to avoid
+    # N+1 queries in cancellation impact analysis. Real runtime imports — no circular import.
+    product: Mapped[VendorProduct] = relationship(lazy="selectin")
+    business_unit: Mapped[BusinessUnit] = relationship(lazy="selectin")
     cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(
-        back_populates="subscription", lazy="selectin",
-    )
-    usage_records: Mapped[list["UsageRecord"]] = relationship(  # noqa: F821
         back_populates="subscription", lazy="selectin",
     )
     dependencies: Mapped[list["SubscriptionDependency"]] = relationship(
@@ -258,17 +247,17 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
 
     @hybrid_property
     def contract_reference(self) -> str | None:
-        """Denormalized contract reference via contract relationship."""
+        """Denormalized contract reference via contract relationship (same-domain)."""
         return self.contract.contract_reference if self.contract else None
 
     @hybrid_property
     def contract_end_date(self) -> date | None:
-        """Denormalized contract end date via contract relationship."""
+        """Denormalized contract end date via contract relationship (same-domain)."""
         return self.contract.contract_end_date if self.contract else None
 
     @hybrid_property
     def auto_renewal(self) -> bool | None:
-        """Denormalized auto renewal flag via contract relationship."""
+        """Denormalized auto renewal flag via contract relationship (same-domain)."""
         return self.contract.auto_renewal if self.contract else None
 
 
@@ -399,19 +388,6 @@ class SubscriptionUserAssignment(
     )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
-    business_unit: Mapped["BusinessUnit"] = relationship(lazy="selectin")  # noqa: F821
-
-    @hybrid_property
-    def subscription_product_name(self) -> str | None:
-        """Denormalized product name via subscription relationship."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
-
-    @hybrid_property
-    def business_unit_name(self) -> str | None:
-        """Denormalized business unit name."""
-        return self.business_unit.unit_name if self.business_unit else None
 
 
 class ContractEscalationTerm(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
@@ -461,19 +437,12 @@ class ContractEscalationTerm(TimestampMixin, SoftDeleteMixin, TenantScopedMixin,
 
     @hybrid_property
     def vendor_id(self) -> uuid.UUID:
-        """Denormalized vendor ID via contract relationship."""
+        """Denormalized vendor ID via contract FK column (same-domain)."""
         return self.contract.vendor_id
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via contract relationship."""
-        if self.contract and self.contract.vendor:
-            return self.contract.vendor.vendor_name
-        return None
-
-    @hybrid_property
     def contract_reference(self) -> str | None:
-        """Denormalized contract reference."""
+        """Denormalized contract reference (same-domain)."""
         return self.contract.contract_reference if self.contract else None
 
 
@@ -515,19 +484,12 @@ class ContractClause(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
 
     @hybrid_property
     def vendor_id(self) -> uuid.UUID:
-        """Denormalized vendor ID via contract relationship."""
+        """Denormalized vendor ID via contract FK column (same-domain)."""
         return self.contract.vendor_id
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via contract relationship."""
-        if self.contract and self.contract.vendor:
-            return self.contract.vendor.vendor_name
-        return None
-
-    @hybrid_property
     def contract_reference(self) -> str | None:
-        """Denormalized contract reference."""
+        """Denormalized contract reference (same-domain)."""
         return self.contract.contract_reference if self.contract else None
 
 
@@ -581,25 +543,19 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
     )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
+    business_unit: Mapped[BusinessUnit] = relationship(lazy="selectin")
 
     @hybrid_property
-    def vendor_id(self) -> uuid.UUID:
-        """Denormalized vendor ID via subscription → product relationship."""
-        return self.subscription.product.vendor_id
-
-    @hybrid_property
-    def product_name(self) -> str | None:
+    def subscription_product_name(self) -> str | None:
         """Denormalized product name via subscription relationship."""
         if self.subscription and self.subscription.product:
             return self.subscription.product.product_name
         return None
 
     @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via subscription relationship."""
-        if self.subscription and self.subscription.product and self.subscription.product.vendor:
-            return self.subscription.product.vendor.vendor_name
-        return None
+    def business_unit_name(self) -> str | None:
+        """Denormalized business unit name."""
+        return self.business_unit.unit_name if self.business_unit else None
 
 
 # ─── SubscriptionDependency (Phase 4) ─────────────────────────────────────────
@@ -664,34 +620,22 @@ class SubscriptionDependency(SoftDeleteMixin, TenantScopedMixin, TimestampMixin,
     subscription: Mapped["Subscription"] = relationship(
         foreign_keys=[subscription_id], back_populates="dependencies", lazy="selectin",
     )
-    business_unit: Mapped["BusinessUnit"] = relationship(  # noqa: F821
-        foreign_keys=[dependent_business_unit_id], lazy="selectin",
-    )
     alternative_subscription: Mapped["Subscription"] = relationship(
         foreign_keys=[alternative_subscription_id], lazy="selectin",
     )
-    assessor: Mapped["UserAccount"] = relationship(  # noqa: F821
+    # Cross-domain relationships intentionally retained: coverage_impact_service.py reads
+    # business_unit_name via hybrid_property for mission-critical dependency reporting.
+    business_unit: Mapped[BusinessUnit] = relationship(
+        foreign_keys=[dependent_business_unit_id], lazy="selectin",
+    )
+    assessor: Mapped[UserAccount] = relationship(
         foreign_keys=[assessed_by], lazy="selectin",
     )
-
-    @hybrid_property
-    def subscription_name(self) -> str | None:
-        """Denormalized subscription product name."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
 
     @hybrid_property
     def business_unit_name(self) -> str | None:
         """Denormalized business unit name."""
         return self.business_unit.unit_name if self.business_unit else None
-
-    @hybrid_property
-    def alternative_subscription_name(self) -> str | None:
-        """Denormalized alternative subscription product name."""
-        if self.alternative_subscription and self.alternative_subscription.product:
-            return self.alternative_subscription.product.product_name
-        return None
 
     @hybrid_property
     def assessor_name(self) -> str | None:

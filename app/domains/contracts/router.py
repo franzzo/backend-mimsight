@@ -1,6 +1,7 @@
 """Routers for Contract, Subscription, SubscriptionCostHistory, EscalationTerms, Clauses, CostComponents."""
 
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -343,7 +344,9 @@ async def list_subscriptions(
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
-    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+    # Enrich with cross-domain JOIN data (vendor_id is required in SubscriptionRead)
+    enriched = [await service._subscription_to_read(session, sub) for sub in items]
+    return PaginatedResponse(items=enriched, total=total, limit=limit, offset=offset)
 
 
 @subscription_router.post("", response_model=SubscriptionRead, status_code=201)
@@ -355,7 +358,7 @@ async def create_subscription(
     """Create subscription. Auto-computes per_seat_cost. Enforces max_tracked_subscriptions."""
     sub = await service.create_subscription(session, body, current_user)
     await session.commit()
-    return sub
+    return await service._subscription_to_read(session, sub)
 
 
 @subscription_router.get("/{subscription_id}", response_model=SubscriptionDetailRead)
@@ -364,6 +367,7 @@ async def get_subscription(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
+    from app.domains.contracts.schemas import SubscriptionDetailRead as SubDetailRead
     sub = await service.get_subscription(session, subscription_id)
     # BU scoping on detail endpoint
     user = await tenant_repo.get_user_by_id(session, current_user.user_id)
@@ -372,7 +376,8 @@ async def get_subscription(
             current_user, user.assigned_business_units
         )
         enforce_bu_access(sub.business_unit_id, bu_ids)
-    return sub
+    base = await service._subscription_to_read(session, sub)
+    return SubDetailRead.model_validate({**base.model_dump(), **sub.__dict__})
 
 
 @subscription_router.patch("/{subscription_id}", response_model=SubscriptionRead)
@@ -386,7 +391,7 @@ async def update_subscription(
     await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
     sub = await service.update_subscription(session, subscription_id, body, current_user)
     await session.commit()
-    return sub
+    return await service._subscription_to_read(session, sub)
 
 
 @subscription_router.delete("/{subscription_id}", response_model=MessageResponse)

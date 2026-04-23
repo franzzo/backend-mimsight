@@ -29,6 +29,7 @@ from app.shared.enums import (
     ApprovalEntityType,
     ApprovalStatus,
 )
+from app.domains.approvals.schemas import PendingApprovalRead
 
 
 def _utcnow() -> datetime:
@@ -316,12 +317,15 @@ async def list_approval_requests(
 async def get_pending_approvals(
     session: AsyncSession,
     current_user: CurrentUser,
-) -> list[ApprovalRequest]:
+) -> list[PendingApprovalRead]:
     """Return approval requests where the current user has a pending step.
 
     Filters by matching the user's role_name against the approver_role defined
     for the request's current_step in the chain's steps configuration.
     """
+    from sqlalchemy import select
+    from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
+
     all_pending = await repo.list_pending_approvals_for_user(
         session, current_user.tenant_id, current_user.user_id,
     )
@@ -335,7 +339,31 @@ async def get_pending_approvals(
             ):
                 relevant.append(request)
                 break
-    return relevant
+
+    if not relevant:
+        return []
+
+    user_ids = list({r.requested_by for r in relevant})
+    user_rows = (await session.execute(
+        select(UserAccount.user_id, UserAccount.full_name)
+        .where(UserAccount.user_id.in_(user_ids))
+    )).all()
+    name_map = {row.user_id: row.full_name for row in user_rows}
+
+    return [
+        PendingApprovalRead(
+            request_id=r.request_id,
+            chain_name=r.chain_name,
+            entity_type=r.entity_type,
+            entity_id=r.entity_id,
+            current_step=r.current_step,
+            overall_status=r.overall_status,
+            submitted_at=r.submitted_at,
+            requester_name=name_map.get(r.requested_by),
+            notes=r.notes,
+        )
+        for r in relevant
+    ]
 
 
 async def check_chain_exists(

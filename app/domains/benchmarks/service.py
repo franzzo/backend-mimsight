@@ -554,7 +554,13 @@ async def get_product_benchmark(
     aggregate = await repo.get_latest_aggregate(session, product_id)
     if not aggregate:
         return None
-    return BenchmarkAggregateRead.model_validate(aggregate)
+    product_name_val, vendor_name_val, vendor_id_val = await repo.get_product_and_vendor_names(session, product_id)
+    base = BenchmarkAggregateRead.model_validate(aggregate)
+    return base.model_copy(update={
+        "product_name": product_name_val,
+        "vendor_name": vendor_name_val,
+        "vendor_id": vendor_id_val,
+    })
 
 
 async def get_tenant_position(
@@ -607,10 +613,11 @@ async def get_tenant_position(
         else:
             position_label = "above market"
 
+    product_name_val, vendor_name_val, _ = await repo.get_product_and_vendor_names(session, product_id)
     return TenantPositionRead(
         product_id=product_id,
-        product_name=contribution.product_name,
-        vendor_name=contribution.vendor_name,
+        product_name=product_name_val,
+        vendor_name=vendor_name_val,
         time_period=aggregate.time_period if aggregate else _current_time_period(),
         tenant_per_seat_cost=contribution.per_seat_cost,
         tenant_annual_cost=contribution.annual_cost_normalised,
@@ -649,7 +656,12 @@ async def get_my_contributions(
     (enforced by the tenant_id filter in list_tenant_contributions).
     """
     contributions = await repo.list_tenant_contributions(session, tenant_id)
-    return [BenchmarkContributionRead.model_validate(c) for c in contributions]
+    results = []
+    for c in contributions:
+        product_name_val, vendor_name_val, _ = await repo.get_product_and_vendor_names(session, c.product_id)
+        base = BenchmarkContributionRead.model_validate(c)
+        results.append(base.model_copy(update={"product_name": product_name_val, "vendor_name": vendor_name_val}))
+    return results
 
 
 async def get_subscription_benchmark_summary(
@@ -711,12 +723,11 @@ async def get_price_trend_benchmark(
     """Historical median price trend for one product across all available periods."""
     aggregates = await repo.get_aggregate_history(session, product_id)
 
-    # Resolve product/vendor names from first aggregate
+    # Resolve product/vendor names via explicit JOIN (hybrid_property removed)
     product_name: str | None = None
     vendor_name: str | None = None
     if aggregates:
-        product_name = aggregates[0].product_name
-        vendor_name = aggregates[0].vendor_name
+        product_name, vendor_name, _ = await repo.get_product_and_vendor_names(session, product_id)
 
     data_points = [
         BenchmarkTrendPointRead(
