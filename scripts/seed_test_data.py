@@ -252,6 +252,12 @@ def _wipe(conn, products: dict[str, str]) -> None:
 
     # Step B — all tenant-scoped tables, leaf → root
     for table in [
+        # Phase 11 portfolio insights (leaf — no FKs from other tenant tables)
+        "actionable_insights",
+        "vendor_risk_scores",
+        "tenant_subscription_embeddedness",
+        "tenant_scoring_config_history",
+        "tenant_scoring_configs",
         "approval_decisions",
         "attestation_campaign_recipients",
         "attestation_responses",
@@ -2009,6 +2015,29 @@ def _seed_approval_decisions(conn) -> None:
     """))
 
 
+def _seed_tenant_scoring_config(conn) -> None:
+    """Seed GETC tenant_scoring_configs with the GENERIC preset (Phase 11)."""
+    conn.execute(text(f"""
+        INSERT INTO tenant_scoring_configs (
+            tenant_id, preset_code,
+            w_renewal, w_concentration, w_overlap, w_pricing, w_usage, w_governance,
+            threshold_high, threshold_moderate,
+            criticality_cutoff, switching_cutoff,
+            ew_cost, ew_seat_count, ew_criticality,
+            insight_cooldown_days,
+            created_at, updated_at
+        ) VALUES (
+            '{T}', 'GENERIC',
+            0.250, 0.200, 0.200, 0.150, 0.100, 0.100,
+            70.0, 40.0,
+            50.0, 50.0,
+            0.600, 0.250, 0.150,
+            7,
+            NOW(), NOW()
+        ) ON CONFLICT (tenant_id) DO NOTHING
+    """))
+
+
 def _seed_attestation_campaigns(conn) -> None:
     sub_array = f"ARRAY['{SUB_BBG_TERM}', '{SUB_PLATTS_OIL}', '{SUB_SPG}']::varchar[]"
     sub_prerenew = f"ARRAY['{SUB_PLATTS_OIL}', '{SUB_PLATTS_GAS}', '{SUB_ARGUS}']::varchar[]"
@@ -2240,6 +2269,9 @@ def run(*, wipe_first: bool = True) -> None:
         _seed_approval_chains(conn)
         _seed_approval_requests(conn)    # must follow chains + scenarios
         _seed_approval_decisions(conn)   # must follow requests
+
+        # Phase 11: Portfolio insights scoring config (no FK deps on transactional data)
+        _seed_tenant_scoring_config(conn)
 
         # Attestations — recipients MUST follow user_assignments
         _seed_attestation_campaigns(conn)

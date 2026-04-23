@@ -41,6 +41,7 @@ from app.domains.negotiation.router import (
 from app.domains.approvals.router import approval_chain_router, approval_request_router, approval_router
 from app.domains.attestations.router import attestation_router
 from app.domains.benchmarks.router import benchmark_router
+from app.domains.portfolio_insights.router import router as portfolio_insights_router
 from app.shared.reference_router import router as reference_router
 from app.domains.taxonomy.router import (
     capability_router as taxonomy_capability_router,
@@ -258,6 +259,9 @@ def create_app() -> FastAPI:
 
     # Phase 10: Benchmark Pricing Network — Moat 1 (tenant-scoped)
     app.include_router(benchmark_router)
+
+    # Phase 11: Portfolio Insights (Components 1, 2, 4 — session 2a)
+    app.include_router(portfolio_insights_router)
 
     # --- Lifecycle events -----------------------------------------------------
 

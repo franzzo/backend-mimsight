@@ -543,7 +543,6 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
     )
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
-    business_unit: Mapped[BusinessUnit] = relationship(lazy="selectin")
 
     @hybrid_property
     def subscription_product_name(self) -> str | None:
@@ -551,11 +550,6 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
         if self.subscription and self.subscription.product:
             return self.subscription.product.product_name
         return None
-
-    @hybrid_property
-    def business_unit_name(self) -> str | None:
-        """Denormalized business unit name."""
-        return self.business_unit.unit_name if self.business_unit else None
 
 
 # ─── SubscriptionDependency (Phase 4) ─────────────────────────────────────────
