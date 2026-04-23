@@ -10,6 +10,10 @@ from uuid import UUID
 from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domains.portfolio_insights.models import (
+    ProductEmbeddednessProfile,
+    TenantSubscriptionEmbeddedness,
+)
 from app.domains.vendors.models import (
     ProductCapability,
     ProductDeliveryMethod,
@@ -54,6 +58,9 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     ],
     "usage_contexts": [
         (VendorSwitchingDifficultyCondition, VendorSwitchingDifficultyCondition.usage_context, "usage_context"),
+        # portfolio_insights — §18.8 L3 deactivation guard
+        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.usage_context, "usage_context"),
+        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.usage_context, "usage_context"),
     ],
     "delivery_methods": [
         (ProductDeliveryMethod, ProductDeliveryMethod.delivery_method_code, "delivery_method_code"),
@@ -71,6 +78,17 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     "regions": [
         (Vendor, Vendor.primary_region, "primary_region"),
         (GeographyRegion, GeographyRegion.taxonomy_region_code, "taxonomy_region_code"),
+    ],
+    # taxonomy_rating_levels (new in p64) — §18.8 L3 deactivation guard
+    "rating_levels": [
+        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.api_integrated, "api_integrated"),
+        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.used_in_model, "used_in_model"),
+        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.benchmark_dependency, "benchmark_dependency"),
+        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.reporting_dependency, "reporting_dependency"),
+        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.api_integrated_override, "api_integrated_override"),
+        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.used_in_model_override, "used_in_model_override"),
+        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.benchmark_dependency_override, "benchmark_dependency_override"),
+        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.reporting_dependency_override, "reporting_dependency_override"),
     ],
 }
 
