@@ -33,11 +33,15 @@ backend/
 │   │   ├── contracts/    # Contracts & subscriptions
 │   │   ├── costs/        # Cost analysis & optimization
 │   │   ├── overlaps/     # Product overlap detection
+│   │   ├── portfolio_insights/  # Dashboard: risk scores, concentration,
+│   │   │                        # embeddedness, clusters, insights engine
 │   │   └── ...
 │   ├── core/            # Core functionality (auth, database, config)
 │   ├── shared/          # Shared models, schemas, enums
 │   └── main.py          # FastAPI application entry point
 ├── migrations/          # Alembic database migrations
+├── scripts/             # Seed scripts (seed_test_data.py, seed_load_test.py,
+│                        # benchmark_endpoints.py)
 └── tests/              # Test suite
 ```
 
