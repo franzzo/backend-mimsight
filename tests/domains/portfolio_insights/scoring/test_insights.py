@@ -19,20 +19,25 @@ from app.domains.portfolio_insights.scoring.insights import (
     BenchmarkSnapshot,
     ConsolidationOpportunityRule,
     CriticalRenewal90DaysRule,
+    CrossSegmentOverlapSprawlRule,
     CrossVendorBenchmarkDuplicationRule,
     DiscountBelowTypicalRule,
     DormantSubscriptionRule,
+    EmbeddedHighRiskDoubleJeopardyRule,
     EmbeddednessSnapshot,
     HighEmbedLowSwitchingAvailabilityRule,
     HighOverlapSameSegmentRule,
     HighRiskVendorNoMitigationRule,
     ImminentRenewalNoOwnerRule,
     LowUsageHighEmbeddednessRule,
+    MajorityContractsUnownedRule,
     MissingAttestationRule,
     MultipleHighRiskVendorsRule,
     OverlapSnapshot,
+    RenewalClusterBottleneckRule,
     RenewalSnapshot,
     RulePrimitiveResult,
+    SeatInflationRule,
     SegmentConcentrationRule,
     SingleVendorOverexposureRule,
     StrategicLockinRenewalRiskRule,
@@ -41,6 +46,7 @@ from app.domains.portfolio_insights.scoring.insights import (
     UnownedContractRule,
     UtilisationSnapshot,
     VendorRiskScoreSnapshot,
+    _ALL_RULES,
     run_all_rules,
 )
 
@@ -763,3 +769,231 @@ def test_rule_result_fields():
     assert isinstance(r.subscription_ids, list)
     assert isinstance(r.metric_json, dict)
     assert isinstance(r.message, str)
+
+
+# ─── RenewalClusterBottleneckRule (session 3a) ────────────────────────────────
+
+def test_renewal_cluster_no_emit_below_threshold():
+    """Fewer than 3 renewals in window → no emit."""
+    ctx = _ctx(renewals=[
+        _renewal(days=10),
+        _renewal(days=20),
+    ])
+    assert RenewalClusterBottleneckRule().evaluate(ctx) == []
+
+
+def test_renewal_cluster_no_emit_outside_window():
+    """3 renewals but all outside 30-day window → no emit."""
+    ctx = _ctx(renewals=[
+        _renewal(days=31),
+        _renewal(days=45),
+        _renewal(days=60),
+    ])
+    assert RenewalClusterBottleneckRule().evaluate(ctx) == []
+
+
+def test_renewal_cluster_emits_at_threshold():
+    """Exactly 3 renewals within 30 days → emits."""
+    ctx = _ctx(renewals=[
+        _renewal(days=5, cost=40000),
+        _renewal(days=10, cost=60000),
+        _renewal(days=25, cost=50000),
+    ])
+    results = RenewalClusterBottleneckRule().evaluate(ctx)
+    assert len(results) == 1
+    r = results[0]
+    assert r.rule_code == "RENEWAL_CLUSTER_BOTTLENECK"
+    assert r.metric_json["renewal_count"] == 3
+    assert r.confidence >= Decimal("30")
+
+
+def test_renewal_cluster_high_confidence_many():
+    """5 renewals in window → high confidence."""
+    ctx = _ctx(renewals=[_renewal(days=i * 5) for i in range(1, 6)])
+    results = RenewalClusterBottleneckRule().evaluate(ctx)
+    assert len(results) == 1
+    assert results[0].confidence >= Decimal("65")
+
+
+# ─── SeatInflationRule (session 3a) ──────────────────────────────────────────
+
+def test_seat_inflation_no_emit_no_seats():
+    """Subscription with no seat data → no emit."""
+    ctx = _ctx(utilisation=[_util(seats=None, active=None)])
+    assert SeatInflationRule().evaluate(ctx) == []
+
+
+def test_seat_inflation_no_emit_below_ratio():
+    """1.5× inflation → below 2× threshold → no emit."""
+    ctx = _ctx(utilisation=[_util(seats=15, active=10, util_pct=67)])
+    assert SeatInflationRule().evaluate(ctx) == []
+
+
+def test_seat_inflation_emits_at_2x():
+    """Exactly 2× inflation → emits."""
+    ctx = _ctx(utilisation=[_util(seats=20, active=10, util_pct=50)])
+    results = SeatInflationRule().evaluate(ctx)
+    assert len(results) == 1
+    r = results[0]
+    assert r.rule_code == "PRICING_SEAT_INFLATION"
+    assert r.metric_json["unused_seats"] == 10
+    assert r.confidence >= Decimal("30")
+
+
+def test_seat_inflation_high_confidence_4x():
+    """4× inflation → high confidence."""
+    ctx = _ctx(utilisation=[_util(seats=40, active=10, util_pct=25)])
+    results = SeatInflationRule().evaluate(ctx)
+    assert len(results) == 1
+    assert results[0].confidence >= Decimal("70")
+
+
+def test_seat_inflation_no_emit_dormant():
+    """0 active seats → handled by DormantSubscriptionRule, not emitted here."""
+    ctx = _ctx(utilisation=[_util(seats=20, active=0, util_pct=0)])
+    assert SeatInflationRule().evaluate(ctx) == []
+
+
+# ─── EmbeddedHighRiskDoubleJeopardyRule (session 3a) ─────────────────────────
+
+def test_double_jeopardy_no_emit_low_risk():
+    """Highly embedded but LOW risk vendor → no emit."""
+    vid = uuid4()
+    ctx = _ctx(
+        risk_scores=[_risk_score(vendor_id=vid, risk_level="LOW")],
+        embeddedness=[_embed(vendor_id=vid, embed_score=9)],
+    )
+    assert EmbeddedHighRiskDoubleJeopardyRule().evaluate(ctx) == []
+
+
+def test_double_jeopardy_no_emit_low_embed():
+    """HIGH risk but low embed score → no emit."""
+    vid = uuid4()
+    ctx = _ctx(
+        risk_scores=[_risk_score(vendor_id=vid, risk_level="HIGH")],
+        embeddedness=[_embed(vendor_id=vid, embed_score=5)],
+    )
+    assert EmbeddedHighRiskDoubleJeopardyRule().evaluate(ctx) == []
+
+
+def test_double_jeopardy_emits_high_risk_high_embed():
+    """HIGH risk + embed_score >= 7 → emits."""
+    vid = uuid4()
+    ctx = _ctx(
+        risk_scores=[_risk_score(vendor_id=vid, risk_level="HIGH", final_score=80)],
+        embeddedness=[_embed(vendor_id=vid, embed_score=9, switch_diff=80)],
+    )
+    results = EmbeddedHighRiskDoubleJeopardyRule().evaluate(ctx)
+    assert len(results) == 1
+    r = results[0]
+    assert r.rule_code == "EMBED_HIGH_RISK_DOUBLE_JEOPARDY"
+    assert r.metric_json["risk_level"] == "HIGH"
+    assert r.confidence >= Decimal("50")
+
+
+def test_double_jeopardy_severity_high():
+    """Max embed score + HIGH risk → HIGH severity."""
+    vid = uuid4()
+    ctx = _ctx(
+        risk_scores=[_risk_score(vendor_id=vid, risk_level="HIGH", final_score=90)],
+        embeddedness=[_embed(vendor_id=vid, embed_score=12)],
+    )
+    results = EmbeddedHighRiskDoubleJeopardyRule().evaluate(ctx)
+    assert results[0].severity == "HIGH"
+
+
+# ─── MajorityContractsUnownedRule (session 3a) ───────────────────────────────
+
+def test_majority_unowned_no_emit_all_owned():
+    """All contracts have owners → no emit."""
+    ctx = _ctx(renewals=[
+        _renewal(days=30, has_owner=True),
+        _renewal(days=60, has_owner=True),
+        _renewal(days=90, has_owner=True),
+    ])
+    assert MajorityContractsUnownedRule().evaluate(ctx) == []
+
+
+def test_majority_unowned_no_emit_below_half():
+    """Fewer than 50% unowned → no emit."""
+    ctx = _ctx(renewals=[
+        _renewal(days=30, has_owner=True),
+        _renewal(days=60, has_owner=True),
+        _renewal(days=90, has_owner=False),
+    ])
+    assert MajorityContractsUnownedRule().evaluate(ctx) == []
+
+
+def test_majority_unowned_emits_when_majority_unowned():
+    """3 of 4 contracts unowned → emits."""
+    ctx = _ctx(renewals=[
+        _renewal(days=30, has_owner=False),
+        _renewal(days=60, has_owner=False),
+        _renewal(days=90, has_owner=False),
+        _renewal(days=120, has_owner=True),
+    ])
+    results = MajorityContractsUnownedRule().evaluate(ctx)
+    assert len(results) == 1
+    r = results[0]
+    assert r.rule_code == "GOVERNANCE_MAJORITY_UNOWNED"
+    assert r.metric_json["unowned_count"] == 3
+    assert r.metric_json["total_in_horizon"] == 4
+    assert r.confidence >= Decimal("30")
+
+
+def test_majority_unowned_all_unowned_high_confidence():
+    """All contracts unowned → maximum fraction → highest confidence band."""
+    ctx = _ctx(renewals=[_renewal(days=d, has_owner=False) for d in [30, 60, 90, 120]])
+    results = MajorityContractsUnownedRule().evaluate(ctx)
+    assert len(results) == 1
+    assert results[0].confidence >= Decimal("70")
+
+
+# ─── CrossSegmentOverlapSprawlRule (session 3a) ───────────────────────────────
+
+def test_cross_segment_no_emit_segment_match():
+    """segment_match=True pairs are handled by other rules → no emit here."""
+    ctx = _ctx(overlaps=[_overlap(score=80, segment_match=True)])
+    assert CrossSegmentOverlapSprawlRule().evaluate(ctx) == []
+
+
+def test_cross_segment_no_emit_low_overlap():
+    """Cross-segment pair below threshold → no emit."""
+    ctx = _ctx(overlaps=[_overlap(score=30, segment_match=False)])
+    assert CrossSegmentOverlapSprawlRule().evaluate(ctx) == []
+
+
+def test_cross_segment_emits_above_threshold():
+    """Cross-segment overlap above 45% → emits."""
+    ctx = _ctx(overlaps=[_overlap(score=60, segment_match=False, segment=None)])
+    results = CrossSegmentOverlapSprawlRule().evaluate(ctx)
+    assert len(results) == 1
+    r = results[0]
+    assert r.rule_code == "OVERLAP_CROSS_SEGMENT_SPRAWL"
+    assert r.metric_json["cross_segment_pair_count"] == 1
+    assert r.confidence >= Decimal("30")
+
+
+def test_cross_segment_multiple_pairs_aggregate():
+    """Multiple cross-segment pairs → aggregates vendor_ids."""
+    ctx = _ctx(overlaps=[
+        _overlap(score=50, segment_match=False, segment=None),
+        _overlap(score=70, segment_match=False, segment=None),
+    ])
+    results = CrossSegmentOverlapSprawlRule().evaluate(ctx)
+    assert len(results) == 1
+    assert results[0].metric_json["cross_segment_pair_count"] == 2
+    assert len(results[0].vendor_ids) <= 4  # 2 pairs × 2 vendors; may overlap
+
+
+# ─── Rule count invariant ─────────────────────────────────────────────────────
+
+def test_all_rules_count_is_25():
+    """Registry must have exactly 25 rules (§19.1 3a done-when condition)."""
+    assert len(_ALL_RULES) == 25
+
+
+def test_all_rules_unique_codes():
+    """Every rule in the registry has a unique code."""
+    codes = [r.code for r in _ALL_RULES]
+    assert len(codes) == len(set(codes))

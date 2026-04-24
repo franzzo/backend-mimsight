@@ -929,37 +929,262 @@ class AllPricingBenchmarksUnknownRule:
         return []
 
 
+# ─── Rules 21–25 (Session 3a) ─────────────────────────────────────────────────
+
+class RenewalClusterBottleneckRule:
+    """Fires when 3+ renewals fall within the same 30-day window — bandwidth risk."""
+    code = "RENEWAL_CLUSTER_BOTTLENECK"
+    insight_type = "RENEWAL"
+
+    WINDOW_DAYS = 30
+    MIN_COUNT = 3
+
+    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+        # Only look at renewals within the next WINDOW_DAYS
+        upcoming = [
+            r for r in ctx.renewals
+            if r.days_to_expiry is not None and 0 <= r.days_to_expiry <= self.WINDOW_DAYS
+        ]
+        if len(upcoming) < self.MIN_COUNT:
+            return []
+
+        count = len(upcoming)
+        total_cost = sum(r.annual_cost for r in upcoming)
+        confidence = min(Decimal("100"), Decimal("45") + Decimal("10") * (count - self.MIN_COUNT + 1))
+        if confidence < _MIN_CONFIDENCE:
+            return []
+
+        return [RulePrimitiveResult(
+            rule_code=self.code,
+            severity=_severity(confidence),
+            confidence=confidence,
+            vendor_ids=list({r.vendor_id for r in upcoming}),
+            subscription_ids=[r.subscription_id for r in upcoming],
+            metric_json={
+                "renewal_count": count,
+                "window_days": self.WINDOW_DAYS,
+                "total_at_risk_cost": float(total_cost),
+            },
+            message=(
+                f"{_action_verb(confidence)}: {count} contracts renew within "
+                f"{self.WINDOW_DAYS} days — procurement bandwidth may be insufficient"
+            ),
+            suggested_action="Stagger renewal timelines or assign dedicated resource for this cluster",
+        )]
+
+
+class SeatInflationRule:
+    """Fires when licensed seats exceed 2× active seats — overpaying for unused capacity."""
+    code = "PRICING_SEAT_INFLATION"
+    insight_type = "PRICING"
+
+    INFLATION_RATIO = Decimal("2")
+    MIN_SEAT_DIFF = 5   # avoid noise on tiny seat counts
+
+    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+        results = []
+        for u in ctx.utilisation:
+            if u.licensed_seats is None or u.active_seats is None:
+                continue
+            if u.licensed_seats < self.MIN_SEAT_DIFF:
+                continue
+            if u.active_seats == 0:
+                # Already caught by DormantSubscriptionRule
+                continue
+            ratio = Decimal(u.licensed_seats) / Decimal(u.active_seats)
+            if ratio < self.INFLATION_RATIO:
+                continue
+            unused = u.licensed_seats - u.active_seats
+            # Scale confidence by ratio: 2× → ~55, 3× → ~75, 4× → ~95
+            confidence = min(Decimal("100"), Decimal("30") + (ratio - 1) * Decimal("20"))
+            if confidence < _MIN_CONFIDENCE:
+                continue
+            results.append(RulePrimitiveResult(
+                rule_code=self.code,
+                severity=_severity(confidence),
+                confidence=confidence,
+                vendor_ids=[u.vendor_id],
+                subscription_ids=[u.subscription_id],
+                metric_json={
+                    "licensed_seats": u.licensed_seats,
+                    "active_seats": u.active_seats,
+                    "unused_seats": unused,
+                    "inflation_ratio": float(ratio.quantize(Decimal("0.1"))),
+                    "annual_cost": float(u.annual_cost),
+                },
+                message=(
+                    f"{_action_verb(confidence)}: {u.vendor_name} has {u.licensed_seats} "
+                    f"licensed seats but only {u.active_seats} active "
+                    f"({unused} unused, {ratio:.1f}× inflation)"
+                ),
+                suggested_action="Right-size seat count at next renewal to recover unused capacity cost",
+            ))
+        return results
+
+
+class EmbeddedHighRiskDoubleJeopardyRule:
+    """Fires when a vendor is both highly embedded AND HIGH risk — compound exposure."""
+    code = "EMBED_HIGH_RISK_DOUBLE_JEOPARDY"
+    insight_type = "EMBEDDEDNESS"
+
+    EMBED_THRESHOLD = Decimal("7")
+
+    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+        high_risk_ids = {vs.vendor_id for vs in ctx.risk_scores if vs.risk_level == "HIGH"}
+        high_embed_by_vendor: dict[UUID, list[EmbeddednessSnapshot]] = {}
+        for e in ctx.embeddedness:
+            if e.embed_score >= self.EMBED_THRESHOLD and e.vendor_id in high_risk_ids:
+                high_embed_by_vendor.setdefault(e.vendor_id, []).append(e)
+
+        results = []
+        for vendor_id, entries in high_embed_by_vendor.items():
+            max_score = max(e.embed_score for e in entries)
+            confidence = min(Decimal("100"), Decimal("50") + max_score * Decimal("4"))
+            if confidence < _MIN_CONFIDENCE:
+                continue
+            name = entries[0].vendor_name
+            results.append(RulePrimitiveResult(
+                rule_code=self.code,
+                severity=_severity(confidence),
+                confidence=confidence,
+                vendor_ids=[vendor_id],
+                subscription_ids=[e.subscription_id for e in entries],
+                metric_json={
+                    "embed_score": float(max_score),
+                    "embed_threshold": float(self.EMBED_THRESHOLD),
+                    "risk_level": "HIGH",
+                },
+                message=(
+                    f"{_action_verb(confidence)}: {name} is both HIGH risk and highly "
+                    f"embedded (score {max_score:.1f}) — switching and remediation are both difficult"
+                ),
+                suggested_action="Develop vendor contingency plan; prioritise risk reduction for this vendor",
+            ))
+        return results
+
+
+class MajorityContractsUnownedRule:
+    """Fires when more than half of upcoming contracts have no assigned owner."""
+    code = "GOVERNANCE_MAJORITY_UNOWNED"
+    insight_type = "GOVERNANCE"
+
+    HORIZON_DAYS = 365
+    THRESHOLD_FRACTION = Decimal("0.5")
+
+    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+        in_horizon = [
+            r for r in ctx.renewals
+            if r.days_to_expiry is None or r.days_to_expiry <= self.HORIZON_DAYS
+        ]
+        if not in_horizon:
+            return []
+
+        unowned = [r for r in in_horizon if not r.has_owner]
+        fraction = Decimal(len(unowned)) / Decimal(len(in_horizon))
+        if fraction <= self.THRESHOLD_FRACTION:
+            return []
+
+        confidence = min(Decimal("100"), Decimal("40") + fraction * Decimal("60"))
+        if confidence < _MIN_CONFIDENCE:
+            return []
+
+        return [RulePrimitiveResult(
+            rule_code=self.code,
+            severity=_severity(confidence),
+            confidence=confidence,
+            vendor_ids=list({r.vendor_id for r in unowned}),
+            subscription_ids=[r.subscription_id for r in unowned],
+            metric_json={
+                "unowned_count": len(unowned),
+                "total_in_horizon": len(in_horizon),
+                "unowned_fraction_pct": float((fraction * 100).quantize(Decimal("0.1"))),
+            },
+            message=(
+                f"{_action_verb(confidence)}: {len(unowned)} of {len(in_horizon)} contracts "
+                f"({fraction * 100:.0f}%) have no assigned owner — systemic governance gap"
+            ),
+            suggested_action="Assign contract owners in bulk via vendor management portal",
+        )]
+
+
+class CrossSegmentOverlapSprawlRule:
+    """Fires when vendors have significant overlap despite being in different segments — sprawl signal."""
+    code = "OVERLAP_CROSS_SEGMENT_SPRAWL"
+    insight_type = "OVERLAP"
+
+    THRESHOLD = Decimal("45")
+
+    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+        cross_segment_pairs = [
+            ov for ov in ctx.overlaps
+            if not ov.segment_match and ov.composite_overlap_score >= self.THRESHOLD
+        ]
+        if not cross_segment_pairs:
+            return []
+
+        count = len(cross_segment_pairs)
+        avg_overlap = sum(p.composite_overlap_score for p in cross_segment_pairs) / count
+        confidence = min(Decimal("100"), Decimal("35") + avg_overlap * Decimal("0.5"))
+        if confidence < _MIN_CONFIDENCE:
+            return []
+
+        vendor_ids = list({vid for p in cross_segment_pairs for vid in (p.vendor_a_id, p.vendor_b_id)})
+        return [RulePrimitiveResult(
+            rule_code=self.code,
+            severity=_severity(confidence),
+            confidence=confidence,
+            vendor_ids=vendor_ids,
+            subscription_ids=[],
+            metric_json={
+                "cross_segment_pair_count": count,
+                "avg_overlap_pct": float(avg_overlap.quantize(Decimal("0.1"))),
+                "threshold_pct": float(self.THRESHOLD),
+            },
+            message=(
+                f"{_consolidate_verb(confidence)}: {count} cross-segment vendor pair(s) have "
+                f"{avg_overlap:.0f}% average overlap — portfolio may have expanded beyond focus areas"
+            ),
+            suggested_action="Review cross-segment vendor coverage for rationalisation opportunities",
+        )]
+
+
 # ─── Registry and runner ───────────────────────────────────────────────────────
 
 _ALL_RULES: list[Rule] = [
-    # Overlap
+    # Overlap (rules 1–3)
     HighOverlapSameSegmentRule(),
     CrossVendorBenchmarkDuplicationRule(),
     ConsolidationOpportunityRule(),
-    # Renewal
+    # Renewal (rules 4–7)
     ImminentRenewalNoOwnerRule(),
     AutoRenewalNoticeMissedRule(),
     CriticalRenewal90DaysRule(),
     StrategicLockinRenewalRiskRule(),
-    # Concentration
+    # Concentration (rules 8–9)
     SingleVendorOverexposureRule(),
     SegmentConcentrationRule(),
-    # Pricing
+    # Pricing (rules 10–12)
     AboveMarketPricingRule(),
     DiscountBelowTypicalRule(),
     AllPricingBenchmarksUnknownRule(),
-    # Usage
+    # Usage (rules 13–15)
     UnderutilizedHighCostRule(),
     DormantSubscriptionRule(),
     LowUsageHighEmbeddednessRule(),
-    # Governance
+    # Governance (rules 16–17)
     MissingAttestationRule(),
     UnownedContractRule(),
-    # Embeddedness
+    # Embeddedness (rules 18–19)
     HighEmbedLowSwitchingAvailabilityRule(),
-    # Risk
+    EmbeddedHighRiskDoubleJeopardyRule(),
+    # Risk (rules 20–21)
     HighRiskVendorNoMitigationRule(),
     MultipleHighRiskVendorsRule(),
+    # Session 3a additions (rules 22–25)
+    RenewalClusterBottleneckRule(),
+    SeatInflationRule(),
+    MajorityContractsUnownedRule(),
+    CrossSegmentOverlapSprawlRule(),
 ]
 
 _SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}

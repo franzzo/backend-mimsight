@@ -252,6 +252,9 @@ def _wipe(conn, products: dict[str, str]) -> None:
 
     # Step B — all tenant-scoped tables, leaf → root
     for table in [
+        # Job infrastructure (no tenant FK — delete all rows safely)
+        "job_runs",
+        "scheduled_jobs",
         # Phase 11 portfolio insights (leaf — no FKs from other tenant tables)
         "actionable_insights",
         "vendor_risk_scores",
@@ -2038,6 +2041,40 @@ def _seed_tenant_scoring_config(conn) -> None:
     """))
 
 
+def _seed_scheduled_jobs(conn) -> None:
+    """Seed scheduled_jobs for the GETC demo tenant (Pattern 1 — DB-driven dispatcher).
+
+    Two nightly jobs per tenant:
+      02:00 UTC — portfolio_insights.recompute_all_tenant
+      03:00 UTC — portfolio_insights.regenerate_insights
+
+    priority_queue = 'default' (GETC is STANDARD tier → maps to default queue).
+    next_run_at set to tomorrow's slot so the dispatcher doesn't fire immediately
+    on first seed.
+    """
+    conn.execute(text(f"""
+        INSERT INTO scheduled_jobs (
+            task_name, tenant_id, priority_queue,
+            cron_expression, next_run_at, is_active, created_at, updated_at
+        ) VALUES
+        (
+            'recompute_all_tenant_task',
+            '{T}', 'default',
+            '0 2 * * *',
+            (NOW() AT TIME ZONE 'UTC')::date + INTERVAL '1 day' + INTERVAL '2 hours',
+            true, NOW(), NOW()
+        ),
+        (
+            'regenerate_insights_task',
+            '{T}', 'default',
+            '0 3 * * *',
+            (NOW() AT TIME ZONE 'UTC')::date + INTERVAL '1 day' + INTERVAL '3 hours',
+            true, NOW(), NOW()
+        )
+        ON CONFLICT DO NOTHING
+    """))
+
+
 def _seed_attestation_campaigns(conn) -> None:
     sub_array = f"ARRAY['{SUB_BBG_TERM}', '{SUB_PLATTS_OIL}', '{SUB_SPG}']::varchar[]"
     sub_prerenew = f"ARRAY['{SUB_PLATTS_OIL}', '{SUB_PLATTS_GAS}', '{SUB_ARGUS}']::varchar[]"
@@ -2272,6 +2309,9 @@ def run(*, wipe_first: bool = True) -> None:
 
         # Phase 11: Portfolio insights scoring config (no FK deps on transactional data)
         _seed_tenant_scoring_config(conn)
+
+        # Job infrastructure: scheduled_jobs rows for the demo tenant (Pattern 1)
+        _seed_scheduled_jobs(conn)
 
         # Attestations — recipients MUST follow user_assignments
         _seed_attestation_campaigns(conn)

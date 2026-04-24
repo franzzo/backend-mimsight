@@ -115,12 +115,21 @@ async def get_current_alembic_revision(session: AsyncSession) -> str:
 # ─── Arq Job Enqueue Helper ───────────────────────────────────────────────────
 
 
-async def _enqueue_arq_job(function_name: str, *args: object) -> None:
-    """Enqueue an arq background job via Redis."""
+async def _enqueue_arq_job(
+    function_name: str,
+    *args: object,
+    queue_name: str = "default",
+) -> None:
+    """Enqueue an arq background job via Redis.
+
+    queue_name: "critical" | "default" | "low" — routes to the correct
+    worker pool (Pattern 2).  Callers resolve the tenant's queue via
+    job_utils.get_tenant_queue() before calling this function.
+    """
     from arq.connections import create_pool, RedisSettings
     pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
     try:
-        await pool.enqueue_job(function_name, *args)
+        await pool.enqueue_job(function_name, *args, _queue_name=queue_name)
     finally:
         await pool.aclose()
 
@@ -365,8 +374,20 @@ async def upload_and_validate(
         batch.updated_by = current_user.user_id
         await session.flush()
 
-        # Enqueue background validation job — returns immediately
-        await _enqueue_arq_job("run_ingestion_validation", str(batch.batch_id))
+        # Enqueue background validation job — returns immediately.
+        # Route to the tenant's priority queue (Pattern 2).
+        from app.core.job_utils import queue_for_tier
+        tier_row = await session.execute(
+            text(
+                "SELECT subscription_tier FROM tenants WHERE tenant_id = CAST(:tid AS uuid)"
+            ).bindparams(tid=str(batch.tenant_id))
+        )
+        sub_tier = tier_row.scalar_one_or_none() or "STANDARD"
+        await _enqueue_arq_job(
+            "run_ingestion_validation",
+            str(batch.batch_id),
+            queue_name=queue_for_tier(str(sub_tier)),
+        )
 
     return batch
 

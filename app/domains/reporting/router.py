@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import cache
+from app.core.database import get_async_session
 from app.core.dependencies import get_current_tenant_session
 from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
@@ -292,41 +293,61 @@ async def download_report(
     "/jobs/status",
     dependencies=[Depends(require_role("PLATFORM_ADMIN"))],
 )
-async def get_job_status():
-    """Return background job status summary.
+async def get_job_status(
+    tenant_id_filter: str | None = None,
+    limit: int = 50,
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Return background job status from the job_runs Postgres table.
 
-    In production, queries arq Redis queue for job status.
+    Pattern 6 (fixed): queries job_runs directly via the shared app session pool
+    — no Redis key scanning, no 60-second expiry race, no new engine per request.
+    Optional ?tenant_id_filter=<uuid> scopes results to one tenant.
     """
-    try:
-        from arq.connections import ArqRedis, create_pool
-        from arq import ArqRedis as ArqRedisType
-        from app.core.config import settings
+    from sqlalchemy import text
 
-        pool: ArqRedisType = await create_pool(
-            settings_=None,
-            redis_url=settings.redis_url,
-        )
-        jobs = await pool.all_job_results()
-        await pool.aclose()
+    try:
+        if tenant_id_filter:
+            result = await session.execute(
+                text("""
+                    SELECT run_id, job_key, task_name, tenant_id, status,
+                           attempt, started_at, finished_at, error_msg, result_summary
+                    FROM job_runs
+                    WHERE tenant_id = CAST(:tid AS uuid)
+                    ORDER BY started_at DESC
+                    LIMIT :limit
+                """).bindparams(tid=tenant_id_filter, limit=limit)
+            )
+        else:
+            result = await session.execute(
+                text("""
+                    SELECT run_id, job_key, task_name, tenant_id, status,
+                           attempt, started_at, finished_at, error_msg, result_summary
+                    FROM job_runs
+                    ORDER BY started_at DESC
+                    LIMIT :limit
+                """).bindparams(limit=limit)
+            )
+        rows = [dict(r._mapping) for r in result.all()]
 
         return {
             "status": "operational",
-            "completed_jobs": len(jobs),
+            "total_returned": len(rows),
             "jobs": [
                 {
-                    "function": j.function,
-                    "success": j.success,
-                    "result": str(j.result)[:200] if j.result else None,
-                    "enqueue_time": j.enqueue_time.isoformat() if j.enqueue_time else None,
-                    "finish_time": j.finish_time.isoformat() if j.finish_time else None,
+                    "run_id": str(r["run_id"]),
+                    "job_key": r["job_key"],
+                    "task_name": r["task_name"],
+                    "tenant_id": str(r["tenant_id"]) if r["tenant_id"] else None,
+                    "status": r["status"],
+                    "attempt": r["attempt"],
+                    "started_at": r["started_at"].isoformat() if r["started_at"] else None,
+                    "finished_at": r["finished_at"].isoformat() if r["finished_at"] else None,
+                    "error_msg": r["error_msg"],
+                    "result_summary": r["result_summary"],
                 }
-                for j in (jobs or [])[:50]
+                for r in rows
             ],
         }
     except Exception as e:
-        return {
-            "status": "unavailable",
-            "error": str(e),
-            "completed_jobs": 0,
-            "jobs": [],
-        }
+        return {"status": "unavailable", "error": str(e), "jobs": []}

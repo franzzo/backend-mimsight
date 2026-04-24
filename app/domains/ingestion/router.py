@@ -294,6 +294,7 @@ async def load_batch(
     """
     from app.domains.ingestion import repository as repo
     from app.domains.ingestion.service import _enqueue_arq_job
+    from app.core.job_utils import queue_for_tier
     from app.shared.enums import IngestionBatchStatus, IngestionMode
 
     batch = await repo.get_batch_by_id(session, batch_id)
@@ -346,12 +347,20 @@ async def load_batch(
             f"Re-upload is recommended if required fields were added."
         )
 
-    # Enqueue load job
+    # Enqueue load job — route to tenant's priority queue (Pattern 2)
+    from sqlalchemy import text as _text
+    tier_row = await session.execute(
+        _text(
+            "SELECT subscription_tier FROM tenants WHERE tenant_id = CAST(:tid AS uuid)"
+        ).bindparams(tid=str(current_user.tenant_id))
+    )
+    sub_tier = tier_row.scalar_one_or_none() or "STANDARD"
     await _enqueue_arq_job(
         "run_ingestion_load",
         str(batch.batch_id),
         str(current_user.user_id),
         str(current_user.tenant_id),
+        queue_name=queue_for_tier(str(sub_tier)),
     )
 
     return LoadResult(
