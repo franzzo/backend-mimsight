@@ -232,6 +232,12 @@ def test_high_overlap_low_score_does_not_emit():
     assert results == []
 
 
+def test_high_overlap_below_threshold_does_not_emit():
+    ctx = _ctx(overlaps=[_overlap(score=50, segment_match=True)])
+    results = HighOverlapSameSegmentRule().evaluate(ctx)
+    assert results == []
+
+
 def test_high_overlap_result_has_two_vendor_ids():
     ctx = _ctx(overlaps=[_overlap(score=75, segment_match=True)])
     results = HighOverlapSameSegmentRule().evaluate(ctx)

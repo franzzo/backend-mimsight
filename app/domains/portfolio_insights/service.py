@@ -63,7 +63,7 @@ from app.domains.portfolio_insights.scoring.embeddedness import (
     compute_product_embeddedness,
     rollup_to_vendor,
 )
-from app.domains.portfolio_insights.scoring.insights import run_all_rules
+from app.domains.portfolio_insights.scoring.insights import _ALL_RULES, run_all_rules
 from app.domains.portfolio_insights.scoring.quadrant import classify_quadrant
 from app.domains.portfolio_insights.scoring.risk import RiskInputs, compute_risk
 from app.domains.portfolio_insights.scoring.weights import resolve_tenant_weights
@@ -940,7 +940,6 @@ async def regenerate_insights_for_tenant(
             active_primary_by_rule.setdefault(ai.rule_code, set()).add(primary_vendor)
 
     # Build rule_code → insight_type lookup once (avoids repeated list scans)
-    from app.domains.portfolio_insights.scoring.insights import _ALL_RULES
     rule_type_lookup: dict[str, str] = {
         r.code: _INSIGHT_TYPE_MAP.get(r.insight_type, "CONCENTRATION_RISK")
         for r in _ALL_RULES

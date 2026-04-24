@@ -174,6 +174,8 @@ class HighOverlapSameSegmentRule:
         for ov in ctx.overlaps:
             if not ov.segment_match:
                 continue
+            if ov.composite_overlap_score < self.THRESHOLD:
+                continue
             confidence = min(Decimal("100"), ov.composite_overlap_score)
             if confidence < _MIN_CONFIDENCE:
                 continue
@@ -1174,13 +1176,13 @@ _ALL_RULES: list[Rule] = [
     # Governance (rules 16–17)
     MissingAttestationRule(),
     UnownedContractRule(),
-    # Embeddedness (rules 18–19)
+    # Embeddedness (rule 18, Session 2c)
     HighEmbedLowSwitchingAvailabilityRule(),
-    EmbeddedHighRiskDoubleJeopardyRule(),
-    # Risk (rules 20–21)
+    # Risk (rules 19–20, Session 2c)
     HighRiskVendorNoMitigationRule(),
     MultipleHighRiskVendorsRule(),
-    # Session 3a additions (rules 22–25)
+    # Session 3a additions (rules 21–25)
+    EmbeddedHighRiskDoubleJeopardyRule(),
     RenewalClusterBottleneckRule(),
     SeatInflationRule(),
     MajorityContractsUnownedRule(),
