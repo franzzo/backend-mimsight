@@ -72,6 +72,7 @@ from app.domains.portfolio_insights.scoring.quadrant import classify_quadrant
 from app.domains.portfolio_insights.scoring.risk import RiskInputs, compute_risk
 from app.domains.portfolio_insights.scoring.weights import resolve_tenant_weights
 from app.domains.taxonomy.service import validate_rating_level_codes, validate_usage_context_code
+from app.domains.tenants.service import get_tenant
 from app.shared.models import utcnow
 
 _PLATFORM_ROLES = {"PLATFORM_ADMIN"}
@@ -108,6 +109,8 @@ async def get_top_concentration(
     then joins in vendor_risk_scores for quadrant classification.
     """
     tenant_id = current_user.tenant_id
+    tenant = await get_tenant(session, tenant_id)
+    reporting_currency = tenant.reporting_currency
 
     # Live concentration split from subscriptions + overlaps + usage
     subs = await repository.get_subs_with_overlap_and_utilisation(session, tenant_id)
@@ -115,7 +118,7 @@ async def get_top_concentration(
         return ConcentrationResponse(
             items=[],
             tenant_total_spend=Decimal("0"),
-            currency_code="USD",
+            currency_code=reporting_currency,
             as_of=datetime.now(timezone.utc),
         )
 
@@ -166,7 +169,7 @@ async def get_top_concentration(
     return ConcentrationResponse(
         items=items,
         tenant_total_spend=tenant_total,
-        currency_code="USD",
+        currency_code=reporting_currency,
         as_of=datetime.now(timezone.utc),
     )
 
@@ -251,6 +254,7 @@ async def get_dependency_matrix(
     session: AsyncSession, current_user: CurrentUser,
 ) -> DependencyMatrixResponse:
     """Return all vendor bubbles for this tenant's dependency matrix."""
+    tenant = await get_tenant(session, current_user.tenant_id)
     scores = await repository.get_vendor_risk_scores(session, current_user.tenant_id)
     weights_cfg = await resolve_tenant_weights(session, current_user.tenant_id)
 
@@ -272,7 +276,7 @@ async def get_dependency_matrix(
         bubbles=bubbles,
         criticality_cutoff=weights_cfg.criticality_cutoff,
         switching_cutoff=weights_cfg.switching_cutoff,
-        currency_code="USD",
+        currency_code=tenant.reporting_currency,
     )
 
 
@@ -292,6 +296,7 @@ async def recompute_vendor_risk(
         # No active subscriptions for this vendor+tenant — nothing to compute
         return
 
+    tenant = await get_tenant(session, tenant_id)
     weights_cfg = await resolve_tenant_weights(session, tenant_id)
 
     risk_inputs = RiskInputs(
@@ -346,7 +351,7 @@ async def recompute_vendor_risk(
         embeddedness_rollup=data.embeddedness_rollup_score,
         quadrant=quadrant,
         tenant_spend=data.vendor_total_spend,
-        currency_code="USD",
+        currency_code=tenant.reporting_currency,
         spend_share_pct=spend_share,
         rationale_json=result.rationale,
     )
@@ -827,6 +832,7 @@ async def get_cluster_analysis(
 ) -> ClusterAnalysisResponse:
     """Group portfolio vendors by segment or market_sector; compute combined spend and overlap."""
     tenant_id = current_user.tenant_id
+    tenant = await get_tenant(session, tenant_id)
     if grouping == "market_sector":
         rows = await repository.get_cluster_rows_by_market_sector(session, tenant_id)
     else:
@@ -834,7 +840,7 @@ async def get_cluster_analysis(
     return ClusterAnalysisResponse(
         grouping=grouping,  # type: ignore[arg-type]
         rows=rows,
-        currency_code="USD",
+        currency_code=tenant.reporting_currency,
     )
 
 
