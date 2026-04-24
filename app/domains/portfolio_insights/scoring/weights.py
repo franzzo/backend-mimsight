@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.portfolio_insights.scoring.embeddedness import RollupWeights
@@ -42,24 +42,26 @@ async def resolve_tenant_weights(
     - No tenant_scoring_configs row exists for the tenant (e.g. during onboarding gap)
     - The preset row is not found (defensive — should not happen after seeding)
     """
-    # Try tenant-specific config first.
-    # Use text().bindparams() on the WHERE clause — NOT .bindparams() on the Select object
-    # (Select has no .bindparams(); that method lives on TextClause, per backend/CLAUDE.md §Raw SQL).
-    tenant_row = await session.execute(
-        select(text("*")).select_from(text("tenant_scoring_configs")).where(
-            text("tenant_id = CAST(:tid AS uuid)").bindparams(tid=str(tenant_id))
-        )
-    )
-    config = tenant_row.mappings().first()
+    from app.domains.portfolio_insights.models import ScoringPreset, TenantScoringConfig
 
-    if config is None:
+    # Try tenant-specific config first.
+    tenant_row = await session.execute(
+        select(TenantScoringConfig).where(TenantScoringConfig.tenant_id == tenant_id)
+    )
+    tenant_cfg = tenant_row.scalar_one_or_none()
+
+    if tenant_cfg is not None:
+        config = {c.key: getattr(tenant_cfg, c.key) for c in TenantScoringConfig.__table__.columns}
+    else:
         # Fall back to GENERIC preset
         preset_row = await session.execute(
-            select(text("*")).select_from(text("scoring_presets")).where(
-                text("preset_code = :code AND is_active = true").bindparams(code=_GENERIC_PRESET_CODE)
+            select(ScoringPreset).where(
+                ScoringPreset.preset_code == _GENERIC_PRESET_CODE,
+                ScoringPreset.is_active.is_(True),
             )
         )
-        config = preset_row.mappings().first()
+        preset = preset_row.scalar_one_or_none()
+        config = {c.key: getattr(preset, c.key) for c in ScoringPreset.__table__.columns} if preset else None
 
     if config is None:
         # Hard fallback — should never reach here if migrations ran

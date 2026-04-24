@@ -47,9 +47,12 @@ from app.domains.portfolio_insights.schemas import (
     ProductEmbeddednessProfileUpdate,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
+    ScoringPresetRead,
     SubscriptionEmbeddednessCreate,
     SubscriptionEmbeddednessRead,
     SubscriptionEmbeddednessUpdate,
+    TenantScoringConfigRead,
+    TenantScoringConfigUpdate,
     VendorEmbeddednessRollup,
 )
 from app.shared.schemas import MessageResponse
@@ -275,5 +278,44 @@ async def dismiss_insight(
 ) -> ActionableInsightRead:
     """Dismiss an insight (excluded from future list responses)."""
     result = await service.dismiss_insight(session, insight_id, body, current_user)
+    await session.commit()
+    return result
+
+
+# ─── Tenant Scoring Configuration (PROCUREMENT_MANAGER) ──────────────────────
+# Order: /scoring-config/presets before /scoring-config so FastAPI routes correctly.
+
+@router.get("/scoring-config/presets", response_model=list[ScoringPresetRead])
+async def list_scoring_presets(
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> list[ScoringPresetRead]:
+    """List all active industry-vertical scoring presets available for selection."""
+    return await service.list_scoring_presets(session)
+
+
+@router.get("/scoring-config", response_model=TenantScoringConfigRead)
+async def get_scoring_config(
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> TenantScoringConfigRead:
+    """Return the tenant's current scoring weights and thresholds."""
+    return await service.get_tenant_scoring_config(session, current_user)
+
+
+@router.put("/scoring-config", response_model=TenantScoringConfigRead)
+async def update_scoring_config(
+    body: TenantScoringConfigUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> TenantScoringConfigRead:
+    """Update scoring weights/thresholds.
+
+    Supply preset_code to switch to a preset baseline, then add individual
+    weight overrides as needed.  All changes are audit-trailed in
+    tenant_scoring_config_history.  A full vendor risk recompute is
+    enqueued automatically after the update commits.
+    """
+    result = await service.update_tenant_scoring_config(session, body, current_user)
     await session.commit()
     return result

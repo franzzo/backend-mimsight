@@ -29,11 +29,12 @@ from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.portfolio_insights import repository
 from app.domains.portfolio_insights.models import (
+    ActionableInsight,
     ProductEmbeddednessProfile,
+    TenantScoringConfig,
     TenantSubscriptionEmbeddedness,
     VendorRiskScore,
 )
-from app.domains.portfolio_insights.models import ActionableInsight
 from app.domains.portfolio_insights.schemas import (
     ActionableInsightRead,
     ClusterAnalysisResponse,
@@ -49,9 +50,12 @@ from app.domains.portfolio_insights.schemas import (
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
     RiskFactorBreakdown,
+    ScoringPresetRead,
     SubscriptionEmbeddednessCreate,
     SubscriptionEmbeddednessRead,
     SubscriptionEmbeddednessUpdate,
+    TenantScoringConfigRead,
+    TenantScoringConfigUpdate,
     VendorConcentrationItem,
     VendorEmbeddednessRollup,
 )
@@ -67,8 +71,7 @@ from app.domains.portfolio_insights.scoring.insights import _ALL_RULES, run_all_
 from app.domains.portfolio_insights.scoring.quadrant import classify_quadrant
 from app.domains.portfolio_insights.scoring.risk import RiskInputs, compute_risk
 from app.domains.portfolio_insights.scoring.weights import resolve_tenant_weights
-from app.domains.taxonomy.models import TaxonomyRatingLevel, TaxonomyUsageContext
-from app.domains.taxonomy.service import validate_taxonomy_code, validate_taxonomy_codes
+from app.domains.taxonomy.service import validate_rating_level_codes, validate_usage_context_code
 from app.shared.models import utcnow
 
 _PLATFORM_ROLES = {"PLATFORM_ADMIN"}
@@ -504,9 +507,7 @@ async def upsert_product_profile(
 
     # L2 validation — usage_context (nullable)
     if payload.usage_context is not None:
-        await validate_taxonomy_code(
-            session, TaxonomyUsageContext, payload.usage_context, "usage_context",
-        )
+        await validate_usage_context_code(session, payload.usage_context)
 
     # L2 validation — four rating level dimensions
     rating_codes = [
@@ -515,9 +516,7 @@ async def upsert_product_profile(
         payload.benchmark_dependency,
         payload.reporting_dependency,
     ]
-    await validate_taxonomy_codes(
-        session, TaxonomyRatingLevel, rating_codes, "rating level dimensions",
-    )
+    await validate_rating_level_codes(session, rating_codes, "rating level dimensions")
 
     existing = await repository.get_product_profile(
         session, payload.product_id, payload.usage_context,
@@ -614,9 +613,7 @@ async def create_subscription_embeddedness(
         )
 
     # L2 validation
-    await validate_taxonomy_code(
-        session, TaxonomyUsageContext, payload.usage_context, "usage_context",
-    )
+    await validate_usage_context_code(session, payload.usage_context)
     overrides = [v for v in [
         payload.api_integrated_override,
         payload.used_in_model_override,
@@ -624,7 +621,7 @@ async def create_subscription_embeddedness(
         payload.reporting_dependency_override,
     ] if v is not None]
     if overrides:
-        await validate_taxonomy_codes(session, TaxonomyRatingLevel, overrides, "rating level overrides")
+        await validate_rating_level_codes(session, overrides, "rating level overrides")
 
     # Resolve dimensions + compute score
     resolved, score, label = await _resolve_and_score(
@@ -697,14 +694,12 @@ async def update_subscription_embeddedness(
 
     # L2 validation on updated values
     if payload.usage_context is not None:
-        await validate_taxonomy_code(
-            session, TaxonomyUsageContext, payload.usage_context, "usage_context",
-        )
+        await validate_usage_context_code(session, payload.usage_context)
     new_overrides = [v for v in [
         new_api_override, new_model_override, new_bench_override, new_report_override,
     ] if v is not None]
     if new_overrides:
-        await validate_taxonomy_codes(session, TaxonomyRatingLevel, new_overrides, "rating level overrides")
+        await validate_rating_level_codes(session, new_overrides, "rating level overrides")
 
     # Re-resolve dimensions from updated overrides
     resolved, score, label = await _resolve_and_score(
@@ -971,3 +966,177 @@ async def regenerate_insights_for_tenant(
 
     count = await repository.insert_actionable_insights(session, new_rows)
     return count
+
+
+# ─── Scoring config helpers ───────────────────────────────────────────────────
+
+def _config_to_snapshot(cfg: TenantScoringConfig) -> dict:
+    return {
+        "preset_code": cfg.preset_code,
+        "w_renewal": str(cfg.w_renewal),
+        "w_concentration": str(cfg.w_concentration),
+        "w_overlap": str(cfg.w_overlap),
+        "w_pricing": str(cfg.w_pricing),
+        "w_usage": str(cfg.w_usage),
+        "w_governance": str(cfg.w_governance),
+        "threshold_high": str(cfg.threshold_high),
+        "threshold_moderate": str(cfg.threshold_moderate),
+        "criticality_cutoff": str(cfg.criticality_cutoff),
+        "switching_cutoff": str(cfg.switching_cutoff),
+        "ew_cost": str(cfg.ew_cost),
+        "ew_seat_count": str(cfg.ew_seat_count),
+        "ew_criticality": str(cfg.ew_criticality),
+        "insight_cooldown_days": cfg.insight_cooldown_days,
+    }
+
+
+async def _enqueue_recompute_all(tenant_id: UUID) -> None:
+    """Fire-and-forget: enqueue full-tenant risk recompute after a scoring config change.
+
+    Creates a short-lived arq pool (same pattern as ingestion/service.py::_enqueue_arq_job).
+    Errors are logged but not re-raised — the nightly 02:00 UTC job covers the change anyway.
+    """
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            await pool.enqueue_job(
+                "recompute_all_tenant_task", str(tenant_id), _queue_name="default",
+            )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue recompute_all_tenant_task after scoring config update "
+            "(tenant=%s): %s — nightly job will apply the change",
+            tenant_id, exc,
+        )
+
+
+# ─── Tenant Scoring Configuration (PROCUREMENT_MANAGER) ──────────────────────
+
+async def list_scoring_presets(session: AsyncSession) -> list[ScoringPresetRead]:
+    """Return all active industry-vertical presets for the scoring config UI."""
+    rows = await repository.get_scoring_presets(session)
+    return [ScoringPresetRead.model_validate(r) for r in rows]
+
+
+async def get_tenant_scoring_config(
+    session: AsyncSession, current_user: CurrentUser,
+) -> TenantScoringConfigRead:
+    """Return the tenant's current scoring configuration.
+
+    Raises EntityNotFound if the tenant has not yet been onboarded with a preset
+    (should not happen after the tenant creation flow per §17 Q4).
+    """
+    cfg = await repository.get_tenant_scoring_config(session, current_user.tenant_id)
+    if cfg is None:
+        raise EntityNotFound("TenantScoringConfig", current_user.tenant_id)
+    return TenantScoringConfigRead.model_validate(cfg)
+
+
+async def update_tenant_scoring_config(
+    session: AsyncSession,
+    payload: TenantScoringConfigUpdate,
+    current_user: CurrentUser,
+) -> TenantScoringConfigRead:
+    """Update the tenant's scoring weights/thresholds.
+
+    1. If preset_code changes: load the preset and apply its values as the new baseline.
+    2. Apply individual field overrides from the payload (only explicitly-set fields).
+    3. Validate that both weight groups still sum to 1.000.
+    4. Write a history row (previous → new snapshot) before mutating.
+    5. Flush — DB CHECK constraints enforce the sums as a second safety net.
+    6. Enqueue full-tenant risk recompute (fire-and-forget) so vendor_risk_scores
+       reflects the new weights as quickly as possible.
+
+    Only PROCUREMENT_MANAGER (or above) may call this endpoint (per §17 Q4).
+    """
+    _require_procurement_manager(current_user)
+
+    cfg = await repository.get_tenant_scoring_config(session, current_user.tenant_id)
+    if cfg is None:
+        raise EntityNotFound("TenantScoringConfig", current_user.tenant_id)
+
+    previous_snapshot = _config_to_snapshot(cfg)
+
+    # Step 1 — if preset is changing, load it and apply its values as the new baseline.
+    if payload.preset_code is not None and payload.preset_code != cfg.preset_code:
+        preset = await repository.get_scoring_preset_by_code(session, payload.preset_code)
+        if preset is None:
+            raise EntityNotFound("ScoringPreset", payload.preset_code)
+        cfg.preset_code = preset.preset_code
+        cfg.w_renewal = preset.w_renewal
+        cfg.w_concentration = preset.w_concentration
+        cfg.w_overlap = preset.w_overlap
+        cfg.w_pricing = preset.w_pricing
+        cfg.w_usage = preset.w_usage
+        cfg.w_governance = preset.w_governance
+        cfg.threshold_high = preset.threshold_high
+        cfg.threshold_moderate = preset.threshold_moderate
+        cfg.criticality_cutoff = preset.criticality_cutoff
+        cfg.switching_cutoff = preset.switching_cutoff
+        cfg.ew_cost = preset.ew_cost
+        cfg.ew_seat_count = preset.ew_seat_count
+        cfg.ew_criticality = preset.ew_criticality
+        cfg.insight_cooldown_days = preset.insight_cooldown_days
+
+    # Step 2 — apply individual field overrides (only fields explicitly sent in the request).
+    _weight_fields = (
+        "w_renewal", "w_concentration", "w_overlap", "w_pricing", "w_usage", "w_governance",
+        "threshold_high", "threshold_moderate", "criticality_cutoff", "switching_cutoff",
+        "ew_cost", "ew_seat_count", "ew_criticality",
+    )
+    for field_name in _weight_fields:
+        if field_name in payload.model_fields_set:
+            new_val = getattr(payload, field_name)
+            if new_val is not None:
+                setattr(cfg, field_name, new_val)
+
+    if "insight_cooldown_days" in payload.model_fields_set and payload.insight_cooldown_days is not None:
+        cfg.insight_cooldown_days = payload.insight_cooldown_days
+
+    # Step 3 — validate weight sums before touching the DB.
+    risk_sum = (
+        cfg.w_renewal + cfg.w_concentration + cfg.w_overlap
+        + cfg.w_pricing + cfg.w_usage + cfg.w_governance
+    )
+    if abs(risk_sum - Decimal("1.000")) > Decimal("0.001"):
+        raise BusinessRuleViolation(
+            "INVALID_WEIGHTS",
+            f"Risk factor weights must sum to 1.000 (got {risk_sum:.3f}). "
+            "Adjust individual weights so w_renewal + w_concentration + w_overlap "
+            "+ w_pricing + w_usage + w_governance = 1.000.",
+        )
+
+    embed_sum = cfg.ew_cost + cfg.ew_seat_count + cfg.ew_criticality
+    if abs(embed_sum - Decimal("1.000")) > Decimal("0.001"):
+        raise BusinessRuleViolation(
+            "INVALID_WEIGHTS",
+            f"Embeddedness rollup weights must sum to 1.000 (got {embed_sum:.3f}). "
+            "Adjust ew_cost + ew_seat_count + ew_criticality = 1.000.",
+        )
+
+    cfg.updated_by = current_user.user_id
+
+    new_snapshot = _config_to_snapshot(cfg)
+
+    # Step 4 — write history row (before flush so both writes land in the same transaction).
+    await repository.write_scoring_config_history(
+        session,
+        tenant_id=current_user.tenant_id,
+        changed_by=current_user.user_id,
+        previous=previous_snapshot,
+        new=new_snapshot,
+        reason=payload.change_reason,
+    )
+
+    # Step 5 — flush: DB CHECK constraints enforce weight sums as the final safety net.
+    await session.flush()
+
+    # Step 6 — enqueue full-tenant recompute (fire-and-forget, after flush).
+    await _enqueue_recompute_all(current_user.tenant_id)
+
+    return TenantScoringConfigRead.model_validate(cfg)

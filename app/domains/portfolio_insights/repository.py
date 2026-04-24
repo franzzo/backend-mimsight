@@ -39,7 +39,6 @@ from app.domains.portfolio_insights.models import (
 )
 from app.domains.portfolio_insights.schemas import (
     ClusterRow,
-    PortfolioOverviewItem,
     ScoringPresetRead,
 )
 
@@ -231,7 +230,15 @@ async def write_scoring_config_history(
     new: dict,
     reason: str | None,
 ) -> None:
-    raise NotImplementedError
+    row = TenantScoringConfigHistory(
+        tenant_id=tenant_id,
+        changed_by=changed_by,
+        previous_snapshot=previous,
+        new_snapshot=new,
+        change_reason=reason,
+    )
+    session.add(row)
+    await session.flush()
 
 
 # ─── Reads (typed, never list[dict]) ─────────────────────────────────────────
@@ -480,12 +487,6 @@ async def get_cluster_rows_by_market_sector(
     ]
 
 
-async def get_portfolio_overview_rows(
-    session: AsyncSession, tenant_id: UUID,
-) -> list[PortfolioOverviewItem]:
-    raise NotImplementedError
-
-
 async def list_product_profiles(
     session: AsyncSession, product_id: UUID | None = None,
 ) -> list[ProductEmbeddednessProfile]:
@@ -666,8 +667,22 @@ async def get_insight_by_id(
 
 
 async def get_scoring_presets(session: AsyncSession) -> list[ScoringPreset]:
-    result = await session.execute(select(ScoringPreset))
+    result = await session.execute(
+        select(ScoringPreset).where(ScoringPreset.is_active.is_(True))
+    )
     return list(result.scalars().all())
+
+
+async def get_scoring_preset_by_code(
+    session: AsyncSession, preset_code: str,
+) -> ScoringPreset | None:
+    result = await session.execute(
+        select(ScoringPreset).where(
+            ScoringPreset.preset_code == preset_code,
+            ScoringPreset.is_active.is_(True),
+        )
+    )
+    return result.scalar_one_or_none()
 
 
 async def get_tenant_scoring_config(

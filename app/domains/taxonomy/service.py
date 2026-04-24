@@ -9,6 +9,7 @@ from app.core.security import CurrentUser
 from app.domains.taxonomy import repository as repo
 from app.domains.taxonomy.models import (
     TaxonomyCapability,
+    TaxonomyCategory,
     TaxonomyCriticality,
     TaxonomyDataType,
     TaxonomyDeliveryMethod,
@@ -16,12 +17,12 @@ from app.domains.taxonomy.models import (
     TaxonomyMarketSector,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
+    TaxonomyRatingLevel,
     TaxonomyRegion,
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUpdateFrequency,
     TaxonomyUsageContext,
-    TaxonomyCategory,
 )
 from app.domains.taxonomy.schemas import (
     TaxonomyCapabilityCreate,
@@ -782,3 +783,21 @@ async def update_capability(
         return obj
     await _guard_deactivation(session, "capabilities", obj, updates)
     return await repo.update_capability(session, obj, updates)
+
+
+# ─── Named wrappers for callers that must not import taxonomy models ──────────
+
+async def validate_usage_context_code(
+    session: AsyncSession,
+    code: str,
+    field_name: str = "usage_context",
+) -> None:
+    await validate_taxonomy_code(session, TaxonomyUsageContext, code, field_name)
+
+
+async def validate_rating_level_codes(
+    session: AsyncSession,
+    codes: list[str],
+    field_name: str,
+) -> None:
+    await validate_taxonomy_codes(session, TaxonomyRatingLevel, codes, field_name)
