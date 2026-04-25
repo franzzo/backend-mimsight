@@ -42,6 +42,7 @@ from app.domains.portfolio_insights.schemas import (
     ConcentrationResponse,
     DependencyMatrixResponse,
     InsightDismissRequest,
+    PortfolioOverviewItem,
     ProductEmbeddednessProfileCreate,
     ProductEmbeddednessProfileRead,
     ProductEmbeddednessProfileUpdate,
@@ -237,6 +238,17 @@ async def cluster_analysis(
 ) -> ClusterAnalysisResponse:
     """Vendor clusters grouped by segment or market_sector with overlap and spend."""
     return await service.get_cluster_analysis(session, current_user, grouping=grouping)
+
+
+# ─── Component 6: Portfolio Overview ─────────────────────────────────────────
+
+@router.get("/portfolio-overview", response_model=list[PortfolioOverviewItem])
+async def portfolio_overview(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> list[PortfolioOverviewItem]:
+    """Full vendor portfolio table: spend, share, contract count and category metadata."""
+    return await service.get_portfolio_overview(session, current_user)
 
 
 # ─── Component 7: Actionable Insights ────────────────────────────────────────

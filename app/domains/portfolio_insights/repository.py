@@ -1204,3 +1204,61 @@ async def get_vendor_risk_recompute_data(
         max_criticality_score=max_criticality_score,
         embeddedness_rollup_score=embeddedness_rollup,
     )
+
+
+# ─── Component 6: Portfolio Overview ─────────────────────────────────────────
+
+async def get_portfolio_overview_rows(
+    session: AsyncSession, tenant_id: UUID,
+) -> list["PortfolioOverviewItem"]:
+    """Return one row per vendor visible to tenant, ordered by spend descending."""
+    from app.domains.portfolio_insights.schemas import PortfolioOverviewItem
+
+    rows = await session.execute(
+        text("""
+            SELECT
+                v.vendor_id,
+                v.vendor_name,
+                v.vendor_type        AS category,
+                v.primary_segment,
+                v.market_sector      AS sector_served,
+                vrs.tenant_spend,
+                vrs.currency_code,
+                vrs.spend_share_pct,
+                COUNT(DISTINCT c.contract_id)      AS contract_count
+            FROM vendor_risk_scores vrs
+            JOIN vendors v
+                ON v.vendor_id = vrs.vendor_id
+               AND v.deleted_at IS NULL
+            LEFT JOIN contracts c
+                ON c.vendor_id = vrs.vendor_id
+               AND c.tenant_id = CAST(:tid AS uuid)
+               AND c.deleted_at IS NULL
+            WHERE vrs.tenant_id = CAST(:tid AS uuid)
+              AND vrs.deleted_at IS NULL
+            GROUP BY
+                v.vendor_id,
+                v.vendor_name,
+                v.vendor_type,
+                v.primary_segment,
+                v.market_sector,
+                vrs.tenant_spend,
+                vrs.currency_code,
+                vrs.spend_share_pct
+            ORDER BY vrs.tenant_spend DESC NULLS LAST
+        """).bindparams(tid=str(tenant_id))
+    )
+    return [
+        PortfolioOverviewItem(
+            vendor_id=UUID(str(r.vendor_id)),
+            vendor_name=r.vendor_name,
+            category=r.category,
+            primary_segment=r.primary_segment,
+            sector_served=r.sector_served,
+            tenant_spend=Decimal(str(r.tenant_spend)),
+            currency_code=r.currency_code,
+            spend_share_pct=Decimal(str(r.spend_share_pct)),
+            contract_count=int(r.contract_count),
+        )
+        for r in rows
+    ]

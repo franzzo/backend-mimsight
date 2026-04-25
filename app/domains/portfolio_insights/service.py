@@ -42,6 +42,7 @@ from app.domains.portfolio_insights.schemas import (
     DependencyMatrixBubble,
     DependencyMatrixResponse,
     InsightDismissRequest,
+    PortfolioOverviewItem,
     ProductEmbeddednessDriver,
     ProductEmbeddednessProfileCreate,
     ProductEmbeddednessProfileRead,
@@ -1146,3 +1147,13 @@ async def update_tenant_scoring_config(
     await _enqueue_recompute_all(current_user.tenant_id)
 
     return TenantScoringConfigRead.model_validate(cfg)
+
+
+# ─── Component 6: Portfolio Overview ─────────────────────────────────────────
+
+async def get_portfolio_overview(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list[PortfolioOverviewItem]:
+    """Return one row per vendor in the tenant's portfolio, ordered by spend descending."""
+    return await repository.get_portfolio_overview_rows(session, current_user.tenant_id)
