@@ -20,7 +20,6 @@ from app.domains.taxonomy.models import (
     TaxonomyCapability,
     TaxonomyCriticality,
     TaxonomyDeliveryMethod,
-    TaxonomyEmbeddedness,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomySegment,
@@ -444,10 +443,6 @@ async def create_product(
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyCriticality, data.product_criticality, "product_criticality"
         )
-    if data.embeddedness_indicators:
-        await taxonomy_service.validate_taxonomy_codes(
-            session, TaxonomyEmbeddedness, data.embeddedness_indicators, "embeddedness_indicators"
-        )
     product = VendorProduct(**data.model_dump())
     product = await repo.create_product(session, product)
     await write_audit_log(
@@ -484,10 +479,6 @@ async def update_product(
     if data.product_criticality is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyCriticality, data.product_criticality, "product_criticality"
-        )
-    if data.embeddedness_indicators is not None:
-        await taxonomy_service.validate_taxonomy_codes(
-            session, TaxonomyEmbeddedness, data.embeddedness_indicators, "embeddedness_indicators"
         )
     product = await repo.update_product(session, product, updates)
     await write_audit_log(
@@ -1436,12 +1427,3 @@ async def get_product_criticality(
         return None
     return product.product_criticality
 
-
-async def get_product_embeddedness(
-    session: AsyncSession, product_id: UUID
-) -> list[str] | None:
-    """Return the embeddedness_indicators field for a product. Cross-domain API."""
-    product = await repo.get_product_by_id(session, product_id)
-    if not product:
-        return None
-    return product.embeddedness_indicators

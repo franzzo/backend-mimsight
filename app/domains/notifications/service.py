@@ -366,7 +366,7 @@ async def _process_renewal_milestones(
         select(RenewalMilestone)
         .join(Contract, RenewalMilestone.contract_id == Contract.contract_id)
         .options(
-            selectinload(RenewalMilestone.contract).selectinload(Contract.vendor),
+            selectinload(RenewalMilestone.contract),
         )
         .where(
             RenewalMilestone.alert_status == MilestoneAlertStatus.PENDING,
@@ -461,7 +461,7 @@ async def _process_dormant_subscriptions(
     result = await session.execute(
         select(Subscription)
         .options(
-            selectinload(Subscription.contract).selectinload(Contract.vendor),
+            selectinload(Subscription.contract),
             selectinload(Subscription.product),
         )
         .where(

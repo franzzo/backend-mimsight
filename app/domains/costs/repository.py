@@ -111,7 +111,7 @@ async def get_subscriptions_with_seat_data(
             Subscription.licensed_seats > 0,
         )
         .options(
-            selectinload(Subscription.contract).selectinload(Contract.vendor),
+            selectinload(Subscription.contract),
             selectinload(Subscription.product),
         )
     )

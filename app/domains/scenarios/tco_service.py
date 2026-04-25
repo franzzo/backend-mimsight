@@ -229,17 +229,13 @@ async def compute_scenario_tco(
                 criticality = await vendor_service.get_product_criticality(
                     session, product_id
                 )
-                embeddedness = await vendor_service.get_product_embeddedness(
-                    session, product_id
-                )
-                risk_level = _transition_risk_level(criticality, embeddedness)
+                risk_level = _transition_risk_level(criticality, None)
                 transition_risks.append(TCOTransitionRisk(
                     action_id=action.action_id,
                     action_type=action_type_val,
                     product_criticality=criticality,
-                    embeddedness_indicators=embeddedness,
                     risk_level=risk_level,
-                    risk_notes=_transition_risk_notes(criticality, embeddedness),
+                    risk_notes=_transition_risk_notes(criticality, None),
                 ))
 
             # Accumulate
@@ -321,17 +317,13 @@ async def compute_scenario_tco(
                 criticality = await vendor_service.get_product_criticality(
                     session, product_id
                 )
-                embeddedness = await vendor_service.get_product_embeddedness(
-                    session, product_id
-                )
-                risk_level = _transition_risk_level(criticality, embeddedness)
+                risk_level = _transition_risk_level(criticality, None)
                 transition_risks.append(TCOTransitionRisk(
                     action_id=action.action_id,
                     action_type=action_type_val,
                     product_criticality=criticality,
-                    embeddedness_indicators=embeddedness,
                     risk_level=risk_level,
-                    risk_notes=_transition_risk_notes(criticality, embeddedness),
+                    risk_notes=_transition_risk_notes(criticality, None),
                 ))
 
         elif action.action_type == ScenarioActionType.REDUCE_SEATS:

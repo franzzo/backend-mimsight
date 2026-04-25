@@ -379,8 +379,6 @@ def extract_coverage_set(
         cov.data_type_id: cov.coverage_depth
         for cov in (product.datatype_coverages or [])
     }
-    # Phase 2B: Extract product criticality and embeddedness count
-    embeddedness = getattr(product, "embeddedness_indicators", None) or []
     return CoverageSet(
         subscription_id=subscription.subscription_id,
         product_id=subscription.product_id,
@@ -391,7 +389,7 @@ def extract_coverage_set(
         datatype_ids=datatype_ids,
         datatype_depths=datatype_depths,
         product_criticality=getattr(product, "product_criticality", None),
-        embeddedness_count=len(embeddedness),
+        embeddedness_count=0,
     )
 
 

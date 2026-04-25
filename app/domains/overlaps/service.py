@@ -473,19 +473,17 @@ async def get_overlap_detail(
     # Resolve the immediately prior computation for this product pair (Gap 3 fix)
     previous_overlap_id = await repo.get_previous_overlap_id(session, overlap_id)
 
-    # Phase 2B: Fetch product criticality and embeddedness via vendor_service
+    # Phase 2B: Fetch product criticality via vendor_service
     product_a_criticality = await vendor_service.get_product_criticality(
         session, overlap.product_a_id
     )
     product_b_criticality = await vendor_service.get_product_criticality(
         session, overlap.product_b_id
     )
-    product_a_embeddedness = await vendor_service.get_product_embeddedness(
-        session, overlap.product_a_id
-    )
-    product_b_embeddedness = await vendor_service.get_product_embeddedness(
-        session, overlap.product_b_id
-    )
+    # Embeddedness sourced from portfolio_insights (tenant_subscription_embeddedness).
+    # Not available at overlap-pair level — returned as None until caller enriches from PI service.
+    product_a_embeddedness = None
+    product_b_embeddedness = None
 
     # Phase 2B: Capability parity comparison between the two overlapping products
     capabilities_comparison = None

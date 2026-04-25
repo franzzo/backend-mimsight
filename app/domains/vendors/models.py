@@ -185,10 +185,6 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     product_criticality: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )
-    # Same ARRAY(String) pattern as delivery_method — enum validation at Pydantic layer.
-    embeddedness_indicators: Mapped[list[str] | None] = mapped_column(
-        ARRAY(String(50)), nullable=True,
-    )
     # Taxonomy Layer D (product-level) — data publication cadence.
     # FK enforced at DB layer: ON DELETE RESTRICT to taxonomy_update_frequencies.code.
     update_frequency: Mapped[str | None] = mapped_column(

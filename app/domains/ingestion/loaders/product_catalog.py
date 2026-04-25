@@ -35,8 +35,7 @@ async def load_product_catalog(
     INCREMENTAL_UPDATE mode:
       - Rows with existing_product_id IS None → INSERT new VendorProduct.
       - Rows with existing_product_id IS NOT None → UPDATE non-None fields only.
-        delivery_method, embeddedness_indicators, and is_active are omitted when
-        None to preserve existing DB values (supports partial update CSVs).
+        is_active is omitted when None to preserve existing DB values (supports partial update CSVs).
 
     Returns:
         {"products_created": int, "products_updated": int, "products_skipped": int}
@@ -64,8 +63,6 @@ async def load_product_catalog(
     for row in rows:
         if row.existing_product_id is None:
             # ── INSERT new VendorProduct ──────────────────────────────────────
-            embeddedness_stored = row.embeddedness_indicators or None
-
             product = VendorProduct(
                 vendor_id=row.vendor_id,
                 product_name=row.product_name,
@@ -78,7 +75,6 @@ async def load_product_catalog(
                 product_description=row.product_description,
                 target_user_group=row.target_user_group,
                 product_criticality=row.product_criticality,
-                embeddedness_indicators=embeddedness_stored,
                 product_subsegment=row.product_subsegment,
                 is_active=row.is_active if row.is_active is not None else True,
             )
@@ -102,10 +98,6 @@ async def load_product_catalog(
 
             # Always update required fields when present
             update["product_category"] = row.product_category
-
-            # Array/list fields — only include when not None (preserve DB value)
-            if row.embeddedness_indicators is not None:
-                update["embeddedness_indicators"] = row.embeddedness_indicators
 
             # Scalar optional fields — only include when not None
             if row.product_code is not None:

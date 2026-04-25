@@ -620,8 +620,9 @@ async def compute_risk_scores(
         )
         composite = round(composite, 2)
 
-        vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
-        vendor_logo_url = contract.vendor.logo_url if contract.vendor else None
+        vi = await vendor_service.get_vendor_identity(session, contract.vendor_id)
+        vendor_name = vi.vendor_name if vi else "Unknown"
+        vendor_logo_url = vi.logo_url if vi else None
 
         # Discount optimisation flag: true when current contract discount
         # is below the vendor's typical low-end discount range
@@ -745,7 +746,8 @@ async def get_calendar_contracts(
             + alternative_score * w_alternative,
             2,
         )
-        vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
+        vi = await vendor_service.get_vendor_identity(session, contract.vendor_id)
+        vendor_name = vi.vendor_name if vi else "Unknown"
 
         results.append(
             CalendarContractRead(
@@ -794,7 +796,8 @@ async def get_upcoming_contracts(
         sub_count = await repo.get_subscription_count_for_contract(
             session, contract.contract_id
         )
-        vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
+        vi = await vendor_service.get_vendor_identity(session, contract.vendor_id)
+        vendor_name = vi.vendor_name if vi else "Unknown"
 
         results.append(
             UpcomingContractRead(
@@ -855,7 +858,8 @@ async def get_escalation_tracking(
         renewal_count, avg_pct, max_pct = await repo.get_escalation_data_for_contract(
             session, contract.contract_id
         )
-        vendor_name = contract.vendor.vendor_name if contract.vendor else "Unknown"
+        vi = await vendor_service.get_vendor_identity(session, contract.vendor_id)
+        vendor_name = vi.vendor_name if vi else "Unknown"
 
         results.append(
             EscalationTrackingRead(

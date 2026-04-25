@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.domains.attestations.models import AttestationResponse  # cross-domain JOIN dependency
-from app.domains.contracts.models import Contract, Subscription
+from app.domains.contracts.models import Subscription
 from app.domains.usage.models import UsageRecord, UsageMetric
 from app.shared.enums import DataSource
 
@@ -137,7 +137,7 @@ async def get_subscriptions_approaching_dormancy(
     Returns a list of (subscription, period_end) tuples sorted by period_end ascending
     so the most urgent appear first.
     """
-    from app.domains.contracts.models import Contract, Subscription
+    from app.domains.contracts.models import Subscription
     from sqlalchemy.orm import selectinload
 
     today = date.today()
@@ -172,7 +172,7 @@ async def get_subscriptions_approaching_dormancy(
         )
         .options(
             selectinload(Subscription.product),
-            selectinload(Subscription.contract).selectinload(Contract.vendor),
+            selectinload(Subscription.contract),
         )
         .order_by(latest_sq.c.max_period_end.asc())
     )
@@ -275,7 +275,7 @@ async def get_dormant_subscriptions(
         # Eager load relationships to prevent N+1 queries
         .options(
             selectinload(Subscription.product),
-            selectinload(Subscription.contract).selectinload(Contract.vendor),
+            selectinload(Subscription.contract),
         )
     )
 
@@ -365,7 +365,7 @@ async def get_under_utilised_subscriptions(
         # Eager load relationships to prevent N+1 queries
         .options(
             selectinload(Subscription.product),
-            selectinload(Subscription.contract).selectinload(Contract.vendor),
+            selectinload(Subscription.contract),
         )
     )
 

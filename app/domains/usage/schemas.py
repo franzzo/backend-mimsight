@@ -75,7 +75,7 @@ class UtilisationSummaryRead(ReadBaseModel):
     is_stale: bool
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
-    embeddedness_indicators: list[str] | None = None
+    embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
     # Phase 5: Attestation source label for frontend display
     data_source_label: str | None = None  # "Attestation Survey" | "System Tracked" | "Manual Entry" | None
     # Gap 7: user-perceived criticality from attestation responses
@@ -101,7 +101,7 @@ class UnderUtilisedRead(ReadBaseModel):
     actual_users: int | None
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
-    embeddedness_indicators: list[str] | None = None
+    embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
     contract_reference: str | None = None
     pricing_model: str | None = None
 
@@ -121,7 +121,7 @@ class DormantSubscriptionRead(ReadBaseModel):
     licensed_seats: int | None
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
-    embeddedness_indicators: list[str] | None = None
+    embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
 
 
 # ─── MoM Usage Decline ───────────────────────────────────────────────────
@@ -140,7 +140,7 @@ class UsageDeclineAlertRead(ApiResponseModel):
     threshold_pct: int
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
-    embeddedness_indicators: list[str] | None = None
+    embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
 
 
 # ─── UsageMetric ────────────────────────────────────────────────────────────

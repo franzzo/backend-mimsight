@@ -225,7 +225,6 @@ async def get_active_subscriptions_with_coverage(
             Subscription.annual_cost,
             Subscription.currency_code,
             VendorProduct.product_criticality,
-            VendorProduct.embeddedness_indicators,
         )
         .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
         .where(
@@ -288,7 +287,6 @@ async def get_active_subscriptions_with_coverage(
     for row in sub_rows:
         pid = row.product_id
         dt_depths = datatype_map.get(pid, {})
-        embeddedness = row.embeddedness_indicators or []
         coverage_sets.append(CoverageSet(
             subscription_id=row.subscription_id,
             product_id=pid,
@@ -299,7 +297,7 @@ async def get_active_subscriptions_with_coverage(
             datatype_ids=frozenset(dt_depths.keys()),
             datatype_depths=dt_depths,
             product_criticality=row.product_criticality,
-            embeddedness_count=len(embeddedness),
+            embeddedness_count=0,
         ))
 
     return coverage_sets

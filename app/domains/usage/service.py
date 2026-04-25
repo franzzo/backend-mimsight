@@ -29,6 +29,7 @@ from app.domains.usage.schemas import (
     UsageMetricUpdate,
     UtilisationSummaryRead,
 )
+from app.domains.portfolio_insights import service as pi_service
 from app.domains.vendors import service as vendor_service
 from app.domains.vendors.schemas import VendorIdentityRef
 from app.core.cache import invalidate_dashboard
@@ -318,9 +319,10 @@ async def get_utilisation_summary(
         criticality = await vendor_service.get_product_criticality(
             session, product.product_id
         ) if product else None
-        embeddedness = await vendor_service.get_product_embeddedness(
-            session, product.product_id
+        embed = await pi_service.get_subscription_embeddedness(
+            session, sub.subscription_id, current_user
         ) if product else None
+        embeddedness_label = embed.embeddedness_label if embed else None
 
         # Phase 5: Derive data_source_label for frontend display
         data_source_label: str | None = None
@@ -357,7 +359,7 @@ async def get_utilisation_summary(
                 is_stale=is_stale,
                 delivery_method=delivery_method,
                 product_criticality=criticality,
-                embeddedness_indicators=embeddedness,
+                embeddedness_label=embeddedness_label,
                 data_source_label=data_source_label,
                 user_criticality=user_criticality,
                 criticality_divergence=criticality_divergence,
@@ -419,9 +421,10 @@ async def get_under_utilised(
         criticality = await vendor_service.get_product_criticality(
             session, product.product_id
         ) if product else None
-        embeddedness = await vendor_service.get_product_embeddedness(
-            session, product.product_id
+        embed = await pi_service.get_subscription_embeddedness(
+            session, sub.subscription_id, current_user
         ) if product else None
+        embeddedness_label = embed.embeddedness_label if embed else None
 
         results.append(
             UnderUtilisedRead(
@@ -439,7 +442,7 @@ async def get_under_utilised(
                 actual_users=sub.actual_users,
                 delivery_method=delivery_method,
                 product_criticality=criticality,
-                embeddedness_indicators=embeddedness,
+                embeddedness_label=embeddedness_label,
                 contract_reference=sub.contract.contract_reference if sub.contract else None,
                 pricing_model=product.pricing_model if product else None,
             )
@@ -505,9 +508,10 @@ async def get_dormant_subscriptions(
         criticality = await vendor_service.get_product_criticality(
             session, product.product_id
         ) if product else None
-        embeddedness = await vendor_service.get_product_embeddedness(
-            session, product.product_id
+        embed = await pi_service.get_subscription_embeddedness(
+            session, sub.subscription_id, current_user
         ) if product else None
+        embeddedness_label = embed.embeddedness_label if embed else None
 
         normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
         results.append(
@@ -523,7 +527,7 @@ async def get_dormant_subscriptions(
                 licensed_seats=sub.licensed_seats,
                 delivery_method=delivery_method,
                 product_criticality=criticality,
-                embeddedness_indicators=embeddedness,
+                embeddedness_label=embeddedness_label,
             )
         )
 
@@ -602,9 +606,10 @@ async def get_usage_decline_alerts(
 
             # Enrichment fields
             delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
-            embeddedness = await vendor_service.get_product_embeddedness(
-                session, product.product_id
+            embed = await pi_service.get_subscription_embeddedness(
+                session, sub_id, current_user
             ) if product else None
+            embeddedness_label = embed.embeddedness_label if embed else None
 
             results.append(
                 UsageDeclineAlertRead(
@@ -620,7 +625,7 @@ async def get_usage_decline_alerts(
                     threshold_pct=threshold_pct,
                     delivery_method=delivery_method,
                     product_criticality=criticality,
-                    embeddedness_indicators=embeddedness,
+                    embeddedness_label=embeddedness_label,
                 )
             )
 
