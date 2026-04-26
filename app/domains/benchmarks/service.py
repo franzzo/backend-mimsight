@@ -555,8 +555,8 @@ async def get_product_benchmark(
     if not aggregate:
         return None
     product_name_val, vendor_name_val, vendor_id_val = await repo.get_product_and_vendor_names(session, product_id)
-    base = BenchmarkAggregateRead.model_validate(aggregate)
-    return base.model_copy(update={
+    return BenchmarkAggregateRead.model_validate({
+        **aggregate.__dict__,
         "product_name": product_name_val,
         "vendor_name": vendor_name_val,
         "vendor_id": vendor_id_val,
@@ -659,8 +659,11 @@ async def get_my_contributions(
     results = []
     for c in contributions:
         product_name_val, vendor_name_val, _ = await repo.get_product_and_vendor_names(session, c.product_id)
-        base = BenchmarkContributionRead.model_validate(c)
-        results.append(base.model_copy(update={"product_name": product_name_val, "vendor_name": vendor_name_val}))
+        results.append(BenchmarkContributionRead.model_validate({
+            **c.__dict__,
+            "product_name": product_name_val,
+            "vendor_name": vendor_name_val,
+        }))
     return results
 
 
