@@ -43,12 +43,6 @@ from app.shared.models import (
     new_uuid,
     utcnow,
 )
-# Cross-domain imports — no circular import risk (vendors/tenants do not import contracts).
-# These relationships are intentionally retained because coverage_impact_service.py
-# uses selectinload(Subscription.product) to traverse coverage data without N+1 queries.
-# Removing them would require restructuring the entire cancellation impact analysis.
-from app.domains.vendors.models import VendorProduct  # noqa: E402
-from app.domains.tenants.models import BusinessUnit, UserAccount  # noqa: E402
 
 
 class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
@@ -147,6 +141,9 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     product_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
     )
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id"), nullable=False, index=True,
+    )
     business_unit_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("business_units.business_unit_id"), nullable=False, index=True,
     )
@@ -195,11 +192,6 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
 
     contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
-    # Cross-domain relationships intentionally retained: coverage_impact_service.py uses
-    # selectinload(Subscription.product).selectinload(VendorProduct.*_coverages) to avoid
-    # N+1 queries in cancellation impact analysis. Real runtime imports — no circular import.
-    product: Mapped[VendorProduct] = relationship(lazy="selectin")
-    business_unit: Mapped[BusinessUnit] = relationship(lazy="selectin")
     cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(
         back_populates="subscription", lazy="selectin",
     )
@@ -222,28 +214,6 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
             if level in dep_levels:
                 return level
         return None
-
-    @hybrid_property
-    def vendor_id(self) -> uuid.UUID:
-        """Denormalized vendor ID via product relationship."""
-        return self.product.vendor_id
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name via product relationship."""
-        if self.product and self.product.vendor:
-            return self.product.vendor.vendor_name
-        return None
-
-    @hybrid_property
-    def product_name(self) -> str | None:
-        """Denormalized product name."""
-        return self.product.product_name if self.product else None
-
-    @hybrid_property
-    def business_unit_name(self) -> str | None:
-        """Denormalized business unit name."""
-        return self.business_unit.unit_name if self.business_unit else None
 
     @hybrid_property
     def contract_reference(self) -> str | None:
@@ -544,13 +514,6 @@ class SubscriptionCostComponent(TimestampMixin, SoftDeleteMixin, TenantScopedMix
 
     subscription: Mapped["Subscription"] = relationship(lazy="selectin")
 
-    @hybrid_property
-    def subscription_product_name(self) -> str | None:
-        """Denormalized product name via subscription relationship."""
-        if self.subscription and self.subscription.product:
-            return self.subscription.product.product_name
-        return None
-
 
 # ─── SubscriptionDependency (Phase 4) ─────────────────────────────────────────
 
@@ -617,21 +580,3 @@ class SubscriptionDependency(SoftDeleteMixin, TenantScopedMixin, TimestampMixin,
     alternative_subscription: Mapped["Subscription"] = relationship(
         foreign_keys=[alternative_subscription_id], lazy="selectin",
     )
-    # Cross-domain relationships intentionally retained: coverage_impact_service.py reads
-    # business_unit_name via hybrid_property for mission-critical dependency reporting.
-    business_unit: Mapped[BusinessUnit] = relationship(
-        foreign_keys=[dependent_business_unit_id], lazy="selectin",
-    )
-    assessor: Mapped[UserAccount] = relationship(
-        foreign_keys=[assessed_by], lazy="selectin",
-    )
-
-    @hybrid_property
-    def business_unit_name(self) -> str | None:
-        """Denormalized business unit name."""
-        return self.business_unit.unit_name if self.business_unit else None
-
-    @hybrid_property
-    def assessor_name(self) -> str | None:
-        """Denormalized assessor full name."""
-        return self.assessor.full_name if self.assessor else None

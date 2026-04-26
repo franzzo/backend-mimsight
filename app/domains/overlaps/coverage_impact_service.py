@@ -9,14 +9,17 @@ from uuid import UUID
 
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.domains.contracts.models import Subscription, SubscriptionDependency
 from app.domains.vendors import service as vendor_service  # cross-domain service boundary
 from app.domains.vendors.models import (  # cross-domain JOIN dependency — repository-style queries only
     VendorProduct,
     ProductCapability,
+    ProductCommodityCoverage,
+    ProductGeographyCoverage,
+    ProductDatatypeCoverage,
 )
+from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
 from app.shared.reference_data import Commodity, DataType, Geography  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapDimension
 from app.domains.overlaps.schemas import (
@@ -65,7 +68,8 @@ async def compute_cancellation_impact(
         - coverage_loss_percentage: % of portfolio affected
     """
     # Step 1: Get subscription's product and coverage
-    subscription = await _get_subscription_with_coverage(session, subscription_id, tenant_id)
+    sub_data = await _get_subscription_with_coverage(session, subscription_id, tenant_id)
+    subscription = sub_data.subscription
 
     # Step 2: Get all other active subscriptions for tenant
     other_subscriptions = await _get_other_active_subscriptions(
@@ -81,12 +85,9 @@ async def compute_cancellation_impact(
     ctx = _ImpactContext(has_mc_dependency=len(dependencies) > 0)
 
     # Pre-fetch coverage item names in three batch queries (no N+1).
-    # The hybrid_properties commodity_name/geography_name/data_type_name were removed
-    # from the coverage ORM models (cross-domain relationship refactor); names are now
-    # fetched explicitly here and passed into the synchronous analyzer functions.
-    commodity_ids = {c.commodity_id for c in subscription.product.commodity_coverages}
-    geography_ids = {g.geography_id for g in subscription.product.geography_coverages}
-    data_type_ids = {d.data_type_id for d in subscription.product.datatype_coverages}
+    commodity_ids = {c.dimension_id for c in sub_data.commodity_coverages}
+    geography_ids = {g.dimension_id for g in sub_data.geography_coverages}
+    data_type_ids = {d.dimension_id for d in sub_data.datatype_coverages}
 
     commodity_name_map: dict[UUID, str] = {}
     if commodity_ids:
@@ -118,9 +119,9 @@ async def compute_cancellation_impact(
     coverage_items_maintained = []
 
     # Analyze commodities
-    for commodity in subscription.product.commodity_coverages:
-        item_name = commodity_name_map.get(commodity.commodity_id, "")
-        impact_item = _analyze_commodity_impact(commodity, item_name, other_subscriptions, ctx)
+    for coverage in sub_data.commodity_coverages:
+        item_name = commodity_name_map.get(coverage.dimension_id, "")
+        impact_item = _analyze_commodity_impact(coverage, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -129,9 +130,9 @@ async def compute_cancellation_impact(
         )
 
     # Analyze geographies
-    for geography in subscription.product.geography_coverages:
-        item_name = geography_name_map.get(geography.geography_id, "")
-        impact_item = _analyze_geography_impact(geography, item_name, other_subscriptions, ctx)
+    for coverage in sub_data.geography_coverages:
+        item_name = geography_name_map.get(coverage.dimension_id, "")
+        impact_item = _analyze_geography_impact(coverage, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -140,9 +141,9 @@ async def compute_cancellation_impact(
         )
 
     # Analyze datatypes (with depth consideration)
-    for datatype in subscription.product.datatype_coverages:
-        item_name = data_type_name_map.get(datatype.data_type_id, "")
-        impact_item = _analyze_datatype_impact(datatype, item_name, other_subscriptions, ctx)
+    for coverage in sub_data.datatype_coverages:
+        item_name = data_type_name_map.get(coverage.dimension_id, "")
+        impact_item = _analyze_datatype_impact(coverage, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -163,11 +164,18 @@ async def compute_cancellation_impact(
         else Decimal(0)
     )
 
-    _vendor_id = subscription.product.vendor_id
+    _vendor_id = subscription.vendor_id
     _vendor_identity = await vendor_service.get_vendor_identity(session, _vendor_id)
+
+    product_name_row = await session.execute(
+        select(VendorProduct.product_name)
+        .where(VendorProduct.product_id == subscription.product_id)
+    )
+    _product_name = product_name_row.scalar_one_or_none() or ""
+
     return CancellationImpactRead(
         subscription_id=subscription_id,
-        product_name=subscription.product.product_name,
+        product_name=_product_name,
         vendor_name=_vendor_identity.vendor_name if _vendor_identity else "",
         vendor_id=_vendor_id,
         coverage_items_lost=coverage_items_lost,
@@ -203,8 +211,9 @@ async def find_alternative_products(
         AlternativeProductsRead with ranked alternatives
     """
     # Step 1: Get current subscription coverage
-    subscription = await _get_subscription_with_coverage(session, subscription_id, tenant_id)
-    current_coverage = _extract_coverage_profile(subscription)
+    sub_data = await _get_subscription_with_coverage(session, subscription_id, tenant_id)
+    subscription = sub_data.subscription
+    current_coverage = _extract_coverage_profile(sub_data)
 
     # Step 2: Get all available products
     available_products = await _get_available_products(
@@ -303,9 +312,15 @@ async def find_alternative_products(
         )
     )
 
+    current_product_name_row = await session.execute(
+        select(VendorProduct.product_name)
+        .where(VendorProduct.product_id == subscription.product_id)
+    )
+    _current_product_name = current_product_name_row.scalar_one_or_none() or ""
+
     return AlternativeProductsRead(
         subscription_id=subscription_id,
-        current_product_name=subscription.product.product_name,
+        current_product_name=_current_product_name,
         alternatives=alternatives[:10],  # Top 10
         min_coverage_threshold=min_coverage_pct,
     )
@@ -331,41 +346,81 @@ class _ImpactContext:
 # ─── Helper Functions ──────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True, slots=True)
+class _CoverageItem:
+    """One coverage row for in-memory comparison (replaces ORM object graph traversal)."""
+    dimension_id: UUID
+    coverage_depth: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _SubscriptionCoverageData:
+    """Pre-fetched coverage data for one subscription, ready for the analysis loops."""
+    subscription: Subscription
+    commodity_coverages: list[_CoverageItem]
+    geography_coverages: list[_CoverageItem]
+    datatype_coverages: list[_CoverageItem]
+
+
+async def _fetch_coverage_for_subscription(
+    session: AsyncSession, product_id: UUID
+) -> tuple[list[_CoverageItem], list[_CoverageItem], list[_CoverageItem]]:
+    """Fetch commodity, geography, and datatype coverages for one product via SQL JOINs."""
+    commodity_rows = await session.execute(
+        select(ProductCommodityCoverage.commodity_id, ProductCommodityCoverage.coverage_depth)
+        .where(ProductCommodityCoverage.product_id == product_id)
+    )
+    geography_rows = await session.execute(
+        select(ProductGeographyCoverage.geography_id, ProductGeographyCoverage.coverage_depth)
+        .where(ProductGeographyCoverage.product_id == product_id)
+    )
+    datatype_rows = await session.execute(
+        select(ProductDatatypeCoverage.data_type_id, ProductDatatypeCoverage.coverage_depth)
+        .where(ProductDatatypeCoverage.product_id == product_id)
+    )
+    return (
+        [_CoverageItem(r.commodity_id, r.coverage_depth) for r in commodity_rows],
+        [_CoverageItem(r.geography_id, r.coverage_depth) for r in geography_rows],
+        [_CoverageItem(r.data_type_id, r.coverage_depth) for r in datatype_rows],
+    )
+
+
 async def _get_subscription_with_coverage(
     session: AsyncSession,
     subscription_id: UUID,
     tenant_id: UUID,
-) -> Subscription:
-    """Get subscription with product coverage relationships pre-loaded."""
-    stmt = (
+) -> _SubscriptionCoverageData:
+    """Get subscription with product coverage data via targeted SQL queries."""
+    result = await session.execute(
         select(Subscription)
         .where(
             Subscription.subscription_id == subscription_id,
             Subscription.tenant_id == tenant_id,
             Subscription.deleted_at.is_(None),
         )
-        .options(
-            selectinload(Subscription.product).selectinload(VendorProduct.commodity_coverages),
-            selectinload(Subscription.product).selectinload(VendorProduct.geography_coverages),
-            selectinload(Subscription.product).selectinload(VendorProduct.datatype_coverages),
-        )
     )
-    result = await session.execute(stmt)
     subscription = result.scalar_one_or_none()
-
     if not subscription:
         raise EntityNotFound("Subscription", subscription_id)
 
-    return subscription
+    commodities, geographies, datatypes = await _fetch_coverage_for_subscription(
+        session, subscription.product_id
+    )
+    return _SubscriptionCoverageData(
+        subscription=subscription,
+        commodity_coverages=commodities,
+        geography_coverages=geographies,
+        datatype_coverages=datatypes,
+    )
 
 
 async def _get_other_active_subscriptions(
     session: AsyncSession,
     tenant_id: UUID,
     exclude_subscription_id: UUID,
-) -> list[Subscription]:
-    """Get all other active subscriptions with coverage pre-loaded — prevents N+1."""
-    stmt = (
+) -> list[_SubscriptionCoverageData]:
+    """Get all other active subscriptions with coverage data — batch queries, no N+1."""
+    subs_result = await session.execute(
         select(Subscription)
         .where(
             Subscription.tenant_id == tenant_id,
@@ -373,111 +428,128 @@ async def _get_other_active_subscriptions(
             Subscription.subscription_status == SubscriptionStatus.ACTIVE,
             Subscription.deleted_at.is_(None),
         )
-        .options(
-            selectinload(Subscription.product).selectinload(VendorProduct.commodity_coverages),
-            selectinload(Subscription.product).selectinload(VendorProduct.geography_coverages),
-            selectinload(Subscription.product).selectinload(VendorProduct.datatype_coverages),
-        )
     )
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+    subs = list(subs_result.scalars().all())
+    if not subs:
+        return []
+
+    # Collect all product_ids and fetch coverage data in three batch queries.
+    product_ids = list({s.product_id for s in subs})
+
+    commodity_rows = await session.execute(
+        select(
+            ProductCommodityCoverage.product_id,
+            ProductCommodityCoverage.commodity_id,
+            ProductCommodityCoverage.coverage_depth,
+        )
+        .where(ProductCommodityCoverage.product_id.in_(product_ids))
+    )
+    geography_rows = await session.execute(
+        select(
+            ProductGeographyCoverage.product_id,
+            ProductGeographyCoverage.geography_id,
+            ProductGeographyCoverage.coverage_depth,
+        )
+        .where(ProductGeographyCoverage.product_id.in_(product_ids))
+    )
+    datatype_rows = await session.execute(
+        select(
+            ProductDatatypeCoverage.product_id,
+            ProductDatatypeCoverage.data_type_id,
+            ProductDatatypeCoverage.coverage_depth,
+        )
+        .where(ProductDatatypeCoverage.product_id.in_(product_ids))
+    )
+
+    # Build per-product coverage lookup maps.
+    commodity_map: dict[UUID, list[_CoverageItem]] = {}
+    for r in commodity_rows:
+        commodity_map.setdefault(r.product_id, []).append(
+            _CoverageItem(r.commodity_id, r.coverage_depth)
+        )
+    geography_map: dict[UUID, list[_CoverageItem]] = {}
+    for r in geography_rows:
+        geography_map.setdefault(r.product_id, []).append(
+            _CoverageItem(r.geography_id, r.coverage_depth)
+        )
+    datatype_map: dict[UUID, list[_CoverageItem]] = {}
+    for r in datatype_rows:
+        datatype_map.setdefault(r.product_id, []).append(
+            _CoverageItem(r.data_type_id, r.coverage_depth)
+        )
+
+    return [
+        _SubscriptionCoverageData(
+            subscription=s,
+            commodity_coverages=commodity_map.get(s.product_id, []),
+            geography_coverages=geography_map.get(s.product_id, []),
+            datatype_coverages=datatype_map.get(s.product_id, []),
+        )
+        for s in subs
+    ]
 
 
 def _analyze_commodity_impact(
-    commodity_coverage,
+    coverage: _CoverageItem,
     item_name: str,
-    other_subscriptions: list[Subscription],
+    other_subscriptions: list[_SubscriptionCoverageData],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
-    """Analyze commodity coverage impact.
-
-    Returns:
-        CoverageImpactItem with status: "COVERED" | "LOST"
-    """
-    covered_elsewhere = False
-
-    for sub in other_subscriptions:
-        for comm in sub.product.commodity_coverages:
-            if comm.commodity_id == commodity_coverage.commodity_id:
-                covered_elsewhere = True
-                break
-        if covered_elsewhere:
-            break
-
-    status = "COVERED" if covered_elsewhere else "LOST"
-
+    """Analyze commodity coverage impact — operates on plain _CoverageItem dataclasses."""
+    covered_elsewhere = any(
+        c.dimension_id == coverage.dimension_id
+        for other in other_subscriptions
+        for c in other.commodity_coverages
+    )
     return CoverageImpactItem(
         dimension=OverlapDimension.COMMODITY,
-        item_id=commodity_coverage.commodity_id,
+        item_id=coverage.dimension_id,
         item_name=item_name,
-        current_depth=commodity_coverage.coverage_depth
-        if commodity_coverage.coverage_depth
-        else None,
+        current_depth=coverage.coverage_depth or None,
         covered_elsewhere=covered_elsewhere,
         alternative_depth=None,
-        status=status,
+        status="COVERED" if covered_elsewhere else "LOST",
         is_mission_critical=ctx.has_mc_dependency,
     )
 
 
 def _analyze_geography_impact(
-    geography_coverage,
+    coverage: _CoverageItem,
     item_name: str,
-    other_subscriptions: list[Subscription],
+    other_subscriptions: list[_SubscriptionCoverageData],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
-    """Analyze geography coverage impact.
-
-    Returns:
-        CoverageImpactItem with status: "COVERED" | "LOST"
-    """
-    covered_elsewhere = False
-
-    for sub in other_subscriptions:
-        for geo in sub.product.geography_coverages:
-            if geo.geography_id == geography_coverage.geography_id:
-                covered_elsewhere = True
-                break
-        if covered_elsewhere:
-            break
-
-    status = "COVERED" if covered_elsewhere else "LOST"
-
+    """Analyze geography coverage impact — operates on plain _CoverageItem dataclasses."""
+    covered_elsewhere = any(
+        g.dimension_id == coverage.dimension_id
+        for other in other_subscriptions
+        for g in other.geography_coverages
+    )
     return CoverageImpactItem(
         dimension=OverlapDimension.GEOGRAPHY,
-        item_id=geography_coverage.geography_id,
+        item_id=coverage.dimension_id,
         item_name=item_name,
-        current_depth=geography_coverage.coverage_depth
-        if geography_coverage.coverage_depth
-        else None,
+        current_depth=coverage.coverage_depth or None,
         covered_elsewhere=covered_elsewhere,
         alternative_depth=None,
-        status=status,
+        status="COVERED" if covered_elsewhere else "LOST",
         is_mission_critical=ctx.has_mc_dependency,
     )
 
 
 def _analyze_datatype_impact(
-    datatype_coverage,
+    coverage: _CoverageItem,
     item_name: str,
-    other_subscriptions: list[Subscription],
+    other_subscriptions: list[_SubscriptionCoverageData],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
-    """Analyze datatype coverage impact with depth consideration.
-
-    Returns:
-        CoverageImpactItem with:
-        - status: "COVERED" | "DEGRADED" | "LOST"
-        - covered_elsewhere: bool
-        - alternative_depth: depth from best alternative
-    """
-    current_depth = datatype_coverage.coverage_depth
+    """Analyze datatype coverage impact with depth — operates on plain _CoverageItem dataclasses."""
     best_alternative_depth = None
     covered_elsewhere = False
 
-    for sub in other_subscriptions:
-        for dt in sub.product.datatype_coverages:
-            if dt.data_type_id == datatype_coverage.data_type_id:
+    for other in other_subscriptions:
+        for dt in other.datatype_coverages:
+            if dt.dimension_id == coverage.dimension_id:
                 covered_elsewhere = True
                 if best_alternative_depth is None or _depth_order(
                     dt.coverage_depth
@@ -486,18 +558,18 @@ def _analyze_datatype_impact(
 
     if not covered_elsewhere:
         status = "LOST"
-    elif _depth_order(best_alternative_depth) < _depth_order(current_depth):
+    elif _depth_order(best_alternative_depth) < _depth_order(coverage.coverage_depth):
         status = "DEGRADED"
     else:
         status = "COVERED"
 
     return CoverageImpactItem(
         dimension=OverlapDimension.DATATYPE,
-        item_id=datatype_coverage.data_type_id,
+        item_id=coverage.dimension_id,
         item_name=item_name,
-        current_depth=current_depth if current_depth else None,
+        current_depth=coverage.coverage_depth or None,
         covered_elsewhere=covered_elsewhere,
-        alternative_depth=best_alternative_depth if best_alternative_depth else None,
+        alternative_depth=best_alternative_depth or None,
         status=status,
         is_mission_critical=ctx.has_mc_dependency,
     )
@@ -508,23 +580,33 @@ async def _get_mission_critical_dependencies(
     subscription_id: UUID,
     tenant_id: UUID,
 ) -> list[dict]:
-    """Get all MISSION_CRITICAL dependencies for a subscription."""
-    stmt = select(SubscriptionDependency).where(
-        SubscriptionDependency.subscription_id == subscription_id,
-        SubscriptionDependency.tenant_id == tenant_id,
-        SubscriptionDependency.criticality == Criticality.MISSION_CRITICAL,
+    """Get all MISSION_CRITICAL dependencies with BU name via explicit JOIN."""
+    rows = await session.execute(
+        select(
+            SubscriptionDependency.dependency_type,
+            SubscriptionDependency.dependent_process,
+            SubscriptionDependency.regulatory_reference,
+            BusinessUnit.unit_name,
+        )
+        .select_from(SubscriptionDependency)
+        .outerjoin(
+            BusinessUnit,
+            BusinessUnit.business_unit_id == SubscriptionDependency.dependent_business_unit_id,
+        )
+        .where(
+            SubscriptionDependency.subscription_id == subscription_id,
+            SubscriptionDependency.tenant_id == tenant_id,
+            SubscriptionDependency.criticality == Criticality.MISSION_CRITICAL,
+        )
     )
-    result = await session.execute(stmt)
-    dependencies = result.scalars().all()
-
     return [
         {
-            "dependency_type": dep.dependency_type.value,
-            "dependent_process": dep.dependent_process,
-            "business_unit_name": dep.business_unit_name,
-            "regulatory_reference": dep.regulatory_reference,
+            "dependency_type": row.dependency_type.value,
+            "dependent_process": row.dependent_process,
+            "business_unit_name": row.unit_name,
+            "regulatory_reference": row.regulatory_reference,
         }
-        for dep in dependencies
+        for row in rows
     ]
 
 
@@ -557,16 +639,12 @@ def _depth_order(depth) -> int:
 # ─── Alternative Products Helper Functions ────────────────────────────────────
 
 
-def _extract_coverage_profile(subscription: Subscription) -> dict:
-    """Extract coverage profile from a subscription's product."""
+def _extract_coverage_profile(sub_data: _SubscriptionCoverageData) -> dict:
+    """Extract coverage profile from pre-fetched _SubscriptionCoverageData."""
     return {
-        "commodity_ids": {
-            c.commodity_id for c in subscription.product.commodity_coverages
-        },
-        "geography_ids": {
-            g.geography_id for g in subscription.product.geography_coverages
-        },
-        "datatype_ids": {d.data_type_id for d in subscription.product.datatype_coverages},
+        "commodity_ids": {c.dimension_id for c in sub_data.commodity_coverages},
+        "geography_ids": {g.dimension_id for g in sub_data.geography_coverages},
+        "datatype_ids": {d.dimension_id for d in sub_data.datatype_coverages},
     }
 
 

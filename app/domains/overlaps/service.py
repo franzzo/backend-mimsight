@@ -24,7 +24,6 @@ from app.domains.overlaps.engine import (
     OverlapWeights,
     classify_severity,
     compute_all_pairs,
-    extract_coverage_set,
 )
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
 from app.domains.overlaps.schemas import OverlapExcludeRequest

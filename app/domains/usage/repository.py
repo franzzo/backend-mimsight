@@ -9,12 +9,12 @@ from uuid import UUID
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import selectinload
 
 from app.domains.attestations.models import AttestationResponse  # cross-domain JOIN dependency
 from app.domains.contracts.models import Subscription, SubscriptionUserAssignment  # cross-domain JOIN dependency
 from app.domains.usage.models import UsageRecord, UsageMetric
-from app.domains.vendors.models import VendorProduct  # cross-domain JOIN dependency
+from app.domains.vendors.models import VendorProduct, ProductDeliveryMethod  # cross-domain JOIN dependency
 from app.shared.enums import DataSource
 
 USAGE_RECORD_SORT_COLUMNS = {
@@ -139,7 +139,6 @@ async def get_subscriptions_approaching_dormancy(
     so the most urgent appear first.
     """
     from app.domains.contracts.models import Subscription
-    from sqlalchemy.orm import selectinload
 
     today = date.today()
     year = today.year
@@ -172,7 +171,6 @@ async def get_subscriptions_approaching_dormancy(
             latest_sq.c.max_period_end <= warn_cutoff,
         )
         .options(
-            selectinload(Subscription.product),
             selectinload(Subscription.contract),
         )
         .order_by(latest_sq.c.max_period_end.asc())
@@ -273,9 +271,7 @@ async def get_dormant_subscriptions(
                 select(has_recent_usage.c.subscription_id)
             ),
         )
-        # Eager load relationships to prevent N+1 queries
         .options(
-            selectinload(Subscription.product),
             selectinload(Subscription.contract),
         )
     )
@@ -363,9 +359,7 @@ async def get_under_utilised_subscriptions(
             UsageRecord.utilisation_pct.is_not(None),
             UsageRecord.utilisation_pct < threshold_pct,
         )
-        # Eager load relationships to prevent N+1 queries
         .options(
-            selectinload(Subscription.product),
             selectinload(Subscription.contract),
         )
     )
@@ -524,3 +518,28 @@ async def get_usage_metric_cross_domain_names(
     if row is None:
         return {"product_name": None, "user_name": None}
     return {"product_name": row[0], "user_name": row[1]}
+
+
+
+async def get_delivery_methods_by_product_ids(
+    session: AsyncSession, product_ids: list[UUID]
+) -> dict[UUID, list[str]]:
+    """Return delivery method codes for a batch of products via explicit JOIN.
+
+    Returns {product_id: [delivery_method_code, ...]} — empty list when none exist.
+    Called by usage/service.py to replace removed Subscription.product.delivery_coverages
+    ORM traversal.
+    """
+    if not product_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            ProductDeliveryMethod.product_id,
+            ProductDeliveryMethod.delivery_method_code,
+        )
+        .where(ProductDeliveryMethod.product_id.in_(product_ids))
+    )
+    result: dict[UUID, list[str]] = {}
+    for row in rows:
+        result.setdefault(row.product_id, []).append(row.delivery_method_code)
+    return result

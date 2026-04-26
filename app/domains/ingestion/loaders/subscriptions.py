@@ -109,6 +109,7 @@ async def _create_subscription(
         tenant_id=tenant_id,
         contract_id=contract.contract_id,
         product_id=product_id,
+        vendor_id=contract.vendor_id,
         business_unit_id=bu_id,
         subscription_status=SubscriptionStatus.ACTIVE,
         licensed_seats=licensed_seats,

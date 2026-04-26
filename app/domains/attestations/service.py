@@ -843,10 +843,11 @@ async def get_cancel_signals(
         if sub is None:
             continue
 
+        sub_names = await contract_repo.get_subscription_cross_domain_names(session, sub_id)
         signals.append(CancelSignal(
             subscription_id=sub_id,
-            product_name=sub.product_name,
-            vendor_name=sub.vendor_name,
+            product_name=sub_names.get("product_name"),
+            vendor_name=sub_names.get("vendor_name"),
             vendor_id=sub.vendor_id,
             annual_cost=sub.annual_cost,
             cancel_count=cancel_count,

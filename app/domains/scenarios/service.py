@@ -612,7 +612,7 @@ async def create_action(
 
         # Guard: source and target vendor must differ — comparing by vendor_id (UUID),
         # not vendor_name, so the check is immune to name-drift and duplicate display names.
-        if sub.contract and sub.contract.vendor_id == data.target_vendor_id:
+        if sub.vendor_id == data.target_vendor_id:
             raise BusinessRuleViolation(
                 "CONSOLIDATE-VENDOR-SELF-REFERENCE",
                 "target_vendor_id must differ from the subscription's own vendor.",
@@ -627,10 +627,7 @@ async def create_action(
 
         # Verify the target subscription belongs to the declared target vendor
         if data.target_vendor_id is not None:
-            if (
-                not target_sub.contract
-                or target_sub.contract.vendor_id != data.target_vendor_id
-            ):
+            if target_sub.vendor_id != data.target_vendor_id:
                 raise BusinessRuleViolation(
                     "CONSOLIDATE-VENDOR-SUB-MISMATCH",
                     "target_subscription_id does not belong to target_vendor_id's vendor.",
@@ -765,7 +762,7 @@ async def update_action(
         from app.domains.contracts import repository as contract_repo
 
         source_sub = await contract_repo.get_subscription_by_id(session, action.subscription_id)
-        if source_sub and source_sub.contract and source_sub.contract.vendor_id == updates["target_vendor_id"]:
+        if source_sub and source_sub.vendor_id == updates["target_vendor_id"]:
             raise BusinessRuleViolation(
                 "CONSOLIDATE-VENDOR-SELF-REFERENCE",
                 "target_vendor_id must differ from the subscription's own vendor.",
@@ -785,10 +782,7 @@ async def update_action(
         # value already on the action).
         effective_vendor_id = updates.get("target_vendor_id", action.target_vendor_id)
         if effective_vendor_id is not None:
-            if (
-                not target_sub.contract
-                or target_sub.contract.vendor_id != effective_vendor_id
-            ):
+            if target_sub.vendor_id != effective_vendor_id:
                 raise BusinessRuleViolation(
                     "CONSOLIDATE-VENDOR-SUB-MISMATCH",
                     "target_subscription_id does not belong to target_vendor_id's vendor.",
@@ -889,9 +883,14 @@ async def get_suggestions(
     dormant_subs = await usage_repo.get_dormant_subscriptions(
         session, config.dormant_threshold_months, bu_ids=bu_ids
     )
+    from app.domains.contracts import repository as contract_repo
+    dormant_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in dormant_subs]
+    )
     for sub in dormant_subs:
-        product_name = sub.product_name or "Unknown"
-        vendor_name = sub.vendor_name or "Unknown"
+        _dn = dormant_names.get(sub.subscription_id, {})
+        product_name = _dn.get("product_name") or "Unknown"
+        vendor_name = _dn.get("vendor_name") or "Unknown"
         _vendor_id = sub.vendor_id
         suggestions.append(ScenarioSuggestion(
             action_type=ScenarioActionType.CANCEL_SUBSCRIPTION,
@@ -908,11 +907,15 @@ async def get_suggestions(
     under_utilised = await usage_repo.get_under_utilised_subscriptions(
         session, config.under_utilised_threshold_pct, bu_ids=bu_ids
     )
+    under_names = await contract_repo.get_subscription_names_batch(
+        session, [sub.subscription_id for sub, _ in under_utilised]
+    )
     for sub, usage_record in under_utilised:
         if not sub.licensed_seats or not sub.per_seat_cost:
             continue
-        product_name = sub.product_name or "Unknown"
-        vendor_name = sub.vendor_name or "Unknown"
+        _un = under_names.get(sub.subscription_id, {})
+        product_name = _un.get("product_name") or "Unknown"
+        vendor_name = _un.get("vendor_name") or "Unknown"
         _vendor_id = sub.vendor_id
         actual = sub.actual_users or 0
         adjusted_savings, volume_warning = compute_seat_reduction_savings(
@@ -984,6 +987,9 @@ async def get_suggestions(
 
     # 4. High cost-premium subscriptions -> suggest seat reduction
     seat_subs = await cost_repo.get_subscriptions_with_seat_data(session, bu_ids=bu_ids)
+    seat_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in seat_subs]
+    )
     for sub in seat_subs:
         if not sub.actual_users or sub.actual_users <= 0:
             continue
@@ -1003,8 +1009,9 @@ async def get_suggestions(
         if premium_pct <= 50:
             continue
 
-        product_name = sub.product_name or "Unknown"
-        vendor_name = sub.vendor_name or "Unknown"
+        _sn = seat_names.get(sub.subscription_id, {})
+        product_name = _sn.get("product_name") or "Unknown"
+        vendor_name = _sn.get("vendor_name") or "Unknown"
         _vendor_id = sub.vendor_id
         excess_seats = sub.licensed_seats - sub.actual_users
         adjusted_savings, volume_warning = compute_seat_reduction_savings(

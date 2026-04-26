@@ -276,6 +276,11 @@ async def get_utilisation_summary(
     all_sub_ids = [sub.subscription_id for sub, _ in rows]
     user_criticality_map = await repo.get_dominant_criticality_per_subscription(session, all_sub_ids)
 
+    from app.domains.contracts import repository as contract_repo
+    util_sub_names = await contract_repo.get_subscription_names_batch(session, all_sub_ids)
+    all_product_ids = list({sub.product_id for sub, _ in rows})
+    util_delivery_map = await repo.get_delivery_methods_by_product_ids(session, all_product_ids)
+
     vendor_name_cache: dict[UUID, str] = {}
     summaries: list[UtilisationSummaryRead] = []
     for sub, usage in rows:
@@ -307,22 +312,16 @@ async def get_utilisation_summary(
         elif (datetime.now(timezone.utc) - latest_date).days > STALENESS_THRESHOLD_DAYS:
             is_stale = True
 
-        # Resolve names via vendor_service (coupling fix)
-        product = sub.product
-        product_name = product.product_name if product else "Unknown"
-        vendor_name = await _resolve_vendor_name(
-            session, product.vendor_id, vendor_name_cache
-        ) if product else "Unknown"
-        bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+        _unames = util_sub_names.get(sub.subscription_id, {})
+        product_name = _unames.get("product_name") or "Unknown"
+        vendor_name = await _resolve_vendor_name(session, sub.vendor_id, vendor_name_cache)
+        bu_name = _unames.get("business_unit_name") or "Unknown"
 
-        # Product enrichment fields (one-hop to direct FK target)
-        delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
-        criticality = await vendor_service.get_product_criticality(
-            session, product.product_id
-        ) if product else None
+        delivery_method = util_delivery_map.get(sub.product_id)
+        criticality = await vendor_service.get_product_criticality(session, sub.product_id)
         embed = await pi_service.get_subscription_embeddedness(
             session, sub.subscription_id, current_user
-        ) if product else None
+        )
         embeddedness_label = embed.embeddedness_label if embed else None
 
         # Phase 5: Derive data_source_label for frontend display
@@ -399,6 +398,12 @@ async def get_under_utilised(
         rate = fx_map.get(currency_code, Decimal("1"))
         return (amount * rate).quantize(Decimal("0.01"))
 
+    under_sub_ids = [sub.subscription_id for sub, _ in rows]
+    from app.domains.contracts import repository as contract_repo
+    under_sub_names = await contract_repo.get_subscription_names_batch(session, under_sub_ids)
+    under_product_ids = list({sub.product_id for sub, _ in rows})
+    under_delivery_map = await repo.get_delivery_methods_by_product_ids(session, under_product_ids)
+
     vendor_ref_cache: dict[UUID, VendorIdentityRef | None] = {}
     results: list[UnderUtilisedRead] = []
     for sub, usage in rows:
@@ -409,22 +414,18 @@ async def get_under_utilised(
         )
         waste_cost = waste_cost.quantize(Decimal("0.01"))
 
-        product = sub.product
-        product_name = product.product_name if product else "Unknown"
-        vendor_ref = await _resolve_vendor_ref(
-            session, product.vendor_id, vendor_ref_cache
-        ) if product else None
+        _un = under_sub_names.get(sub.subscription_id, {})
+        product_name = _un.get("product_name") or "Unknown"
+        vendor_ref = await _resolve_vendor_ref(session, sub.vendor_id, vendor_ref_cache)
         vendor_name = vendor_ref.vendor_name if vendor_ref else "Unknown"
         vendor_logo_url = vendor_ref.logo_url if vendor_ref else None
-        bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+        bu_name = _un.get("business_unit_name") or "Unknown"
 
-        delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
-        criticality = await vendor_service.get_product_criticality(
-            session, product.product_id
-        ) if product else None
+        delivery_method = under_delivery_map.get(sub.product_id)
+        criticality = await vendor_service.get_product_criticality(session, sub.product_id)
         embed = await pi_service.get_subscription_embeddedness(
             session, sub.subscription_id, current_user
-        ) if product else None
+        )
         embeddedness_label = embed.embeddedness_label if embed else None
 
         results.append(
@@ -445,7 +446,7 @@ async def get_under_utilised(
                 product_criticality=criticality,
                 embeddedness_label=embeddedness_label,
                 contract_reference=sub.contract.contract_reference if sub.contract else None,
-                pricing_model=product.pricing_model if product else None,
+                pricing_model=None,
             )
         )
 
@@ -481,6 +482,13 @@ async def get_dormant_subscriptions(
         rate = fx_map.get(currency_code, Decimal("1"))
         return (amount * rate).quantize(Decimal("0.01"))
 
+    from app.domains.contracts import repository as contract_repo
+    dorm_sub_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in dormant_subs]
+    )
+    dorm_product_ids = list({s.product_id for s in dormant_subs})
+    dorm_delivery_map = await repo.get_delivery_methods_by_product_ids(session, dorm_product_ids)
+
     vendor_name_cache: dict[UUID, str] = {}
     results: list[DormantSubscriptionRead] = []
     for sub in dormant_subs:
@@ -498,20 +506,16 @@ async def get_dormant_subscriptions(
             delta = date.today() - sub.start_date
             months_dormant = max(delta.days // 30, dormant_months)
 
-        product = sub.product
-        product_name = product.product_name if product else "Unknown"
-        vendor_name = await _resolve_vendor_name(
-            session, product.vendor_id, vendor_name_cache
-        ) if product else "Unknown"
-        bu_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+        _dn = dorm_sub_names.get(sub.subscription_id, {})
+        product_name = _dn.get("product_name") or "Unknown"
+        vendor_name = await _resolve_vendor_name(session, sub.vendor_id, vendor_name_cache)
+        bu_name = _dn.get("business_unit_name") or "Unknown"
 
-        delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
-        criticality = await vendor_service.get_product_criticality(
-            session, product.product_id
-        ) if product else None
+        delivery_method = dorm_delivery_map.get(sub.product_id)
+        criticality = await vendor_service.get_product_criticality(session, sub.product_id)
         embed = await pi_service.get_subscription_embeddedness(
             session, sub.subscription_id, current_user
-        ) if product else None
+        )
         embeddedness_label = embed.embeddedness_label if embed else None
 
         normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
@@ -573,12 +577,10 @@ async def get_usage_decline_alerts(
         if not subscription:
             continue
 
-        product = subscription.product
-
         # Tier 1a: tighter threshold for CRITICAL products
         criticality = await vendor_service.get_product_criticality(
-            session, product.product_id
-        ) if product else None
+            session, subscription.product_id
+        )
         if criticality == "CRITICAL":
             threshold_pct = int(
                 (Decimal(base_threshold_pct) * CRITICAL_DECLINE_MULTIPLIER)
@@ -595,21 +597,23 @@ async def get_usage_decline_alerts(
                 Decimal("0.01")
             )
 
-            # Resolve names via vendor_service (coupling fix)
-            product_name = product.product_name if product else "Unknown"
-            vendor_name = await _resolve_vendor_name(
-                session, product.vendor_id, vendor_name_cache
-            ) if product else "Unknown"
-            bu_name = (
-                subscription.business_unit.unit_name
-                if subscription.business_unit else "Unknown"
+            from app.domains.contracts import repository as contract_repo
+            decline_names = await contract_repo.get_subscription_cross_domain_names(
+                session, sub_id
             )
+            product_name = decline_names.get("product_name") or "Unknown"
+            vendor_name = await _resolve_vendor_name(
+                session, subscription.vendor_id, vendor_name_cache
+            )
+            bu_name = decline_names.get("business_unit_name") or "Unknown"
 
-            # Enrichment fields
-            delivery_method = [dm.delivery_method_code for dm in product.delivery_coverages] if product else None
+            decline_delivery = await repo.get_delivery_methods_by_product_ids(
+                session, [subscription.product_id]
+            )
+            delivery_method = decline_delivery.get(subscription.product_id)
             embed = await pi_service.get_subscription_embeddedness(
                 session, sub_id, current_user
-            ) if product else None
+            )
             embeddedness_label = embed.embeddedness_label if embed else None
 
             results.append(

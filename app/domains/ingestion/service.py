@@ -470,7 +470,7 @@ async def get_or_detect_duplicates(
                     Contract.deleted_at.is_(None),
                 ),
             )
-            # Eager load contract to avoid N+1 when accessing sub.contract.vendor_id
+            # Eager load contract for contract_reference access via same-domain hybrid_property
             .options(selectinload(Subscription.contract))
         )
         existing_subs = result.scalars().all()
@@ -478,7 +478,7 @@ async def get_or_detect_duplicates(
         # Build lookup map: (vendor_id, product_id, bu_id) -> [subscriptions]
         sub_lookup: dict[tuple[UUID, UUID, UUID], list[Subscription]] = {}
         for sub in existing_subs:
-            key = (sub.contract.vendor_id, sub.product_id, sub.business_unit_id)
+            key = (sub.vendor_id, sub.product_id, sub.business_unit_id)
             if key not in sub_lookup:
                 sub_lookup[key] = []
             sub_lookup[key].append(sub)

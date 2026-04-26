@@ -362,6 +362,10 @@ async def sync_campaign_to_usage(
         if sub is not None:
             sub_cache[sub_id] = sub
 
+    sub_names_cache = await contract_repo.get_subscription_names_batch(
+        session, list(sub_cache.keys())
+    )
+
     usage_records_to_create = build_usage_records(campaign, summaries, sub_cache)
 
     # Build a lookup by subscription_id for O(1) access
@@ -386,7 +390,7 @@ async def sync_campaign_to_usage(
         sub_id = record_data.subscription_id
         summary = summaries[sub_id]
         subscription = sub_cache.get(sub_id)
-        product_name = subscription.product_name if subscription else None
+        product_name = sub_names_cache.get(sub_id, {}).get("product_name") if subscription else None
 
         # Idempotency check: look for an existing record for this campaign + subscription
         existing = await usage_repo.find_usage_record_by_source(
@@ -467,7 +471,7 @@ async def sync_campaign_to_usage(
         details.append(
             UsageSyncDetail(
                 subscription_id=sub_id,
-                product_name=subscription.product_name if subscription else None,
+                product_name=sub_names_cache.get(sub_id, {}).get("product_name") if subscription else None,
                 active_users=0,
                 total_respondents=summary.total_respondents,
                 utilisation_pct=None,
@@ -566,7 +570,7 @@ async def sync_campaign_to_usage(
                     session,
                     tenant_id=current_user.tenant_id,
                     subscription_id=sub_id,
-                    product_name=subscription.product_name or "Unknown",
+                    product_name=sub_names_cache.get(sub_id, {}).get("product_name") or "Unknown",
                     annual_cost=subscription.annual_cost,
                     cancel_pct=cancel_pct,
                     contract_owner_id=subscription.internal_owner_id,
@@ -586,7 +590,7 @@ async def sync_campaign_to_usage(
                     session,
                     tenant_id=current_user.tenant_id,
                     subscription_id=sub_id,
-                    product_name=subscription.product_name or "Unknown",
+                    product_name=sub_names_cache.get(sub_id, {}).get("product_name") or "Unknown",
                     annual_cost=subscription.annual_cost,
                     not_notice_pct=not_notice_pct,
                     would_not_notice_count=summary.would_not_notice_count,

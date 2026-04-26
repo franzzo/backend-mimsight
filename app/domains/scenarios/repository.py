@@ -9,7 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, selectinload
+from sqlalchemy.orm import aliased
 
 from app.domains.contracts.models import Contract, Subscription  # cross-domain JOIN dependency
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency

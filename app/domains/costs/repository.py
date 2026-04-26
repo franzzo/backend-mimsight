@@ -97,11 +97,7 @@ async def get_subscriptions_with_seat_data(
     *,
     bu_ids: list[UUID] | None = None,
 ) -> list[Subscription]:
-    """Return active subscriptions where licensed_seats > 0 (for per-user cost analysis).
-
-    Eager-loads contract.vendor and product so the scenarios service can access
-    sub.contract.vendor_name and sub.product_name without N+1 queries.
-    """
+    """Return active subscriptions where licensed_seats > 0 (for per-user cost analysis)."""
     q = (
         select(Subscription)
         .where(
@@ -112,7 +108,6 @@ async def get_subscriptions_with_seat_data(
         )
         .options(
             selectinload(Subscription.contract),
-            selectinload(Subscription.product),
         )
     )
 

@@ -375,6 +375,13 @@ async def _process_renewal_milestones(
     )
     milestones = list(result.scalars().all())
 
+    from app.domains.contracts import repository as contract_repo
+    milestone_vendor_names: dict = {}
+    for m in milestones:
+        if m.contract_id not in milestone_vendor_names:
+            cross = await contract_repo.get_contract_cross_domain_names(session, m.contract_id)
+            milestone_vendor_names[m.contract_id] = cross.get("vendor_name") or "Unknown"
+
     created = 0
     for milestone in milestones:
         contract = milestone.contract
@@ -408,7 +415,7 @@ async def _process_renewal_milestones(
 
         channel, digest_schedule = _determine_channel(priority)
 
-        vendor_name = contract.vendor_name
+        vendor_name = milestone_vendor_names.get(milestone.contract_id, "Unknown")
         notification = await create_notification_if_not_exists(
             session,
             tenant_id=tenant_id,
@@ -460,10 +467,7 @@ async def _process_dormant_subscriptions(
 
     result = await session.execute(
         select(Subscription)
-        .options(
-            selectinload(Subscription.contract),
-            selectinload(Subscription.product),
-        )
+        .options(selectinload(Subscription.contract))
         .where(
             Subscription.deleted_at.is_(None),
             Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
@@ -475,11 +479,17 @@ async def _process_dormant_subscriptions(
     )
     dormant_subs = list(result.scalars().all())
 
+    from app.domains.contracts import repository as contract_repo
+    dormant_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in dormant_subs]
+    )
+
     created = 0
     for sub in dormant_subs:
         contract = sub.contract
-        vendor_name = contract.vendor_name
-        product_name = sub.product.product_name if sub.product else "Unknown"
+        _dn = dormant_names.get(sub.subscription_id, {})
+        vendor_name = _dn.get("vendor_name") or "Unknown"
+        product_name = _dn.get("product_name") or "Unknown"
 
         notification = await create_notification_if_not_exists(
             session,
@@ -550,13 +560,10 @@ async def _process_usage_decline(
             Decimal("0.01")
         )
 
-        # Fetch subscription with eagerly loaded product/vendor/contract
+        # Fetch subscription and cross-domain names via explicit JOIN
         result = await session.execute(
             select(Subscription)
-            .options(
-                selectinload(Subscription.product).selectinload("vendor"),
-                selectinload(Subscription.contract),
-            )
+            .options(selectinload(Subscription.contract))
             .where(
                 Subscription.subscription_id == sub_id,
                 Subscription.deleted_at.is_(None),
@@ -566,8 +573,10 @@ async def _process_usage_decline(
         if not subscription:
             continue
 
-        product_name = subscription.product_name or "Unknown"
-        vendor_name = subscription.vendor_name or "Unknown"
+        from app.domains.contracts import repository as contract_repo
+        sub_names = await contract_repo.get_subscription_cross_domain_names(session, sub_id)
+        product_name = sub_names.get("product_name") or "Unknown"
+        vendor_name = sub_names.get("vendor_name") or "Unknown"
 
         priority = classify_priority(NotificationType.USAGE_DECLINE)
         channel, digest_schedule = _determine_channel(priority)
@@ -1180,6 +1189,11 @@ async def _process_pre_dormancy_warnings(
     if not approaching:
         return 0
 
+    from app.domains.contracts import repository as contract_repo
+    approaching_names = await contract_repo.get_subscription_names_batch(
+        session, [sub.subscription_id for sub, _ in approaching]
+    )
+
     priority = classify_priority(NotificationType.PRE_DORMANCY_WARNING)
     channel, digest_schedule = _determine_channel(priority)
 
@@ -1202,9 +1216,9 @@ async def _process_pre_dormancy_warnings(
 
     created = 0
     for sub, period_end in approaching:
-        contract = sub.contract
-        vendor_name = contract.vendor_name if contract else "Unknown"
-        product_name = sub.product.product_name if sub.product else "Unknown"
+        _an = approaching_names.get(sub.subscription_id, {})
+        vendor_name = _an.get("vendor_name") or "Unknown"
+        product_name = _an.get("product_name") or "Unknown"
 
         # period_end is a past date (the subscription's latest usage evidence date).
         # The subscription goes dormant when today's rolling cutoff (today - N months)

@@ -108,6 +108,11 @@ async def get_cost_summary(
     # Fetch all active subscriptions and normalise each ONCE
     all_subs = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
 
+    from app.domains.contracts import repository as contract_repo
+    sub_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in all_subs]
+    )
+
     # Pre-compute normalised costs to avoid calling normalise_cost() twice per sub.
     # R-CST-01: Exclude subscriptions that fail FX conversion from the normalised
     # aggregates — NEVER silently mix unconverted amounts with normalised amounts.
@@ -135,8 +140,8 @@ async def get_cost_summary(
     for sub in all_subs:
         if sub.subscription_id not in normalised_costs:
             continue
-        vendor_id = sub.contract.vendor_id if sub.contract else None
-        vendor_name = sub.vendor_name or "Unknown"
+        vendor_id = sub.vendor_id
+        vendor_name = sub_names.get(sub.subscription_id, {}).get("vendor_name") or "Unknown"
         cost_for_agg = normalised_costs[sub.subscription_id]
 
         if vendor_id not in vendor_agg:
@@ -191,9 +196,8 @@ async def get_cost_summary(
     for sub in all_subs:
         if sub.subscription_id not in normalised_costs:
             continue
-        bu = sub.business_unit
-        bu_id = bu.business_unit_id if bu else None
-        bu_name = bu.unit_name if bu else "Unknown"
+        bu_id = sub.business_unit_id
+        bu_name = sub_names.get(sub.subscription_id, {}).get("business_unit_name") or "Unknown"
         cost_for_agg = normalised_costs[sub.subscription_id]
 
         if bu_id not in bu_agg:
@@ -282,11 +286,16 @@ async def get_per_user_costs(
     subscriptions = await repo.get_subscriptions_with_seat_data(session, bu_ids=bu_ids)
     results: list[PerUserCostRead] = []
 
+    from app.domains.contracts import repository as contract_repo
+    seat_sub_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in subscriptions]
+    )
+
     for sub in subscriptions:
-        # Product and vendor names via hybrid properties / eagerly-loaded relationships
-        product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = sub.vendor_name or "Unknown"
-        business_unit_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+        _names = seat_sub_names.get(sub.subscription_id, {})
+        product_name = _names.get("product_name") or "Unknown"
+        vendor_name = _names.get("vendor_name") or "Unknown"
+        business_unit_name = _names.get("business_unit_name") or "Unknown"
 
         cost_per_licensed_seat = (sub.annual_cost / Decimal(sub.licensed_seats)).quantize(
             Decimal("0.01")
@@ -312,7 +321,7 @@ async def get_per_user_costs(
         results.append(
             PerUserCostRead(
                 subscription_id=sub.subscription_id,
-                vendor_id=sub.contract.vendor_id if sub.contract else None,
+                vendor_id=sub.vendor_id,
                 product_name=product_name,
                 vendor_name=vendor_name,
                 business_unit_name=business_unit_name,
@@ -350,6 +359,11 @@ async def get_normalised_costs(
 
     subscriptions = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
 
+    from app.domains.contracts import repository as contract_repo
+    norm_sub_names = await contract_repo.get_subscription_names_batch(
+        session, [s.subscription_id for s in subscriptions]
+    )
+
     # First pass: normalise all costs and calculate total
     normalised_items = []
     total_normalised = Decimal("0")
@@ -357,9 +371,10 @@ async def get_normalised_costs(
     unconverted_currencies: set[str] = set()
 
     for sub in subscriptions:
-        product_name = sub.product.product_name if sub.product else "Unknown"
-        vendor_name = sub.vendor_name or "Unknown"
-        business_unit_name = sub.business_unit.unit_name if sub.business_unit else "Unknown"
+        _names = norm_sub_names.get(sub.subscription_id, {})
+        product_name = _names.get("product_name") or "Unknown"
+        vendor_name = _names.get("vendor_name") or "Unknown"
+        business_unit_name = _names.get("business_unit_name") or "Unknown"
 
         normalised_cost, fx_rate, rate_source = await normalise_cost(
             session,
@@ -372,7 +387,7 @@ async def get_normalised_costs(
         if normalised_cost is not None:
             normalised_items.append({
                 "subscription_id": sub.subscription_id,
-                "vendor_id": sub.contract.vendor_id if sub.contract else None,
+                "vendor_id": sub.vendor_id,
                 "product_name": product_name,
                 "vendor_name": vendor_name,
                 "business_unit_name": business_unit_name,
@@ -701,7 +716,7 @@ async def forecast_subscription_cost(
         raise EntityNotFound("Subscription", subscription_id)
 
     contract = sub.contract
-    vendor_id = sub.contract.vendor_id if sub.contract else None
+    vendor_id = sub.vendor_id
 
     # Fetch vendor uplift band for calibration context
     vendor_uplift_low: Decimal | None = None
@@ -714,13 +729,15 @@ async def forecast_subscription_cost(
             vendor_uplift_low = procurement_intel.typical_annual_uplift_low
             vendor_uplift_high = procurement_intel.typical_annual_uplift_high
 
+    esc_sub_names = await contract_repo.get_subscription_cross_domain_names(session, subscription_id)
+
     if not contract:
         norm_cost, rate = _normalise_cost(sub.annual_cost, sub.currency_code, reporting_currency, fx_map)
         return {
             "subscription_id": subscription_id,
             "vendor_id": vendor_id,
-            "product_name": sub.product.product_name if sub.product else "Unknown",
-            "vendor_name": sub.vendor_name or "Unknown",
+            "product_name": esc_sub_names.get("product_name") or "Unknown",
+            "vendor_name": esc_sub_names.get("vendor_name") or "Unknown",
             "current_annual_cost": sub.annual_cost,
             "currency_code": sub.currency_code,
             "reporting_currency": reporting_currency,
@@ -753,8 +770,8 @@ async def forecast_subscription_cost(
         return {
             "subscription_id": subscription_id,
             "vendor_id": vendor_id,
-            "product_name": sub.product.product_name if sub.product else "Unknown",
-            "vendor_name": sub.vendor_name or "Unknown",
+            "product_name": esc_sub_names.get("product_name") or "Unknown",
+            "vendor_name": esc_sub_names.get("vendor_name") or "Unknown",
             "current_annual_cost": sub.annual_cost,
             "currency_code": sub.currency_code,
             "reporting_currency": reporting_currency,
@@ -801,8 +818,8 @@ async def forecast_subscription_cost(
     return {
         "subscription_id": subscription_id,
         "vendor_id": vendor_id,
-        "product_name": sub.product.product_name if sub.product else "Unknown",
-        "vendor_name": sub.vendor_name or "Unknown",
+        "product_name": esc_sub_names.get("product_name") or "Unknown",
+        "vendor_name": esc_sub_names.get("vendor_name") or "Unknown",
         "current_annual_cost": sub.annual_cost,
         "currency_code": sub.currency_code,
         "reporting_currency": reporting_currency,
@@ -907,12 +924,13 @@ async def forecast_contract_cost(
         current_total += forecast["current_annual_cost"]
         projected_total += forecast["projected_cost"]
 
+    contract_names = await contract_repo.get_contract_cross_domain_names(session, contract_id)
     norm_cost, rate = _normalise_cost(projected_total, contract.currency_code, reporting_currency, fx_map)
     return {
         "contract_id": contract_id,
         "vendor_id": contract.vendor_id,
         "contract_reference": contract.contract_reference,
-        "vendor_name": contract.vendor_name,
+        "vendor_name": contract_names.get("vendor_name"),
         "target_year": target_year,
         "current_total_cost": current_total,
         "projected_total_cost": projected_total,
@@ -995,6 +1013,7 @@ async def compare_escalation_terms(
         if not contract:
             continue
 
+        contract_names = await contract_repo.get_contract_cross_domain_names(session, cid)
         terms = await contract_repo.list_escalation_terms_by_contract(session, cid)
         for term in terms:
             effective_rate = _compute_escalation_rate(term, cpi_pct)
@@ -1002,7 +1021,7 @@ async def compare_escalation_terms(
             items.append({
                 "contract_id": cid,
                 "contract_reference": contract.contract_reference,
-                "vendor_name": contract.vendor_name,
+                "vendor_name": contract_names.get("vendor_name"),
                 "escalation_type": esc_type,
                 "fixed_rate_pct": term.fixed_rate_pct,
                 "cpi_spread_pct": term.cpi_spread_pct,
@@ -1033,6 +1052,12 @@ async def get_uncapped_escalation_contracts(
 
     all_terms = await contract_repo.get_all_escalation_terms_for_tenant(session)
 
+    unique_contract_ids = list({t.contract_id for t in all_terms})
+    vendor_name_by_contract: dict = {}
+    for cid in unique_contract_ids:
+        cross = await contract_repo.get_contract_cross_domain_names(session, cid)
+        vendor_name_by_contract[cid] = cross.get("vendor_name") or "Unknown"
+
     results = []
     for term in all_terms:
         esc_type = term.escalation_type.value if hasattr(term.escalation_type, 'value') else str(term.escalation_type)
@@ -1042,7 +1067,7 @@ async def get_uncapped_escalation_contracts(
             results.append({
                 "contract_id": term.contract_id,
                 "contract_reference": term.contract_reference,
-                "vendor_name": term.vendor_name,
+                "vendor_name": vendor_name_by_contract.get(term.contract_id, "Unknown"),
                 "escalation_type": esc_type,
                 "fixed_rate_pct": term.fixed_rate_pct,
                 "cpi_spread_pct": term.cpi_spread_pct,

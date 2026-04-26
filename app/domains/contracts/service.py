@@ -77,14 +77,13 @@ def _compute_per_seat_cost(
 async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") -> SubscriptionRead:
     """Build SubscriptionRead from ORM Subscription with cross-domain JOIN data.
 
-    vendor_id is required (non-nullable) in SubscriptionRead — must come from
-    explicit JOIN since the Subscription.vendor_id hybrid_property was removed.
+    vendor_id is a real column on Subscription — taken directly from the ORM object.
+    vendor_name, product_name, business_unit_name come from explicit JOINs.
     """
     cross = await repo.get_subscription_cross_domain_names(session, sub.subscription_id)
     return SubscriptionRead.model_validate(
         {
             **sub.__dict__,
-            "vendor_id": cross["vendor_id"],
             "vendor_name": cross["vendor_name"],
             "product_name": cross["product_name"],
             "business_unit_name": cross["business_unit_name"],
@@ -385,6 +384,7 @@ async def create_subscription(
 
     sub_data = data.model_dump()
     sub_data["tenant_id"] = current_user.tenant_id
+    sub_data["vendor_id"] = product.vendor_id
     # Auto-compute per_seat_cost
     sub_data["per_seat_cost"] = _compute_per_seat_cost(
         data.annual_cost, data.licensed_seats
@@ -492,6 +492,8 @@ async def update_subscription(
                     "SUBSCRIPTION-VENDOR-MISMATCH",
                     "Product's vendor does not match the contract's vendor",
                 )
+            if "product_id" in updates and eff_product:
+                updates["vendor_id"] = eff_product.vendor_id
 
         if eff_contract:
             if eff_start < eff_contract.contract_start_date or eff_end > eff_contract.contract_end_date:
@@ -1471,8 +1473,8 @@ async def _dependency_to_read(
         {**dep.__dict__,
          "subscription_name": cross["subscription_name"],
          "alternative_subscription_name": cross["alternative_subscription_name"],
-         "business_unit_name": dep.business_unit_name,
-         "assessor_name": dep.assessor_name}
+         "business_unit_name": cross["business_unit_name"],
+         "assessor_name": cross["assessor_name"]}
     )
 
 
