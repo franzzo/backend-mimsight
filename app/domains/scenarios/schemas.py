@@ -303,7 +303,6 @@ class TCOTransitionRisk(BaseModel):
     action_id: UUID
     action_type: str
     product_criticality: str | None = None
-    embeddedness_indicators: list[str] | None = None
     risk_level: str = "LOW"
     risk_notes: str | None = None
 

@@ -156,7 +156,7 @@ async def create_usage_metric(
     """Create a usage metric with granular tracking (daily/weekly/monthly)."""
     metric = await service.create_usage_metric(session, body, current_user)
     await session.commit()
-    return metric
+    return await service._usage_metric_to_read(session, metric)
 
 
 @usage_router.get("/metrics", response_model=PaginatedResponse[UsageMetricRead])
@@ -186,7 +186,8 @@ async def list_usage_metrics(
         limit=limit,
         offset=offset,
     )
-    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+    enriched = [await service._usage_metric_to_read(session, m) for m in items]
+    return PaginatedResponse(items=enriched, total=total, limit=limit, offset=offset)
 
 
 @usage_router.get("/metrics/{metric_id}", response_model=UsageMetricRead)
@@ -196,7 +197,8 @@ async def get_usage_metric(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Get a single usage metric by ID."""
-    return await service.get_usage_metric(session, metric_id)
+    metric = await service.get_usage_metric(session, metric_id)
+    return await service._usage_metric_to_read(session, metric)
 
 
 @usage_router.patch("/metrics/{metric_id}", response_model=UsageMetricRead)
@@ -209,7 +211,7 @@ async def update_usage_metric(
     """Update a usage metric."""
     metric = await service.update_usage_metric(session, metric_id, body, current_user)
     await session.commit()
-    return metric
+    return await service._usage_metric_to_read(session, metric)
 
 
 # ─── BU Allocation Matrix ──────────────────────────────────────────────────

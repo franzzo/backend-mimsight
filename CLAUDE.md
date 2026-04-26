@@ -181,6 +181,144 @@ Replace with explicit JOINs in repository or `vendor_service` calls in service.
 
 ---
 
+## Service Boundary Rule — ORM Must Not Cross into the Router
+
+**Rule:** When a Read schema contains fields that are not DB columns or `@hybrid_property` on the ORM model, the service function **must** build and return the complete Pydantic read schema. The router must never receive a raw ORM object for serialisation against such a schema.
+
+ORM objects belong inside the service/repository layer. Only Pydantic read schemas cross the service → router boundary.
+
+```
+ORM layer    →    Service layer             →    Router
+Contract          _contract_to_read()            return enriched  ← correct
+                  builds ContractRead
+
+Contract          (no enrichment)                return contract  ← BREAKS at runtime
+                                                                    when vendor_name missing
+```
+
+### The `_xxx_to_read()` Pattern
+
+Any time a Read schema has cross-domain fields (fields that require a JOIN to another domain's table), create a private enrichment function in `service.py` that:
+1. Calls a dedicated repo JOIN function (e.g. `repo.get_contract_cross_domain_names`)
+2. Builds and returns the Pydantic read schema via `model_validate()`
+
+```python
+# service.py — the ONLY path that produces a ContractRead
+async def _contract_to_read(session: AsyncSession, c: Contract) -> ContractRead:
+    cross = await repo.get_contract_cross_domain_names(session, c.contract_id)
+    return ContractRead.model_validate(
+        {**c.__dict__, "vendor_name": cross["vendor_name"], "backup_owner_name": cross["backup_owner_name"]}
+    )
+
+# router.py — every endpoint that returns ContractRead calls this, no exceptions
+enriched = [await service._contract_to_read(session, c) for c in items]
+return PaginatedResponse(items=enriched, ...)
+```
+
+**This applies to every endpoint** — list, get, create, update, delete (if it returns the schema). Missing it on even one endpoint causes a 500 at runtime when records exist in the database.
+
+### Repo JOIN function rules
+
+The repo function that fetches cross-domain names must:
+- Use `.select_from(AnchorModel)` to set an unambiguous FROM clause — required whenever the SELECT columns span multiple tables
+- Use `INNER JOIN` for required FK relationships, `LEFT OUTER JOIN` for nullable FKs
+- Return a plain `dict`, never an ORM object
+
+```python
+# repository.py — correct pattern
+async def get_contract_cross_domain_names(session: AsyncSession, contract_id: UUID) -> dict:
+    result = await session.execute(
+        select(Vendor.vendor_name, UserAccount.full_name)
+        .select_from(Contract)                                          # ← explicit anchor
+        .join(Vendor, Vendor.vendor_id == Contract.vendor_id)
+        .outerjoin(UserAccount, UserAccount.user_id == Contract.backup_owner_id)
+        .where(Contract.contract_id == contract_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"vendor_name": None, "backup_owner_name": None}
+    return {"vendor_name": row[0], "backup_owner_name": row[1]}
+```
+
+Omitting `.select_from()` when the SELECT spans multiple tables raises `InvalidRequestError: Can't determine which FROM clause to join from` at runtime.
+
+### How to identify which schemas need this pattern
+
+A Read schema needs `_xxx_to_read()` if **any required field** (no `= None` default) is absent from both:
+- the ORM model's mapped columns, and
+- the ORM model's `@hybrid_property` attributes
+
+Quick check:
+```python
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.ext.hybrid import hybrid_property
+
+mapper = sa_inspect(MyModel)
+orm_attrs = {c.key for c in mapper.columns} | {
+    k for k, v in vars(MyModel).items() if isinstance(v, hybrid_property)
+}
+required_schema_fields = {k for k, v in MyRead.model_fields.items() if v.is_required()}
+gaps = required_schema_fields - orm_attrs
+# Any non-empty gaps → _xxx_to_read() is mandatory
+```
+
+### Reference implementations
+
+| Domain | Enrichment function | Repo JOIN function | Gap fields |
+|---|---|---|---|
+| `contracts` | `service._contract_to_read()` | `repo.get_contract_cross_domain_names()` | `vendor_name`, `backup_owner_name` |
+| `contracts` | `service._subscription_to_read()` | `repo.get_subscription_cross_domain_names()` | `vendor_id`, `vendor_name`, `product_name`, `business_unit_name` |
+| `usage` | `service._usage_metric_to_read()` | `repo.get_usage_metric_cross_domain_names()` | `product_name`, `user_name` |
+
+---
+
+## Schema Change Checklist
+
+**Every migration that adds, removes, or renames a DB column must walk this checklist before the PR is merged.** Skipping any layer causes silent runtime failures that are expensive to trace.
+
+> *Incident reference: migration `p71a1b2c3d4e5` dropped `vendor_products.embeddedness_indicators` on 2026-04-24. Six layers were left out of sync — `reference_checks.py`, frontend TypeScript interfaces, frontend Zod response schemas, frontend form schemas, ingestion validator/template/row_model, and scenarios dead code. Result: "Failed to load products", "Failed to load subscriptions", "Failed to load contracts" across three pages.*
+
+### Checklist
+
+```
+When any DB column is added, removed, or renamed:
+
+Backend:
+  □ models.py                — add/remove/rename the Mapped[] column
+  □ schemas.py (Pydantic)    — update all Read/Create/Update schemas that reference the field
+  □ reference_checks.py      — update _TAXONOMY_SCALAR_REFS or _TAXONOMY_ARRAY_REFS if the
+                               field is taxonomy-validated (empty the list if column dropped)
+  □ ingestion validator      — update app/domains/ingestion/validators/<template>.py
+  □ ingestion template       — update app/domains/ingestion/templates/<template>.py
+  □ ingestion row_model      — update app/domains/ingestion/row_models/<template>.py
+  □ ingestion loader         — update app/domains/ingestion/loaders/<template>.py if the
+                               field is written to the DB during ingestion
+  □ downstream consumers     — grep all domains for the field name; update any service/schema
+                               that references it (scenarios, portfolio_insights, renewals, etc.)
+
+Frontend:
+  □ TypeScript interface      — src/lib/api/types/<domain>.ts (the interface block)
+  □ Zod response schema       — src/lib/api/types/<domain>.ts (the z.object() block)
+  □ Zod form schema           — src/lib/api/types/<domain>.ts (create/update schemas)
+                               only if field is user-editable
+  □ Form component            — src/features/<domain>/<form>.tsx if the field has a UI input
+  □ Page pre-fill             — any edit page that seeds defaultValues from the Read schema
+```
+
+### Verification grep
+
+After completing the checklist, run this to confirm no stale references remain:
+
+```bash
+# Replace <field_name> with the actual column name
+grep -rn "<field_name>" backend/app/ --include="*.py" | grep -v "__pycache__"
+grep -rn "<field_name>" frontend/src/ --include="*.ts" --include="*.tsx"
+```
+
+Zero unexpected hits = safe to merge.
+
+---
+
 ## Three-Tier Data Architecture (HARD RULE — never violate)
 
 Each tool does exactly one job.  Nothing overlaps.
@@ -285,4 +423,4 @@ pytest                                           # run tests
 ```
 
 ---
-**Last Updated:** 2026-04-06 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)
+**Last Updated:** 2026-04-26 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)

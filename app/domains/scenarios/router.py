@@ -96,7 +96,6 @@ async def create_scenario(
     """Create a new optimisation scenario. Permission: R-ACC-04."""
     scenario = await service.create_scenario(session, body, current_user)
     await session.commit()
-    await session.refresh(scenario, attribute_names=["creator"])
     return scenario
 
 
@@ -189,7 +188,6 @@ async def clone_scenario(
         session, scenario_id, current_user, bu_ids=bu_ids
     )
     await session.commit()
-    await session.refresh(cloned, attribute_names=["creator"])
     return cloned
 
 
@@ -279,7 +277,7 @@ async def create_action(
     # accessing lazy="selectin" relationships after expiry during synchronous
     # Pydantic serialization raises MissingGreenlet. Re-querying reloads all
     # relationships inside the async greenlet before FastAPI serializes.
-    return await service.get_action(session, scenario_id, created_id)
+    return await service.get_action_read(session, scenario_id, created_id)
 
 
 @scenario_router.get(
@@ -313,7 +311,7 @@ async def update_action(
         session, scenario_id, action_id, body, current_user, bu_ids=bu_ids
     )
     await session.commit()
-    return await service.get_action(session, scenario_id, action_id)
+    return await service.get_action_read(session, scenario_id, action_id)
 
 
 @scenario_router.delete(
@@ -353,7 +351,7 @@ async def record_actual_savings(
         session, scenario_id, action_id, body, current_user
     )
     await session.commit()
-    return await service.get_action(session, scenario_id, action_id)
+    return await service.get_action_read(session, scenario_id, action_id)
 
 
 @scenario_router.get(

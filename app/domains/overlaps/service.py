@@ -9,7 +9,7 @@ Business logic orchestration:
 
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -378,6 +378,81 @@ async def list_overlaps(
     )
 
 
+def _overlap_to_read(
+    overlap: OverlapAnalysis,
+    product_map: "dict[UUID, Any]",
+) -> "OverlapRead":
+    """Convert a single OverlapAnalysis ORM object to an enriched OverlapRead schema."""
+    from app.domains.overlaps.schemas import OverlapRead
+    pa = product_map.get(overlap.product_a_id)
+    pb = product_map.get(overlap.product_b_id)
+    return OverlapRead(
+        overlap_id=overlap.overlap_id,
+        tenant_id=overlap.tenant_id,
+        product_a_id=overlap.product_a_id,
+        product_a_name=pa["product_name"] if pa else None,
+        vendor_a_name=pa["vendor_name"] if pa else None,
+        vendor_a_id=pa["vendor_id"] if pa else None,
+        product_b_id=overlap.product_b_id,
+        product_b_name=pb["product_name"] if pb else None,
+        vendor_b_name=pb["vendor_name"] if pb else None,
+        vendor_b_id=pb["vendor_id"] if pb else None,
+        subscription_a_id=overlap.subscription_a_id,
+        subscription_b_id=overlap.subscription_b_id,
+        commodity_overlap_pct=overlap.commodity_overlap_pct,
+        geography_overlap_pct=overlap.geography_overlap_pct,
+        datatype_overlap_pct=overlap.datatype_overlap_pct,
+        composite_overlap_score=overlap.composite_overlap_score,
+        overlap_severity=overlap.overlap_severity,
+        combined_annual_cost=overlap.combined_annual_cost,
+        currency_code=overlap.currency_code,
+        potential_savings_low=overlap.potential_savings_low,
+        potential_savings_high=overlap.potential_savings_high,
+        is_excluded=overlap.is_excluded,
+        exclusion_reason=overlap.exclusion_reason,
+        exclusion_reason_type=overlap.exclusion_reason_type,
+        last_computed_at=overlap.last_computed_at,
+        created_at=overlap.created_at,
+    )
+
+
+async def list_overlaps_read(
+    session: AsyncSession,
+    **kwargs,
+) -> "tuple[list[OverlapRead], int]":
+    """Return enriched OverlapRead objects — ORM must not cross the service boundary."""
+    from sqlalchemy import select as _select
+    from app.domains.vendors.models import VendorProduct, Vendor
+
+    items, total = await list_overlaps(session, **kwargs)
+    if not items:
+        return [], total
+
+    # Batch-load product names and vendor names in one JOIN query — avoids N+1
+    all_product_ids = list({o.product_a_id for o in items} | {o.product_b_id for o in items})
+    rows = (await session.execute(
+        _select(
+            VendorProduct.product_id,
+            VendorProduct.product_name,
+            VendorProduct.vendor_id,
+            Vendor.vendor_name,
+        )
+        .select_from(VendorProduct)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .where(VendorProduct.product_id.in_(all_product_ids))
+    )).all()
+    product_map: dict[UUID, dict[str, Any]] = {
+        row.product_id: {
+            "product_name": row.product_name,
+            "vendor_id": row.vendor_id,
+            "vendor_name": row.vendor_name,
+        }
+        for row in rows
+    }
+
+    return [_overlap_to_read(o, product_map) for o in items], total
+
+
 async def get_overlap(session: AsyncSession, overlap_id: UUID) -> OverlapAnalysis:
     overlap = await repo.get_overlap_by_id(session, overlap_id)
     if not overlap:
@@ -522,11 +597,14 @@ async def exclude_overlap(
     overlap_id: UUID,
     data: OverlapExcludeRequest,
     current_user: CurrentUser,
-) -> OverlapAnalysis:
+) -> "OverlapRead":
     """Mark an overlap pair as intentionally excluded.
 
     R-OVL-04: PROCUREMENT_MANAGER+ can exclude pairs with mandatory justification.
     """
+    from sqlalchemy import select as _select
+    from app.domains.vendors.models import VendorProduct, Vendor
+
     overlap = await get_overlap(session, overlap_id)
     old = model_to_dict(overlap)
 
@@ -558,7 +636,27 @@ async def exclude_overlap(
         old_values=old,
         new_values=model_to_dict(overlap),
     )
-    return overlap
+
+    rows = (await session.execute(
+        _select(
+            VendorProduct.product_id,
+            VendorProduct.product_name,
+            VendorProduct.vendor_id,
+            Vendor.vendor_name,
+        )
+        .select_from(VendorProduct)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .where(VendorProduct.product_id.in_([overlap.product_a_id, overlap.product_b_id]))
+    )).all()
+    product_map = {
+        row.product_id: {
+            "product_name": row.product_name,
+            "vendor_id": row.vendor_id,
+            "vendor_name": row.vendor_name,
+        }
+        for row in rows
+    }
+    return _overlap_to_read(overlap, product_map)
 
 
 # ─── Summary ──────────────────────────────────────────────────────────────

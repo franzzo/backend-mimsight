@@ -50,30 +50,23 @@ def _switching_cost_from_difficulty(
 
 def _transition_risk_level(
     product_criticality: str | None,
-    embeddedness_indicators: list[str] | None,
 ) -> str:
-    """Derive a transition risk level from product criticality and embeddedness."""
+    """Derive a transition risk level from product criticality."""
     high_criticalities = {"CRITICAL", "MISSION_CRITICAL"}
-    embed_count = len(embeddedness_indicators) if embeddedness_indicators else 0
-
-    if product_criticality in high_criticalities or embed_count >= 3:
+    if product_criticality in high_criticalities:
         return "HIGH"
-    if product_criticality in {"IMPORTANT", "HIGH"} or embed_count >= 2:
+    if product_criticality in {"IMPORTANT", "HIGH"}:
         return "MEDIUM"
     return "LOW"
 
 
 def _transition_risk_notes(
     product_criticality: str | None,
-    embeddedness_indicators: list[str] | None,
 ) -> str | None:
     """Generate human-readable risk notes."""
-    parts: list[str] = []
     if product_criticality:
-        parts.append(f"Product criticality: {product_criticality}")
-    if embeddedness_indicators:
-        parts.append(f"Embeddedness: {', '.join(embeddedness_indicators)}")
-    return "; ".join(parts) if parts else None
+        return f"Product criticality: {product_criticality}"
+    return None
 
 
 async def compute_scenario_tco(
@@ -229,13 +222,13 @@ async def compute_scenario_tco(
                 criticality = await vendor_service.get_product_criticality(
                     session, product_id
                 )
-                risk_level = _transition_risk_level(criticality, None)
+                risk_level = _transition_risk_level(criticality)
                 transition_risks.append(TCOTransitionRisk(
                     action_id=action.action_id,
                     action_type=action_type_val,
                     product_criticality=criticality,
                     risk_level=risk_level,
-                    risk_notes=_transition_risk_notes(criticality, None),
+                    risk_notes=_transition_risk_notes(criticality),
                 ))
 
             # Accumulate
@@ -317,13 +310,13 @@ async def compute_scenario_tco(
                 criticality = await vendor_service.get_product_criticality(
                     session, product_id
                 )
-                risk_level = _transition_risk_level(criticality, None)
+                risk_level = _transition_risk_level(criticality)
                 transition_risks.append(TCOTransitionRisk(
                     action_id=action.action_id,
                     action_type=action_type_val,
                     product_criticality=criticality,
                     risk_level=risk_level,
-                    risk_notes=_transition_risk_notes(criticality, None),
+                    risk_notes=_transition_risk_notes(criticality),
                 ))
 
         elif action.action_type == ScenarioActionType.REDUCE_SEATS:

@@ -778,6 +778,8 @@ async def _generate_csv(
         await _csv_cost_breakdown(session, file_path, tenant_id, bu_ids=bu_ids)
     elif report_type == ReportType.EXECUTIVE_SUMMARY:
         await _csv_executive_summary(session, file_path, tenant_id, bu_ids=bu_ids)
+    elif report_type == ReportType.PORTFOLIO_INSIGHTS:
+        await _csv_portfolio_insights(session, file_path, tenant_id)
 
 
 async def _csv_subscription_list(
@@ -912,6 +914,31 @@ async def _csv_executive_summary(
     writer.writerow(["contracts_expiring_90d", contracts_90d])
     writer.writerow(["potential_savings_low", str(total_savings_low)])
     writer.writerow(["potential_savings_high", str(total_savings_high)])
+
+    # Write async to prevent blocking event loop
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
+
+
+async def _csv_portfolio_insights(
+    session: AsyncSession, file_path: Path, tenant_id: UUID,
+) -> None:
+    """Build a CSV export of vendor risk scores + portfolio overview."""
+    from app.domains.portfolio_insights.repository import get_portfolio_overview_rows
+
+    rows = await get_portfolio_overview_rows(session, tenant_id)
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Vendor", "Category", "Segment", "Sector Served",
+        "Spend", "% of Total", "No. of Contracts", "Currency",
+    ])
+    for r in rows:
+        writer.writerow([
+            r.vendor_name, r.category, r.primary_segment,
+            r.sector_served or "", str(r.tenant_spend),
+            f"{r.spend_share_pct:.1f}%", r.contract_count, r.currency_code,
+        ])
 
     # Write async to prevent blocking event loop
     async with aiofiles.open(file_path, "w", newline="") as f:
@@ -1091,6 +1118,12 @@ async def _build_pdf_context(
             "vendor_rows": vendor_rows,
             "bu_rows": bu_rows,
         }
+
+    if report_type == ReportType.PORTFOLIO_INSIGHTS:
+        context: dict = {}
+        context["title"] = "Portfolio Insights Report"
+        context["rows"] = []  # minimal — CSV is the primary format
+        return context
 
     return {}
 

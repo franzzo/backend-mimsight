@@ -24,6 +24,7 @@ from app.domains.usage.schemas import (
     DormantSubscriptionRead,
     UnderUtilisedRead,
     UsageDeclineAlertRead,
+    UsageMetricRead,
     UsageRecordCreate,
     UsageMetricCreate,
     UsageMetricUpdate,
@@ -633,6 +634,16 @@ async def get_usage_decline_alerts(
 
 
 # ─── UsageMetric ────────────────────────────────────────────────────────────
+
+
+async def _usage_metric_to_read(
+    session: AsyncSession, metric: UsageMetric
+) -> UsageMetricRead:
+    """Build UsageMetricRead from ORM metric with cross-domain JOIN data."""
+    cross = await repo.get_usage_metric_cross_domain_names(session, metric.metric_id)
+    return UsageMetricRead.model_validate(
+        {**metric.__dict__, "product_name": cross["product_name"], "user_name": cross["user_name"]}
+    )
 
 
 async def create_usage_metric(

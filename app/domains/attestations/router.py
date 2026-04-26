@@ -42,7 +42,7 @@ async def create_campaign(
     """Phase 9A: Create a new attestation campaign."""
     campaign = await service.create_campaign(session, body, current_user)
     await session.commit()
-    return await service.get_campaign(session, campaign.campaign_id)
+    return await service.get_campaign_read(session, campaign.campaign_id)
 
 
 @attestation_router.get(
@@ -70,7 +70,7 @@ async def get_campaign(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Phase 9A: Get a single attestation campaign by ID."""
-    return await service.get_campaign(session, campaign_id)
+    return await service.get_campaign_read(session, campaign_id)
 
 
 @attestation_router.get(
@@ -101,7 +101,7 @@ async def update_campaign(
         session, campaign_id, body, current_user
     )
     await session.commit()
-    return await service.get_campaign(session, campaign.campaign_id)
+    return await service.get_campaign_read(session, campaign.campaign_id)
 
 
 @attestation_router.get(
@@ -131,7 +131,7 @@ async def submit_response(
     """Phase 9A: Submit a business user attestation response."""
     response = await service.submit_response(session, campaign_id, body, current_user)
     await session.commit()
-    return await service.get_response(session, response.response_id)
+    return response
 
 
 @attestation_router.put(
@@ -150,7 +150,7 @@ async def update_response(
         session, campaign_id, response_id, body, current_user
     )
     await session.commit()
-    return await service.get_response(session, response.response_id)
+    return response
 
 
 @attestation_router.get(

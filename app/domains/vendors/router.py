@@ -365,6 +365,7 @@ async def get_product(
     return ProductDetailRead.model_validate(
         {
             **product.__dict__,
+            "vendor_name": product.vendor_name,
             "commodity_coverage_count": len(comm_rows),
             "geography_coverage_count": len(geo_rows),
             "datatype_coverage_count": len(dt_rows),

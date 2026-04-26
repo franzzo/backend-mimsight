@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app.domains.contracts.models import (
     Contract,
@@ -303,7 +303,7 @@ async def get_subscription_cross_domain_names(
             VendorProduct.product_name,
             BusinessUnit.unit_name,
         )
-        .join(Subscription, Subscription.subscription_id == subscription_id)
+        .select_from(Subscription)
         .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
         .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
         .join(BusinessUnit, BusinessUnit.business_unit_id == Subscription.business_unit_id)
@@ -333,7 +333,7 @@ async def get_contract_cross_domain_names(
             Vendor.vendor_name,
             UserAccount.full_name,
         )
-        .join(Contract, Contract.contract_id == contract_id)
+        .select_from(Contract)
         .join(Vendor, Vendor.vendor_id == Contract.vendor_id)
         .outerjoin(UserAccount, UserAccount.user_id == Contract.backup_owner_id)
         .where(Contract.contract_id == contract_id)
@@ -342,6 +342,89 @@ async def get_contract_cross_domain_names(
     if row is None:
         return {"vendor_name": None, "backup_owner_name": None}
     return {"vendor_name": row[0], "backup_owner_name": row[1]}
+
+
+async def get_dependency_cross_domain_names(
+    session: AsyncSession, dependency_id: UUID
+) -> dict:
+    """Return cross-domain fields for a subscription dependency via explicit JOINs.
+
+    Returns: subscription_name (via subscription → vendor_products),
+             alternative_subscription_name (via alternative_subscription → vendor_products, nullable).
+    Uses aliased tables because both paths traverse the same subscriptions and vendor_products tables.
+    """
+    sub1 = aliased(Subscription)
+    sub2 = aliased(Subscription)
+    vp1 = aliased(VendorProduct)
+    vp2 = aliased(VendorProduct)
+    result = await session.execute(
+        select(
+            vp1.product_name,
+            vp2.product_name,
+        )
+        .select_from(SubscriptionDependency)
+        .join(sub1, sub1.subscription_id == SubscriptionDependency.subscription_id)
+        .join(vp1, vp1.product_id == sub1.product_id)
+        .outerjoin(sub2, sub2.subscription_id == SubscriptionDependency.alternative_subscription_id)
+        .outerjoin(vp2, vp2.product_id == sub2.product_id)
+        .where(SubscriptionDependency.dependency_id == dependency_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"subscription_name": None, "alternative_subscription_name": None}
+    return {"subscription_name": row[0], "alternative_subscription_name": row[1]}
+
+
+async def get_subscription_product_vendor_names(
+    session: AsyncSession, subscription_id: UUID
+) -> dict:
+    """Return vendor_id, product_name, vendor_name for a subscription via explicit JOINs.
+
+    All cost components under a subscription share the same product/vendor — call once.
+    """
+    result = await session.execute(
+        select(
+            VendorProduct.vendor_id,
+            VendorProduct.product_name,
+            Vendor.vendor_name,
+        )
+        .select_from(Subscription)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .where(Subscription.subscription_id == subscription_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"vendor_id": None, "product_name": None, "vendor_name": None}
+    return {"vendor_id": row[0], "product_name": row[1], "vendor_name": row[2]}
+
+
+async def get_user_assignment_cross_domain_names(
+    session: AsyncSession, assignment_id: UUID
+) -> dict:
+    """Return cross-domain fields for a user assignment via explicit JOINs.
+
+    Returns: subscription_product_name (via subscription → vendor_products),
+             business_unit_name (via business_units, nullable).
+    """
+    result = await session.execute(
+        select(
+            VendorProduct.product_name,
+            BusinessUnit.unit_name,
+        )
+        .select_from(SubscriptionUserAssignment)
+        .join(Subscription, Subscription.subscription_id == SubscriptionUserAssignment.subscription_id)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .outerjoin(
+            BusinessUnit,
+            BusinessUnit.business_unit_id == SubscriptionUserAssignment.business_unit_id,
+        )
+        .where(SubscriptionUserAssignment.assignment_id == assignment_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"subscription_product_name": None, "business_unit_name": None}
+    return {"subscription_product_name": row[0], "business_unit_name": row[1]}
 
 
 async def count_active_subscriptions_for_contract(

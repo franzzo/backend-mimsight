@@ -64,7 +64,7 @@ async def list_overlaps(
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
 ):
     """List overlap analyses for the current tenant."""
-    items, total = await service.list_overlaps(
+    items, total = await service.list_overlaps_read(
         session,
         limit=limit,
         offset=offset,

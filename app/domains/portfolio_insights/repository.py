@@ -1262,3 +1262,305 @@ async def get_portfolio_overview_rows(
         )
         for r in rows
     ]
+
+
+# ─── B2: Portfolio Embeddedness Summary ──────────────────────────────────────
+
+async def get_portfolio_embeddedness_summary(
+    session: AsyncSession, tenant_id: UUID,
+) -> "PortfolioEmbednessSummaryResponse":
+    """Aggregate embeddedness dimension counts across the tenant's active subscriptions.
+
+    Resolution order per embeddedness-indicator.pdf:
+      1. tenant_subscription_embeddedness.resolved_* (tenant override, if rated)
+      2. product_embeddedness_profiles.*             (platform baseline, PLATFORM_ADMIN-controlled)
+      3. 'LOW'                                        (safe default when neither exists)
+
+    This mirrors _resolve_dimensions() in service.py but operates at portfolio
+    aggregate level rather than per-subscription.
+    """
+    from app.domains.portfolio_insights.schemas import (
+        EmbeddednessDimensionBar,
+        PortfolioEmbednessSummaryResponse,
+    )
+
+    # ── Step 1: resolve each active subscription's 4 dimensions ─────────────────
+    # LEFT JOIN both override and baseline tables so neither is required.
+    # product_embeddedness_profiles with usage_context IS NULL is the default
+    # platform profile (the one PLATFORM_ADMIN sets without a specific usage context).
+    rows = await session.execute(
+        text("""
+            WITH resolved AS (
+                SELECT
+                    COALESCE(tse.resolved_api_integrated,
+                             pep.api_integrated,
+                             'LOW')               AS api_integrated,
+                    COALESCE(tse.resolved_used_in_model,
+                             pep.used_in_model,
+                             'LOW')               AS used_in_model,
+                    COALESCE(tse.resolved_benchmark_dependency,
+                             pep.benchmark_dependency,
+                             'LOW')               AS benchmark_dependency,
+                    COALESCE(tse.resolved_reporting_dependency,
+                             pep.reporting_dependency,
+                             'LOW')               AS reporting_dependency
+                FROM subscriptions s
+                JOIN contracts c
+                    ON c.contract_id = s.contract_id
+                -- tenant override (optional — does not drive the join)
+                LEFT JOIN tenant_subscription_embeddedness tse
+                    ON tse.subscription_id = s.subscription_id
+                   AND tse.tenant_id = CAST(:tid AS uuid)
+                   AND tse.deleted_at IS NULL
+                -- platform baseline — NULL usage_context = default profile
+                LEFT JOIN product_embeddedness_profiles pep
+                    ON pep.product_id = s.product_id
+                   AND pep.usage_context IS NULL
+                   AND pep.deleted_at IS NULL
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL
+                  AND c.deleted_at IS NULL
+                  AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+            )
+            SELECT
+                COUNT(*) FILTER (WHERE api_integrated = 'HIGH')          AS api_high,
+                COUNT(*) FILTER (WHERE api_integrated = 'MEDIUM')        AS api_med,
+                COUNT(*) FILTER (WHERE api_integrated = 'LOW')           AS api_low,
+                COUNT(*) FILTER (WHERE used_in_model = 'HIGH')           AS model_high,
+                COUNT(*) FILTER (WHERE used_in_model = 'MEDIUM')         AS model_med,
+                COUNT(*) FILTER (WHERE used_in_model = 'LOW')            AS model_low,
+                COUNT(*) FILTER (WHERE benchmark_dependency = 'HIGH')    AS bench_high,
+                COUNT(*) FILTER (WHERE benchmark_dependency = 'MEDIUM')  AS bench_med,
+                COUNT(*) FILTER (WHERE benchmark_dependency = 'LOW')     AS bench_low,
+                COUNT(*) FILTER (WHERE reporting_dependency = 'HIGH')    AS report_high,
+                COUNT(*) FILTER (WHERE reporting_dependency = 'MEDIUM')  AS report_med,
+                COUNT(*) FILTER (WHERE reporting_dependency = 'LOW')     AS report_low,
+                COUNT(*)                                                  AS total_count
+            FROM resolved
+        """).bindparams(tid=str(tenant_id))
+    )
+    r = rows.mappings().first()
+
+    # ── Step 2: count highly-embedded vendors from resolved data ─────────────────
+    # Map HIGH=3, MEDIUM=2, LOW=1 per PDF scoring; avg product score >= 8.5/12
+    # approximates the vendor rollup HIGH threshold from the PDF (Bloomberg = 8.65).
+    vendor_rows = await session.execute(
+        text("""
+            WITH resolved_scores AS (
+                SELECT
+                    c.vendor_id,
+                    (CASE COALESCE(tse.resolved_api_integrated, pep.api_integrated, 'LOW')
+                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
+                   + CASE COALESCE(tse.resolved_used_in_model, pep.used_in_model, 'LOW')
+                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
+                   + CASE COALESCE(tse.resolved_benchmark_dependency, pep.benchmark_dependency, 'LOW')
+                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
+                   + CASE COALESCE(tse.resolved_reporting_dependency, pep.reporting_dependency, 'LOW')
+                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
+                    )::numeric AS product_score
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                LEFT JOIN tenant_subscription_embeddedness tse
+                    ON tse.subscription_id = s.subscription_id
+                   AND tse.tenant_id = CAST(:tid AS uuid)
+                   AND tse.deleted_at IS NULL
+                LEFT JOIN product_embeddedness_profiles pep
+                    ON pep.product_id = s.product_id
+                   AND pep.usage_context IS NULL
+                   AND pep.deleted_at IS NULL
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL
+                  AND c.deleted_at IS NULL
+                  AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+            ),
+            vendor_avg AS (
+                SELECT vendor_id, AVG(product_score) AS avg_score
+                FROM resolved_scores
+                GROUP BY vendor_id
+            )
+            SELECT
+                COUNT(*) FILTER (WHERE avg_score >= 8.5) AS high_count,
+                COUNT(*)                                  AS total_count
+            FROM vendor_avg
+        """).bindparams(tid=str(tenant_id))
+    )
+    vr = vendor_rows.mappings().first()
+    high_embed_count = int(vr["high_count"] or 0)
+    total_scored_count = int(vr["total_count"] or 0)
+
+    # ── Step 3: build dimension bars ─────────────────────────────────────────────
+
+    def _make_bar(dimension: str, label: str, high: int, med: int, low: int) -> EmbeddednessDimensionBar:
+        real_total = high + med + low
+        if real_total == 0:
+            # Defensive guard — should not occur with the COALESCE-to-'LOW' fallback
+            # above, but protects against edge cases (no active subscriptions at all).
+            return EmbeddednessDimensionBar(
+                dimension=dimension,
+                label=label,
+                aggregate_label="LOW",
+                high_count=0,
+                medium_count=0,
+                low_count=0,
+                total_count=0,
+                bar_pct=Decimal("0"),
+            )
+        # bar_pct: weighted prominence — HIGH=100, MEDIUM=50, LOW contributes 0
+        bar_pct = Decimal(str(round((high * 100 + med * 50) / real_total, 1)))
+        # Dominant label — requires strict majority to avoid 0>=0 false-HIGH
+        if high > 0 and high >= med and high >= low:
+            agg = "HIGH"
+        elif med > 0 and med >= low:
+            agg = "MEDIUM"
+        else:
+            agg = "LOW"
+        return EmbeddednessDimensionBar(
+            dimension=dimension,
+            label=label,
+            aggregate_label=agg,
+            high_count=high,
+            medium_count=med,
+            low_count=low,
+            total_count=real_total,
+            bar_pct=bar_pct,
+        )
+
+    dimensions = [
+        _make_bar("api_integrated", "API Integrated",
+                  int(r["api_high"] or 0), int(r["api_med"] or 0), int(r["api_low"] or 0)),
+        _make_bar("used_in_model", "Used in Trading Model",
+                  int(r["model_high"] or 0), int(r["model_med"] or 0), int(r["model_low"] or 0)),
+        _make_bar("benchmark_dependency", "Contract Benchmark",
+                  int(r["bench_high"] or 0), int(r["bench_med"] or 0), int(r["bench_low"] or 0)),
+        _make_bar("reporting_dependency", "Risk/Reporting Usage",
+                  int(r["report_high"] or 0), int(r["report_med"] or 0), int(r["report_low"] or 0)),
+    ]
+
+    return PortfolioEmbednessSummaryResponse(
+        dimensions=dimensions,
+        high_embed_vendor_count=high_embed_count,
+        total_scored_vendors=total_scored_count,
+    )
+
+
+# ─── B3+B6: Procurement Risk Panel ───────────────────────────────────────────
+
+async def get_risk_panel_data(
+    session: AsyncSession, tenant_id: UUID,
+) -> "RiskPanelResponse":
+    from app.domains.portfolio_insights.schemas import RiskPanelAlert, RiskPanelResponse
+
+    # 1. Vendors deeply embedded in trading systems (high embed + high switching)
+    trading_row = await session.execute(
+        text("""
+            SELECT COUNT(*) AS cnt
+            FROM vendor_risk_scores
+            WHERE tenant_id = CAST(:tid AS uuid)
+              AND deleted_at IS NULL
+              AND embeddedness_rollup >= 8.0
+              AND switching_difficulty >= 60.0
+        """).bindparams(tid=str(tenant_id))
+    )
+    trading_count = int(trading_row.scalar_one() or 0)
+
+    # 2. Vendors used in regulatory reporting (high reporting_dependency)
+    reporting_row = await session.execute(
+        text("""
+            SELECT COUNT(DISTINCT c.vendor_id) AS cnt
+            FROM tenant_subscription_embeddedness tse
+            JOIN subscriptions s ON s.subscription_id = tse.subscription_id
+            JOIN contracts c ON c.contract_id = s.contract_id
+            WHERE tse.tenant_id = CAST(:tid AS uuid)
+              AND tse.deleted_at IS NULL
+              AND tse.resolved_reporting_dependency = 'HIGH'
+              AND s.deleted_at IS NULL
+              AND c.deleted_at IS NULL
+              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+        """).bindparams(tid=str(tenant_id))
+    )
+    reporting_count = int(reporting_row.scalar_one() or 0)
+
+    # 3. Critical renewals within 90 days
+    renewals_row = await session.execute(
+        text("""
+            SELECT COUNT(*) AS cnt
+            FROM contracts c
+            WHERE c.tenant_id = CAST(:tid AS uuid)
+              AND c.deleted_at IS NULL
+              AND c.contract_status = 'ACTIVE'
+              AND c.contract_end_date BETWEEN CURRENT_DATE AND (CURRENT_DATE + INTERVAL '90 days')
+        """).bindparams(tid=str(tenant_id))
+    )
+    renewals_count = int(renewals_row.scalar_one() or 0)
+
+    alerts = [
+        RiskPanelAlert(
+            alert_type="EMBEDDED_IN_TRADING",
+            count=trading_count,
+            label=f"{trading_count} vendor{'s' if trading_count != 1 else ''} embedded in trading systems (high switching difficulty)",
+        ),
+        RiskPanelAlert(
+            alert_type="REGULATORY_REPORTING",
+            count=reporting_count,
+            label=f"{reporting_count} vendor{'s' if reporting_count != 1 else ''} used in regulatory reporting (compliance risk)",
+        ),
+        RiskPanelAlert(
+            alert_type="CRITICAL_RENEWAL",
+            count=renewals_count,
+            label=f"{renewals_count} renewal{'s' if renewals_count != 1 else ''} within 90 days",
+        ),
+    ]
+
+    # 4. Key narrative — find top overlap cluster for compound sentence
+    narrative_row = await session.execute(
+        text("""
+            WITH vendor_spend AS (
+                SELECT c.vendor_id, SUM(s.annual_cost) AS spend
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+                GROUP BY c.vendor_id
+            ),
+            top_overlap AS (
+                SELECT
+                    vm_a.market_sector       AS sector,
+                    v_a.vendor_name          AS vendor_a,
+                    v_b.vendor_name          AS vendor_b,
+                    oa.composite_overlap_score AS overlap_pct,
+                    vs_a.spend + vs_b.spend  AS combined_spend
+                FROM overlap_analyses oa
+                JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
+                JOIN contracts ca ON ca.contract_id = sa.contract_id
+                JOIN vendors v_a ON v_a.vendor_id = ca.vendor_id
+                JOIN vendors vm_a ON vm_a.vendor_id = ca.vendor_id
+                JOIN subscriptions sb ON sb.subscription_id = oa.subscription_b_id
+                JOIN contracts cb ON cb.contract_id = sb.contract_id
+                JOIN vendors v_b ON v_b.vendor_id = cb.vendor_id
+                LEFT JOIN vendor_spend vs_a ON vs_a.vendor_id = ca.vendor_id
+                LEFT JOIN vendor_spend vs_b ON vs_b.vendor_id = cb.vendor_id
+                WHERE oa.tenant_id = CAST(:tid AS uuid)
+                  AND oa.deleted_at IS NULL
+                  AND oa.is_excluded = false
+                  AND oa.composite_overlap_score >= 50
+                ORDER BY oa.composite_overlap_score DESC
+                LIMIT 1
+            )
+            SELECT * FROM top_overlap
+        """).bindparams(tid=str(tenant_id))
+    )
+    top = narrative_row.mappings().first()
+
+    key_narrative: str | None = None
+    if top:
+        sector = top["sector"] or "this market"
+        vendor_a = top["vendor_a"]
+        vendor_b = top["vendor_b"]
+        overlap = round(float(top["overlap_pct"]))
+        key_narrative = (
+            f"You are overexposed to vendors in {sector} ({vendor_a} + {vendor_b}). "
+            f"Overlap is {overlap}%, and both serve similar capabilities. "
+            f"Consider renegotiation or a regional split strategy."
+        )
+
+    return RiskPanelResponse(alerts=alerts, key_narrative=key_narrative)

@@ -42,12 +42,14 @@ from app.domains.portfolio_insights.schemas import (
     ConcentrationResponse,
     DependencyMatrixResponse,
     InsightDismissRequest,
+    PortfolioEmbednessSummaryResponse,
     PortfolioOverviewItem,
     ProductEmbeddednessProfileCreate,
     ProductEmbeddednessProfileRead,
     ProductEmbeddednessProfileUpdate,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
+    RiskPanelResponse,
     ScoringPresetRead,
     SubscriptionEmbeddednessCreate,
     SubscriptionEmbeddednessRead,
@@ -249,6 +251,31 @@ async def portfolio_overview(
 ) -> list[PortfolioOverviewItem]:
     """Full vendor portfolio table: spend, share, contract count and category metadata."""
     return await service.get_portfolio_overview(session, current_user)
+
+
+# ─── B2: Portfolio Embeddedness Summary ──────────────────────────────────────
+
+@router.get(
+    "/embeddedness/portfolio-summary",
+    response_model=PortfolioEmbednessSummaryResponse,
+)
+async def portfolio_embeddedness_summary(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> PortfolioEmbednessSummaryResponse:
+    """Portfolio-level embeddedness breakdown by dimension (API, Trading Model, Benchmark, Reporting)."""
+    return await service.get_portfolio_embeddedness_summary(session, current_user)
+
+
+# ─── B3+B6: Procurement Risk Panel ───────────────────────────────────────────
+
+@router.get("/risk-panel", response_model=RiskPanelResponse)
+async def risk_panel(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> RiskPanelResponse:
+    """Procurement Risk Panel: count stats + auto-generated key narrative."""
+    return await service.get_risk_panel(session, current_user)
 
 
 # ─── Component 7: Actionable Insights ────────────────────────────────────────

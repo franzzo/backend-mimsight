@@ -29,6 +29,8 @@ from app.domains.contracts.models import (
 from app.domains.contracts.schemas import (
     BUAllocationMatrixRead,
     ClauseCreate,
+    ClauseRead,
+    CostComponentRead,
     ClauseUpdate,
     ContractCreate,
     ContractRead,
@@ -37,11 +39,14 @@ from app.domains.contracts.schemas import (
     CostComponentUpdate,
     CostHistoryCreate,
     EscalationTermCreate,
+    EscalationTermRead,
     EscalationTermUpdate,
     SubscriptionCreate,
     SubscriptionDependencyCreate,
+    SubscriptionDependencyRead,
     SubscriptionDependencyUpdate,
     SubscriptionRead,
+    SubscriptionUserAssignmentRead,
     SubscriptionUpdate,
     SubscriptionUserAssignmentCreate,
     SubscriptionUserAssignmentUpdate,
@@ -89,9 +94,6 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
 
 async def _contract_to_read(session: "AsyncSession", c: "Contract") -> ContractRead:
     """Build ContractRead from ORM Contract with cross-domain JOIN data."""
-    from app.domains.vendors import repository as vendor_repo
-    vendor_obj = await vendor_repo.get_vendor_by_id(session, c.vendor_id)
-    vendor_name_val = vendor_obj.vendor_name if vendor_obj else None
     cross = await repo.get_contract_cross_domain_names(session, c.contract_id)
     return ContractRead.model_validate(
         {**c.__dict__, "vendor_name": cross["vendor_name"], "backup_owner_name": cross["backup_owner_name"]}
@@ -630,6 +632,17 @@ async def create_cost_history(
 # ─── SubscriptionUserAssignment ─────────────────────────────────────────────
 
 
+async def _user_assignment_to_read(
+    session: AsyncSession, a: SubscriptionUserAssignment
+) -> SubscriptionUserAssignmentRead:
+    """Build SubscriptionUserAssignmentRead with cross-domain JOIN data."""
+    cross = await repo.get_user_assignment_cross_domain_names(session, a.assignment_id)
+    return SubscriptionUserAssignmentRead.model_validate(
+        {**a.__dict__, "subscription_product_name": cross["subscription_product_name"],
+         "business_unit_name": cross["business_unit_name"]}
+    )
+
+
 async def list_user_assignments(
     session: AsyncSession,
     subscription_id: UUID,
@@ -967,6 +980,18 @@ def generate_confidence_explanation(
 # ─── Contract Escalation Terms ────────────────────────────────────────────
 
 
+async def _escalation_term_to_read(
+    term: ContractEscalationTerm, vendor_name: str | None
+) -> EscalationTermRead:
+    """Build EscalationTermRead — hybrid properties not in __dict__ must be explicit."""
+    return EscalationTermRead.model_validate(
+        {**term.__dict__,
+         "vendor_id": term.vendor_id,
+         "contract_reference": term.contract_reference,
+         "vendor_name": vendor_name}
+    )
+
+
 async def list_escalation_terms(
     session: AsyncSession,
     contract_id: UUID,
@@ -1143,6 +1168,18 @@ async def delete_escalation_term(
 # ─── Contract Clauses ─────────────────────────────────────────────────────
 
 
+async def _clause_to_read(
+    clause: ContractClause, vendor_name: str | None
+) -> ClauseRead:
+    """Build ClauseRead — hybrid_property fields not in __dict__ must be explicit."""
+    return ClauseRead.model_validate(
+        {**clause.__dict__,
+         "vendor_id": clause.vendor_id,
+         "contract_reference": clause.contract_reference,
+         "vendor_name": vendor_name}
+    )
+
+
 async def list_clauses(
     session: AsyncSession,
     contract_id: UUID,
@@ -1312,6 +1349,21 @@ async def get_clause_analysis(
 # ─── Subscription Cost Components ─────────────────────────────────────────
 
 
+async def _cost_component_to_read(
+    component: SubscriptionCostComponent,
+    vendor_id: "UUID | None",
+    product_name: str | None,
+    vendor_name: str | None,
+) -> CostComponentRead:
+    """Build CostComponentRead — cross-domain fields not on ORM must be explicit."""
+    return CostComponentRead.model_validate(
+        {**component.__dict__,
+         "vendor_id": vendor_id,
+         "product_name": product_name,
+         "vendor_name": vendor_name}
+    )
+
+
 async def list_cost_components(
     session: AsyncSession,
     subscription_id: UUID,
@@ -1408,6 +1460,20 @@ async def delete_cost_component(
 
 
 # ─── SubscriptionDependency (Phase 4a) ─────────────────────────────────────
+
+
+async def _dependency_to_read(
+    session: AsyncSession, dep: SubscriptionDependency
+) -> SubscriptionDependencyRead:
+    """Build SubscriptionDependencyRead from ORM dependency with cross-domain JOIN data."""
+    cross = await repo.get_dependency_cross_domain_names(session, dep.dependency_id)
+    return SubscriptionDependencyRead.model_validate(
+        {**dep.__dict__,
+         "subscription_name": cross["subscription_name"],
+         "alternative_subscription_name": cross["alternative_subscription_name"],
+         "business_unit_name": dep.business_unit_name,
+         "assessor_name": dep.assessor_name}
+    )
 
 
 async def list_subscription_dependencies(

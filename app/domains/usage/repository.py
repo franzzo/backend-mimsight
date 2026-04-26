@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.domains.attestations.models import AttestationResponse  # cross-domain JOIN dependency
-from app.domains.contracts.models import Subscription
+from app.domains.contracts.models import Subscription, SubscriptionUserAssignment  # cross-domain JOIN dependency
 from app.domains.usage.models import UsageRecord, UsageMetric
+from app.domains.vendors.models import VendorProduct  # cross-domain JOIN dependency
 from app.shared.enums import DataSource
 
 USAGE_RECORD_SORT_COLUMNS = {
@@ -495,3 +496,31 @@ async def list_usage_metrics(
         .offset(offset)
     )
     return list(result.scalars().all()), total
+
+
+async def get_usage_metric_cross_domain_names(
+    session: AsyncSession, metric_id: UUID
+) -> dict:
+    """Return cross-domain fields for a usage metric via explicit JOINs.
+
+    Returns: product_name (via subscription → vendor_products),
+             user_name (via user_assignment → user_accounts, nullable).
+    """
+    result = await session.execute(
+        select(
+            VendorProduct.product_name,
+            SubscriptionUserAssignment.user_name,
+        )
+        .select_from(UsageMetric)
+        .join(Subscription, Subscription.subscription_id == UsageMetric.subscription_id)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .outerjoin(
+            SubscriptionUserAssignment,
+            SubscriptionUserAssignment.assignment_id == UsageMetric.user_assignment_id,
+        )
+        .where(UsageMetric.metric_id == metric_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {"product_name": None, "user_name": None}
+    return {"product_name": row[0], "user_name": row[1]}

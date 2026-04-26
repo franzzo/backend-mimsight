@@ -99,9 +99,7 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
 _TAXONOMY_ARRAY_REFS: dict[str, list[tuple]] = {
     "segments": [],
     "delivery_methods": [],  # delivery_method[] replaced by product_delivery_methods junction table
-    "embeddedness_indicators": [
-        (VendorProduct, VendorProduct.embeddedness_indicators, "embeddedness_indicators"),
-    ],
+    "embeddedness_indicators": [],  # column dropped in p71; no live DB refs remain
 }
 
 

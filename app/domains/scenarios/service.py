@@ -683,6 +683,16 @@ async def get_action(
     return action
 
 
+async def get_action_read(
+    session: AsyncSession, scenario_id: UUID, action_id: UUID
+) -> ScenarioActionRead:
+    """Return enriched ScenarioActionRead — use this at all API boundaries."""
+    result = await repo.get_action_read(session, scenario_id, action_id)
+    if not result:
+        raise EntityNotFound("ScenarioAction", action_id)
+    return result
+
+
 async def list_actions(
     session: AsyncSession,
     scenario_id: UUID,

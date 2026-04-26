@@ -84,6 +84,16 @@ async def get_campaign(
     return campaign
 
 
+async def get_campaign_read(
+    session: AsyncSession, campaign_id: UUID
+) -> AttestationCampaignRead:
+    """Return enriched AttestationCampaignRead — ORM must not cross the service boundary."""
+    read = await repo.get_campaign_read(session, campaign_id)
+    if not read:
+        raise EntityNotFound("AttestationCampaign", campaign_id)
+    return read
+
+
 async def get_response(
     session: AsyncSession, response_id: UUID
 ) -> AttestationResponse:

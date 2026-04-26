@@ -301,3 +301,33 @@ class TenantScoringConfigRead(ReadBaseModel):
     ew_criticality: Decimal
     insight_cooldown_days: int
     updated_at: datetime
+
+
+# ─── B2: Portfolio Embeddedness Summary ─────────────────────────────────────
+
+class EmbeddednessDimensionBar(ApiResponseModel):
+    dimension: str            # "api_integrated" | "used_in_model" | "benchmark_dependency" | "reporting_dependency"
+    label: str                # human-readable: "API Integrated", etc.
+    aggregate_label: str      # "HIGH" | "MEDIUM" | "LOW" — dominant across portfolio
+    high_count: int
+    medium_count: int
+    low_count: int
+    total_count: int
+    bar_pct: Decimal          # 0–100, (high_count*100 + medium_count*50) / total*100 — weighted prominence
+
+class PortfolioEmbednessSummaryResponse(ApiResponseModel):
+    dimensions: list[EmbeddednessDimensionBar]
+    high_embed_vendor_count: int    # vendors with rollup_label = 'HIGH' in vendor_risk_scores
+    total_scored_vendors: int
+
+
+# ─── B3+B6: Procurement Risk Panel ──────────────────────────────────────────
+
+class RiskPanelAlert(ApiResponseModel):
+    alert_type: str   # "EMBEDDED_IN_TRADING" | "REGULATORY_REPORTING" | "CRITICAL_RENEWAL"
+    count: int
+    label: str
+
+class RiskPanelResponse(ApiResponseModel):
+    alerts: list[RiskPanelAlert]
+    key_narrative: str | None     # compound auto-generated sentence; None if insufficient data

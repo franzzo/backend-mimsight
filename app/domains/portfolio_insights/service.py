@@ -975,6 +975,28 @@ async def regenerate_insights_for_tenant(
     return count
 
 
+# ─── B2: Portfolio Embeddedness Summary ──────────────────────────────────────
+
+async def get_portfolio_embeddedness_summary(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> "PortfolioEmbednessSummaryResponse":
+    """Aggregate embeddedness dimension counts across the tenant portfolio."""
+    from app.domains.portfolio_insights.schemas import PortfolioEmbednessSummaryResponse
+    return await repository.get_portfolio_embeddedness_summary(session, current_user.tenant_id)
+
+
+# ─── B3+B6: Procurement Risk Panel ───────────────────────────────────────────
+
+async def get_risk_panel(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> "RiskPanelResponse":
+    """Return Procurement Risk Panel stats and compound key narrative."""
+    from app.domains.portfolio_insights.schemas import RiskPanelResponse
+    return await repository.get_risk_panel_data(session, current_user.tenant_id)
+
+
 # ─── Scoring config helpers ───────────────────────────────────────────────────
 
 def _config_to_snapshot(cfg: TenantScoringConfig) -> dict:

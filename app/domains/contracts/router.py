@@ -106,7 +106,9 @@ async def list_contracts(
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
-    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+    # Enrich with cross-domain JOIN data (vendor_name, backup_owner_name not on Contract ORM)
+    enriched = [await service._contract_to_read(session, c) for c in items]
+    return PaginatedResponse(items=enriched, total=total, limit=limit, offset=offset)
 
 
 @contract_router.post("", response_model=ContractRead, status_code=201)
@@ -118,7 +120,7 @@ async def create_contract(
     """Create contract. Auto-computes notice_deadline_date."""
     contract = await service.create_contract(session, body, current_user)
     await session.commit()
-    return contract
+    return await service._contract_to_read(session, contract)
 
 
 # ─── Clause Analysis (Phase 3 — moved from costs router per Finding #4) ──
@@ -170,6 +172,10 @@ async def get_contract(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     contract = await service.get_contract(session, contract_id)
+    # Enrich cross-domain fields not present on the Contract ORM model
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    contract.vendor_name = cross["vendor_name"]
+    contract.backup_owner_name = cross["backup_owner_name"]
     # BU scoping: ensure user has access to at least one subscription's BU
     user = await tenant_repo.get_user_by_id(session, current_user.user_id)
     if user:
@@ -272,7 +278,7 @@ async def update_contract(
     """Update contract. Re-computes notice_deadline_date if dates change."""
     contract = await service.update_contract(session, contract_id, body, current_user)
     await session.commit()
-    return contract
+    return await service._contract_to_read(session, contract)
 
 
 @contract_router.delete("/{contract_id}", response_model=MessageResponse)
@@ -298,7 +304,7 @@ async def reassign_contract_owner(
         session, contract_id, body.new_owner_id, body.reason, current_user
     )
     await session.commit()
-    return contract
+    return await service._contract_to_read(session, contract)
 
 
 # ─── Subscription Router ────────────────────────────────────────────────────
@@ -377,7 +383,13 @@ async def get_subscription(
         )
         enforce_bu_access(sub.business_unit_id, bu_ids)
     base = await service._subscription_to_read(session, sub)
-    return SubDetailRead.model_validate({**base.model_dump(), **sub.__dict__})
+    return SubDetailRead.model_validate({
+        **base.model_dump(),
+        **sub.__dict__,
+        "contract_reference": sub.contract_reference,
+        "contract_end_date": sub.contract_end_date,
+        "auto_renewal": sub.auto_renewal,
+    })
 
 
 @subscription_router.patch("/{subscription_id}", response_model=SubscriptionRead)
@@ -473,7 +485,8 @@ async def list_subscription_users(
         include_removed=include_removed,
         business_unit_id=business_unit_id,
     )
-    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+    enriched = [await service._user_assignment_to_read(session, a) for a in items]
+    return PaginatedResponse(items=enriched, total=total, limit=limit, offset=offset)
 
 
 @subscription_router.post(
@@ -493,7 +506,7 @@ async def assign_user_to_subscription(
         session, subscription_id, body, current_user
     )
     await session.commit()
-    return assignment
+    return await service._user_assignment_to_read(session, assignment)
 
 
 @subscription_router.patch(
@@ -513,7 +526,7 @@ async def update_user_assignment(
         session, assignment_id, body, current_user
     )
     await session.commit()
-    return assignment
+    return await service._user_assignment_to_read(session, assignment)
 
 
 @subscription_router.delete(
@@ -546,7 +559,7 @@ async def get_dormant_subscription_users(
     """Get users who haven't accessed this subscription in N days."""
     await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
     dormant_users = await service.get_dormant_users(session, subscription_id, days)
-    return dormant_users
+    return [await service._user_assignment_to_read(session, a) for a in dormant_users]
 
 
 # ─── Contract Escalation Terms ────────────────────────────────────────────
@@ -562,7 +575,10 @@ async def list_escalation_terms(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """List all escalation terms for a contract."""
-    return await service.list_escalation_terms(session, contract_id)
+    terms = await service.list_escalation_terms(session, contract_id)
+    # All terms share the same contract/vendor — look up vendor_name once
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    return [await service._escalation_term_to_read(t, cross["vendor_name"]) for t in terms]
 
 
 @contract_router.post(
@@ -579,7 +595,8 @@ async def create_escalation_term(
     """Add an escalation term to a contract."""
     term = await service.create_escalation_term(session, contract_id, body, current_user)
     await session.commit()
-    return term
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    return await service._escalation_term_to_read(term, cross["vendor_name"])
 
 
 @contract_router.put(
@@ -596,7 +613,8 @@ async def update_escalation_term(
     """Update an escalation term."""
     term = await service.update_escalation_term(session, contract_id, term_id, body, current_user)
     await session.commit()
-    return term
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    return await service._escalation_term_to_read(term, cross["vendor_name"])
 
 
 @contract_router.delete(
@@ -628,7 +646,9 @@ async def list_clauses(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """List all clauses for a contract."""
-    return await service.list_clauses(session, contract_id)
+    clauses = await service.list_clauses(session, contract_id)
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    return [await service._clause_to_read(c, cross["vendor_name"]) for c in clauses]
 
 
 @contract_router.post(
@@ -645,7 +665,8 @@ async def create_clause(
     """Add a clause to a contract."""
     clause = await service.create_clause(session, contract_id, body, current_user)
     await session.commit()
-    return clause
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    return await service._clause_to_read(clause, cross["vendor_name"])
 
 
 @contract_router.put(
@@ -662,7 +683,8 @@ async def update_clause(
     """Update a clause."""
     clause = await service.update_clause(session, contract_id, clause_id, body, current_user)
     await session.commit()
-    return clause
+    cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
+    return await service._clause_to_read(clause, cross["vendor_name"])
 
 
 @contract_router.delete(
@@ -695,7 +717,9 @@ async def list_cost_components(
 ):
     """List all cost components for a subscription."""
     await _enforce_subscription_bu_scoping(session, subscription_id, current_user)
-    return await service.list_cost_components(session, subscription_id)
+    components = await service.list_cost_components(session, subscription_id)
+    cross = await contract_repo.get_subscription_product_vendor_names(session, subscription_id)
+    return [await service._cost_component_to_read(c, cross["vendor_id"], cross["product_name"], cross["vendor_name"]) for c in components]
 
 
 @subscription_router.post(
@@ -715,7 +739,8 @@ async def create_cost_component(
         session, subscription_id, body, current_user
     )
     await session.commit()
-    return component
+    cross = await contract_repo.get_subscription_product_vendor_names(session, subscription_id)
+    return await service._cost_component_to_read(component, cross["vendor_id"], cross["product_name"], cross["vendor_name"])
 
 
 @subscription_router.put(
@@ -735,7 +760,8 @@ async def update_cost_component(
         session, subscription_id, component_id, body, current_user
     )
     await session.commit()
-    return component
+    cross = await contract_repo.get_subscription_product_vendor_names(session, subscription_id)
+    return await service._cost_component_to_read(component, cross["vendor_id"], cross["product_name"], cross["vendor_name"])
 
 
 @subscription_router.delete(
@@ -774,7 +800,7 @@ async def create_subscription_dependency(
     data = body.model_copy(update={"subscription_id": subscription_id})
     dependency = await service.create_subscription_dependency(session, data, current_user)
     await session.commit()
-    return dependency
+    return await service._dependency_to_read(session, dependency)
 
 
 @subscription_router.get(
@@ -792,7 +818,8 @@ async def list_subscription_dependencies(
     items, total = await service.list_subscription_dependencies(
         session, subscription_id, limit=limit, offset=offset
     )
-    return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
+    enriched = [await service._dependency_to_read(session, d) for d in items]
+    return PaginatedResponse(items=enriched, total=total, limit=limit, offset=offset)
 
 
 # ─── Dependency Router (tenant-scoped) ──────────────────────────────────────
@@ -811,7 +838,7 @@ async def get_subscription_dependency(
 ):
     """Get a specific dependency by ID."""
     dependency = await service.get_subscription_dependency(session, dependency_id)
-    return dependency
+    return await service._dependency_to_read(session, dependency)
 
 
 @dependency_router.patch(
@@ -829,7 +856,7 @@ async def update_subscription_dependency(
         session, dependency_id, body, current_user
     )
     await session.commit()
-    return dependency
+    return await service._dependency_to_read(session, dependency)
 
 
 @dependency_router.delete(
