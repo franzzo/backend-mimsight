@@ -718,7 +718,8 @@ async def get_subscription_rollup_inputs(
                 AND tse.tenant_id = CAST(:tid AS uuid)
                 AND tse.deleted_at IS NULL
             JOIN vendor_products vp ON vp.product_id = s.product_id
-            LEFT JOIN taxonomy_criticalities tc ON tc.code = vp.product_criticality
+            LEFT JOIN taxonomy_criticalities tc
+                ON tc.code = COALESCE(s.criticality_override, vp.product_criticality)
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND c.vendor_id = CAST(:vid AS uuid)
               AND s.deleted_at IS NULL
@@ -935,7 +936,8 @@ async def load_tenant_analytics_context(
             JOIN contracts c ON c.contract_id = s.contract_id
             JOIN vendors v ON v.vendor_id = c.vendor_id
             LEFT JOIN vendor_products vp ON vp.product_id = s.product_id
-            LEFT JOIN taxonomy_criticalities tc ON tc.code = vp.product_criticality
+            LEFT JOIN taxonomy_criticalities tc
+                ON tc.code = COALESCE(s.criticality_override, vp.product_criticality)
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND s.deleted_at IS NULL AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
@@ -1409,149 +1411,106 @@ async def get_portfolio_overview_rows(
 async def get_portfolio_embeddedness_summary(
     session: AsyncSession, tenant_id: UUID,
 ) -> "PortfolioEmbednessSummaryResponse":
-    """Aggregate embeddedness dimension counts across the tenant's active subscriptions.
-
-    Resolution order per indicator:
-      1. tenant_embeddedness_subscription_overrides (tenant override, if present)
-      2. product_embeddedness_ratings               (platform baseline, PLATFORM_ADMIN-rated)
-      3. 'LOW'                                       (safe default when neither exists)
-
-    Reports 4 indicators that map from the original stakeholder taxonomy:
-      API_INTEGRATED, USED_IN_TRADING_MODEL, COUNTERPARTY_CONTRACT, USED_IN_RISK_REPORTING
-    """
     from app.domains.portfolio_insights.schemas import (
         EmbeddednessDimensionBar,
         PortfolioEmbednessSummaryResponse,
     )
 
-    _JOIN_FRAGMENT = """
-        FROM subscriptions s
-        JOIN contracts c ON c.contract_id = s.contract_id
-        LEFT JOIN product_embeddedness_ratings per_ai
-            ON per_ai.product_id = s.product_id
-           AND per_ai.indicator_code = 'API_INTEGRATED'
-           AND per_ai.deleted_at IS NULL
-        LEFT JOIN tenant_embeddedness_subscription_overrides teso_ai
-            ON teso_ai.subscription_id = s.subscription_id
-           AND teso_ai.tenant_id = CAST(:tid AS uuid)
-           AND teso_ai.indicator_code = 'API_INTEGRATED'
-           AND teso_ai.deleted_at IS NULL
-        LEFT JOIN product_embeddedness_ratings per_tm
-            ON per_tm.product_id = s.product_id
-           AND per_tm.indicator_code = 'USED_IN_TRADING_MODEL'
-           AND per_tm.deleted_at IS NULL
-        LEFT JOIN tenant_embeddedness_subscription_overrides teso_tm
-            ON teso_tm.subscription_id = s.subscription_id
-           AND teso_tm.tenant_id = CAST(:tid AS uuid)
-           AND teso_tm.indicator_code = 'USED_IN_TRADING_MODEL'
-           AND teso_tm.deleted_at IS NULL
-        LEFT JOIN product_embeddedness_ratings per_cc
-            ON per_cc.product_id = s.product_id
-           AND per_cc.indicator_code = 'COUNTERPARTY_CONTRACT'
-           AND per_cc.deleted_at IS NULL
-        LEFT JOIN tenant_embeddedness_subscription_overrides teso_cc
-            ON teso_cc.subscription_id = s.subscription_id
-           AND teso_cc.tenant_id = CAST(:tid AS uuid)
-           AND teso_cc.indicator_code = 'COUNTERPARTY_CONTRACT'
-           AND teso_cc.deleted_at IS NULL
-        LEFT JOIN product_embeddedness_ratings per_rr
-            ON per_rr.product_id = s.product_id
-           AND per_rr.indicator_code = 'USED_IN_RISK_REPORTING'
-           AND per_rr.deleted_at IS NULL
-        LEFT JOIN tenant_embeddedness_subscription_overrides teso_rr
-            ON teso_rr.subscription_id = s.subscription_id
-           AND teso_rr.tenant_id = CAST(:tid AS uuid)
-           AND teso_rr.indicator_code = 'USED_IN_RISK_REPORTING'
-           AND teso_rr.deleted_at IS NULL
-        WHERE c.tenant_id = CAST(:tid AS uuid)
-          AND s.deleted_at IS NULL
-          AND c.deleted_at IS NULL
-          AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
-    """
+    # Step 1: load all active indicators from taxonomy, ordered by weight descending.
+    # This drives both response order and the SQL aggregation — zero hardcoding.
+    indicator_rows = await session.execute(
+        text("""
+            SELECT code, label
+            FROM taxonomy_embeddedness_indicators
+            WHERE is_active = true
+            ORDER BY numeric_value DESC
+        """)
+    )
+    indicators: list[tuple[str, str]] = [
+        (r["code"], r["label"]) for r in indicator_rows.mappings().all()
+    ]
 
-    # ── Step 1: per-indicator dimension counts ────────────────────────────────────
-    rows = await session.execute(
-        text(f"""
+    if not indicators:
+        return PortfolioEmbednessSummaryResponse(
+            dimensions=[],
+            high_embed_vendor_count=0,
+            total_scored_vendors=0,
+        )
+
+    # Step 2: resolve per-indicator ratings across all active subscriptions.
+    # CROSS JOIN with active indicators produces one row per (subscription, indicator).
+    # Resolution order: tenant override → platform baseline → 'LOW' safe default.
+    dim_rows = await session.execute(
+        text("""
             WITH resolved AS (
                 SELECT
-                    COALESCE(teso_ai.rating_override, per_ai.rating_code, 'LOW') AS api_integrated,
-                    COALESCE(teso_tm.rating_override, per_tm.rating_code, 'LOW') AS used_in_model,
-                    COALESCE(teso_cc.rating_override, per_cc.rating_code, 'LOW') AS benchmark_dependency,
-                    COALESCE(teso_rr.rating_override, per_rr.rating_code, 'LOW') AS reporting_dependency
-                {_JOIN_FRAGMENT}
+                    tei.code AS indicator_code,
+                    COALESCE(
+                        teso.rating_override,
+                        per.rating_code,
+                        'LOW'
+                    ) AS resolved_rating
+                FROM subscriptions s
+                JOIN contracts c
+                    ON c.contract_id = s.contract_id
+                CROSS JOIN taxonomy_embeddedness_indicators tei
+                LEFT JOIN product_embeddedness_ratings per
+                    ON per.product_id    = s.product_id
+                   AND per.indicator_code = tei.code
+                   AND per.deleted_at IS NULL
+                LEFT JOIN tenant_embeddedness_subscription_overrides teso
+                    ON teso.subscription_id = s.subscription_id
+                   AND teso.tenant_id       = CAST(:tid AS uuid)
+                   AND teso.indicator_code  = tei.code
+                   AND teso.deleted_at IS NULL
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL
+                  AND c.deleted_at IS NULL
+                  AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+                  AND tei.is_active = true
             )
             SELECT
-                COUNT(*) FILTER (WHERE api_integrated = 'HIGH')         AS api_high,
-                COUNT(*) FILTER (WHERE api_integrated = 'MEDIUM')       AS api_med,
-                COUNT(*) FILTER (WHERE api_integrated = 'LOW')          AS api_low,
-                COUNT(*) FILTER (WHERE used_in_model = 'HIGH')          AS model_high,
-                COUNT(*) FILTER (WHERE used_in_model = 'MEDIUM')        AS model_med,
-                COUNT(*) FILTER (WHERE used_in_model = 'LOW')           AS model_low,
-                COUNT(*) FILTER (WHERE benchmark_dependency = 'HIGH')   AS bench_high,
-                COUNT(*) FILTER (WHERE benchmark_dependency = 'MEDIUM') AS bench_med,
-                COUNT(*) FILTER (WHERE benchmark_dependency = 'LOW')    AS bench_low,
-                COUNT(*) FILTER (WHERE reporting_dependency = 'HIGH')   AS report_high,
-                COUNT(*) FILTER (WHERE reporting_dependency = 'MEDIUM') AS report_med,
-                COUNT(*) FILTER (WHERE reporting_dependency = 'LOW')    AS report_low,
-                COUNT(*)                                                 AS total_count
+                indicator_code,
+                COUNT(*) FILTER (WHERE resolved_rating = 'HIGH')   AS high_count,
+                COUNT(*) FILTER (WHERE resolved_rating = 'MEDIUM') AS medium_count,
+                COUNT(*) FILTER (WHERE resolved_rating = 'LOW')    AS low_count,
+                COUNT(*)                                            AS total_count
             FROM resolved
+            GROUP BY indicator_code
         """).bindparams(tid=str(tenant_id))
     )
-    r = rows.mappings().first()
+    dim_map = {r["indicator_code"]: r for r in dim_rows.mappings().all()}
 
-    # ── Step 2: count highly-embedded vendors ────────────────────────────────────
-    # HIGH=3, MEDIUM=2, LOW=1; avg product score >= 8.5/12 ≈ vendor rollup HIGH band.
+    # Step 3: high-embed vendor count from precomputed vendor_risk_scores.
+    # embeddedness_rollup is already normalised to 0–12; the HIGH_BAND threshold
+    # of 9 is the same constant used in scoring/embeddedness.py.
     vendor_rows = await session.execute(
-        text(f"""
-            WITH resolved_scores AS (
-                SELECT
-                    c.vendor_id,
-                    (CASE COALESCE(teso_ai.rating_override, per_ai.rating_code, 'LOW')
-                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                   + CASE COALESCE(teso_tm.rating_override, per_tm.rating_code, 'LOW')
-                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                   + CASE COALESCE(teso_cc.rating_override, per_cc.rating_code, 'LOW')
-                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                   + CASE COALESCE(teso_rr.rating_override, per_rr.rating_code, 'LOW')
-                         WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                    )::numeric AS product_score
-                {_JOIN_FRAGMENT}
-            ),
-            vendor_avg AS (
-                SELECT vendor_id, AVG(product_score) AS avg_score
-                FROM resolved_scores
-                GROUP BY vendor_id
-            )
+        text("""
             SELECT
-                COUNT(*) FILTER (WHERE avg_score >= 8.5) AS high_count,
-                COUNT(*)                                  AS total_count
-            FROM vendor_avg
+                COUNT(*) FILTER (WHERE embeddedness_rollup >= 9) AS high_count,
+                COUNT(*)                                          AS total_count
+            FROM vendor_risk_scores
+            WHERE tenant_id = CAST(:tid AS uuid)
+              AND deleted_at IS NULL
         """).bindparams(tid=str(tenant_id))
     )
     vr = vendor_rows.mappings().first()
-    high_embed_count = int(vr["high_count"] or 0)
-    total_scored_count = int(vr["total_count"] or 0)
+    high_embed_count = int(vr["high_count"] or 0) if vr else 0
+    total_scored_count = int(vr["total_count"] or 0) if vr else 0
 
-    # ── Step 3: build dimension bars ─────────────────────────────────────────────
-
-    def _make_bar(dimension: str, label: str, high: int, med: int, low: int) -> EmbeddednessDimensionBar:
-        real_total = high + med + low
-        if real_total == 0:
-            # Defensive guard — should not occur with the COALESCE-to-'LOW' fallback
-            # above, but protects against edge cases (no active subscriptions at all).
+    # Step 4: build one EmbeddednessDimensionBar per active indicator.
+    # Ordering preserved from Step 1 (highest-weight first).
+    def _make_bar(
+        code: str, label: str, high: int, med: int, low: int,
+    ) -> EmbeddednessDimensionBar:
+        total = high + med + low
+        if total == 0:
             return EmbeddednessDimensionBar(
-                dimension=dimension,
-                label=label,
-                aggregate_label="LOW",
-                high_count=0,
-                medium_count=0,
-                low_count=0,
-                total_count=0,
+                dimension=code, label=label, aggregate_label="LOW",
+                high_count=0, medium_count=0, low_count=0, total_count=0,
                 bar_pct=Decimal("0"),
             )
-        # bar_pct: weighted prominence — HIGH=100, MEDIUM=50, LOW contributes 0
-        bar_pct = Decimal(str(round((high * 100 + med * 50) / real_total, 1)))
-        # Dominant label — requires strict majority to avoid 0>=0 false-HIGH
+        bar_pct = Decimal(str(round((high * 100 + med * 50) / total, 1)))
         if high > 0 and high >= med and high >= low:
             agg = "HIGH"
         elif med > 0 and med >= low:
@@ -1559,25 +1518,20 @@ async def get_portfolio_embeddedness_summary(
         else:
             agg = "LOW"
         return EmbeddednessDimensionBar(
-            dimension=dimension,
-            label=label,
-            aggregate_label=agg,
-            high_count=high,
-            medium_count=med,
-            low_count=low,
-            total_count=real_total,
+            dimension=code, label=label, aggregate_label=agg,
+            high_count=high, medium_count=med, low_count=low, total_count=total,
             bar_pct=bar_pct,
         )
 
     dimensions = [
-        _make_bar("api_integrated", "API Integrated",
-                  int(r["api_high"] or 0), int(r["api_med"] or 0), int(r["api_low"] or 0)),
-        _make_bar("used_in_model", "Used in Trading Model",
-                  int(r["model_high"] or 0), int(r["model_med"] or 0), int(r["model_low"] or 0)),
-        _make_bar("benchmark_dependency", "Contract Benchmark",
-                  int(r["bench_high"] or 0), int(r["bench_med"] or 0), int(r["bench_low"] or 0)),
-        _make_bar("reporting_dependency", "Risk/Reporting Usage",
-                  int(r["report_high"] or 0), int(r["report_med"] or 0), int(r["report_low"] or 0)),
+        _make_bar(
+            code,
+            label,
+            int(dim_map[code]["high_count"] or 0) if code in dim_map else 0,
+            int(dim_map[code]["medium_count"] or 0) if code in dim_map else 0,
+            int(dim_map[code]["low_count"] or 0) if code in dim_map else 0,
+        )
+        for code, label in indicators
     ]
 
     return PortfolioEmbednessSummaryResponse(

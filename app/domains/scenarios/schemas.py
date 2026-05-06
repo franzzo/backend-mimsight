@@ -250,6 +250,19 @@ class SavingsVarianceRead(ApiResponseModel):
     actions: list[ActionROISummary]
 
 
+# ─── Vendor Risk Context ────────────────────────────────────────────────────
+
+
+class VendorRiskContext(ReadBaseModel):
+    vendor_id: UUID
+    vendor_name: str
+    switching_difficulty: Decimal
+    business_criticality: Decimal
+    embeddedness_rollup: Decimal
+    quadrant: str
+    risk_level: str
+
+
 # ─── Detail Schema ─────────────────────────────────────────────────────────
 
 
@@ -257,9 +270,10 @@ class ScenarioDetailRead(ScenarioRead):
     """Scenario with embedded actions."""
 
     actions: list[ScenarioActionRead] = []
-    total_action_count: int | None = None       # all actions regardless of BU filter
-    visible_action_count: int | None = None     # actions visible after BU filter
-    totals_scope: str = "full"                  # "full" or "bu_filtered"
+    total_action_count: int | None = None
+    visible_action_count: int | None = None
+    totals_scope: str = "full"
+    vendor_risk_context: list[VendorRiskContext] = []
 
 
 # ─── Suggestions & Opportunity ─────────────────────────────────────────────

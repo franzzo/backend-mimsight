@@ -2294,11 +2294,217 @@ def run(*, wipe_first: bool = True) -> None:
         _seed_attestation_responses(conn)
         _seed_attestation_recipients(conn)  # NOT NULL FK → subscription_user_assignments
 
+        # Platform-scope: product embeddedness ratings (no tenant_id — survives wipe).
+        # Must run before _compute_portfolio_insights() so all 8 indicator ratings exist.
+        _seed_product_embeddedness_ratings(conn)
+
     # Portfolio Insights computed data — runs after the sync psycopg block closes
     # so all source data (subscriptions, overlaps, benchmarks) is committed first.
     _compute_portfolio_insights()
 
     print(f"Seed complete — APP_ENV={APP_ENV} / tenant GETC ({T})")
+
+
+def _seed_product_embeddedness_ratings(conn) -> None:
+    """Platform-scope: seed H/M/L embeddedness ratings for all active products.
+
+    Ratings are managed by PLATFORM_ADMIN and have no tenant_id, so they survive
+    the tenant wipe-and-reseed cycle. ON CONFLICT DO NOTHING makes this idempotent;
+    existing ratings from prior admin API writes are preserved.
+
+    Ratings are grounded in real-world commodity/financial data industry usage:
+    - API_INTEGRATED, USED_IN_TRADING_MODEL, COUNTERPARTY_CONTRACT, USED_IN_RISK_REPORTING
+      were seeded during initial platform setup via the admin API.
+    - USED_IN_ERP, USED_IN_BOARD_REPORTING, USED_IN_DAILY_OPERATIONS, USED_AS_REFERENCE
+      are Phase 1a additions — this function ensures all 8 × 18 = 144 rows exist.
+    """
+    ratings = [
+        # fmt: off
+        # (product_name, vendor_name, indicator_code, rating_code)
+        # ── API_INTEGRATED: product exposes a machine-readable data API ─────────────
+        ("Argus Crude",                             "Argus Media",                   "API_INTEGRATED",           "MEDIUM"),
+        ("Argus Crude Report",                      "Argus Media",                   "API_INTEGRATED",           "MEDIUM"),
+        ("Argus Fertilizer",                        "Argus Media",                   "API_INTEGRATED",           "MEDIUM"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "API_INTEGRATED",           "HIGH"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "API_INTEGRATED",           "MEDIUM"),
+        ("Uranium SEA",                             "Energy Aspects",                "API_INTEGRATED",           "MEDIUM"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "API_INTEGRATED",           "MEDIUM"),
+        ("ICIS Chemical Business",                  "ICIS",                          "API_INTEGRATED",           "MEDIUM"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "API_INTEGRATED",           "MEDIUM"),
+        ("Kpler Commodities",                       "Kpler",                         "API_INTEGRATED",           "MEDIUM"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "API_INTEGRATED",           "MEDIUM"),
+        ("Platts Gas Assessment",                   "Platts",                        "API_INTEGRATED",           "MEDIUM"),
+        ("Platts Oil Price Assessment",             "Platts",                        "API_INTEGRATED",           "MEDIUM"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "API_INTEGRATED",           "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "API_INTEGRATED",           "MEDIUM"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "API_INTEGRATED",           "MEDIUM"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "API_INTEGRATED",           "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "API_INTEGRATED",           "MEDIUM"),
+        # ── USED_IN_TRADING_MODEL: data feeds quantitative or algo trading models ───
+        ("Argus Crude",                             "Argus Media",                   "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Argus Crude Report",                      "Argus Media",                   "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Argus Fertilizer",                        "Argus Media",                   "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "USED_IN_TRADING_MODEL",    "HIGH"),
+        ("Uranium SEA",                             "Energy Aspects",                "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("ICIS Chemical Business",                  "ICIS",                          "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Kpler Commodities",                       "Kpler",                         "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Platts Gas Assessment",                   "Platts",                        "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Platts Oil Price Assessment",             "Platts",                        "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "USED_IN_TRADING_MODEL",    "MEDIUM"),
+        # ── COUNTERPARTY_CONTRACT: referenced in legal contracts with counterparties ─
+        ("Argus Crude",                             "Argus Media",                   "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Argus Crude Report",                      "Argus Media",                   "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Argus Fertilizer",                        "Argus Media",                   "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Uranium SEA",                             "Energy Aspects",                "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("ICIS Chemical Business",                  "ICIS",                          "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Kpler Commodities",                       "Kpler",                         "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Platts Gas Assessment",                   "Platts",                        "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Platts Oil Price Assessment",             "Platts",                        "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "COUNTERPARTY_CONTRACT",    "MEDIUM"),
+        # ── USED_IN_RISK_REPORTING: feeds regulatory or internal risk reports ───────
+        ("Argus Crude",                             "Argus Media",                   "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Argus Crude Report",                      "Argus Media",                   "USED_IN_RISK_REPORTING",   "HIGH"),
+        ("Argus Fertilizer",                        "Argus Media",                   "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Uranium SEA",                             "Energy Aspects",                "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("ICIS Chemical Business",                  "ICIS",                          "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Kpler Commodities",                       "Kpler",                         "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Platts Gas Assessment",                   "Platts",                        "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Platts Oil Price Assessment",             "Platts",                        "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "USED_IN_RISK_REPORTING",   "MEDIUM"),
+        # ── USED_IN_ERP: data feed into ERP / treasury / risk management systems ────
+        ("Argus Crude",                             "Argus Media",                   "USED_IN_ERP",              "LOW"),
+        ("Argus Crude Report",                      "Argus Media",                   "USED_IN_ERP",              "LOW"),
+        ("Argus Fertilizer",                        "Argus Media",                   "USED_IN_ERP",              "LOW"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "USED_IN_ERP",              "HIGH"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "USED_IN_ERP",              "MEDIUM"),
+        ("Uranium SEA",                             "Energy Aspects",                "USED_IN_ERP",              "LOW"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "USED_IN_ERP",              "LOW"),
+        ("ICIS Chemical Business",                  "ICIS",                          "USED_IN_ERP",              "LOW"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "USED_IN_ERP",              "LOW"),
+        ("Kpler Commodities",                       "Kpler",                         "USED_IN_ERP",              "LOW"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "USED_IN_ERP",              "LOW"),
+        ("Platts Gas Assessment",                   "Platts",                        "USED_IN_ERP",              "LOW"),
+        ("Platts Oil Price Assessment",             "Platts",                        "USED_IN_ERP",              "MEDIUM"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "USED_IN_ERP",              "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "USED_IN_ERP",              "LOW"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "USED_IN_ERP",              "MEDIUM"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "USED_IN_ERP",              "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "USED_IN_ERP",              "LOW"),
+        # ── USED_IN_BOARD_REPORTING: data appears in executive / board-level reports ─
+        ("Argus Crude",                             "Argus Media",                   "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Argus Crude Report",                      "Argus Media",                   "USED_IN_BOARD_REPORTING",  "MEDIUM"),
+        ("Argus Fertilizer",                        "Argus Media",                   "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "USED_IN_BOARD_REPORTING",  "MEDIUM"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "USED_IN_BOARD_REPORTING",  "MEDIUM"),
+        ("Uranium SEA",                             "Energy Aspects",                "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("ICIS Chemical Business",                  "ICIS",                          "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Kpler Commodities",                       "Kpler",                         "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Platts Gas Assessment",                   "Platts",                        "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Platts Oil Price Assessment",             "Platts",                        "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "USED_IN_BOARD_REPORTING",  "HIGH"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "USED_IN_BOARD_REPORTING",  "LOW"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "USED_IN_BOARD_REPORTING",  "MEDIUM"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "USED_IN_BOARD_REPORTING",  "HIGH"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "USED_IN_BOARD_REPORTING",  "HIGH"),
+        # ── USED_IN_DAILY_OPERATIONS: consumed every working day in live operations ──
+        ("Argus Crude",                             "Argus Media",                   "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Argus Crude Report",                      "Argus Media",                   "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Argus Fertilizer",                        "Argus Media",                   "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Uranium SEA",                             "Energy Aspects",                "USED_IN_DAILY_OPERATIONS", "LOW"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("ICIS Chemical Business",                  "ICIS",                          "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("Kpler Commodities",                       "Kpler",                         "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Platts Gas Assessment",                   "Platts",                        "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("Platts Oil Price Assessment",             "Platts",                        "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "USED_IN_DAILY_OPERATIONS", "HIGH"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "USED_IN_DAILY_OPERATIONS", "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "USED_IN_DAILY_OPERATIONS", "LOW"),
+        # ── USED_AS_REFERENCE: cited as the price/data reference in contracts or practice
+        ("Argus Crude",                             "Argus Media",                   "USED_AS_REFERENCE",        "HIGH"),
+        ("Argus Crude Report",                      "Argus Media",                   "USED_AS_REFERENCE",        "HIGH"),
+        ("Argus Fertilizer",                        "Argus Media",                   "USED_AS_REFERENCE",        "MEDIUM"),
+        ("Bloomberg Data License",                  "Bloomberg",                     "USED_AS_REFERENCE",        "HIGH"),
+        ("Bloomberg Terminal",                      "Bloomberg",                     "USED_AS_REFERENCE",        "HIGH"),
+        ("Uranium SEA",                             "Energy Aspects",                "USED_AS_REFERENCE",        "LOW"),
+        ("Fastmarkets Base Metals",                 "Fastmarkets",                   "USED_AS_REFERENCE",        "HIGH"),
+        ("ICIS Chemical Business",                  "ICIS",                          "USED_AS_REFERENCE",        "HIGH"),
+        ("ICIS Petrochemicals",                     "ICIS",                          "USED_AS_REFERENCE",        "HIGH"),
+        ("Kpler Commodities",                       "Kpler",                         "USED_AS_REFERENCE",        "MEDIUM"),
+        ("Kpler Commodities Tracker",               "Kpler",                         "USED_AS_REFERENCE",        "MEDIUM"),
+        ("Platts Gas Assessment",                   "Platts",                        "USED_AS_REFERENCE",        "HIGH"),
+        ("Platts Oil Price Assessment",             "Platts",                        "USED_AS_REFERENCE",        "HIGH"),
+        ("S&P Global Market Intelligence",          "S&P Global",                    "USED_AS_REFERENCE",        "MEDIUM"),
+        ("Platts Metals",                           "S&P Global Commodity Insights", "USED_AS_REFERENCE",        "HIGH"),
+        ("Platts Oil Benchmarks",                   "S&P Global Commodity Insights", "USED_AS_REFERENCE",        "HIGH"),
+        ("S&P Global Market Intelligence Platform", "S&P Global Commodity Insights", "USED_AS_REFERENCE",        "MEDIUM"),
+        ("Wood Mackenzie Lens",                     "Wood Mackenzie",                "USED_AS_REFERENCE",        "MEDIUM"),
+        # fmt: on
+    ]
+
+    inserted = 0
+    for product_name, vendor_name, indicator_code, rating_code in ratings:
+        result = conn.execute(
+            text("""
+                INSERT INTO product_embeddedness_ratings
+                    (id, product_id, indicator_code, rating_code, created_at, updated_at)
+                SELECT
+                    gen_random_uuid(),
+                    vp.product_id,
+                    :indicator_code,
+                    :rating_code,
+                    NOW(),
+                    NOW()
+                FROM vendor_products vp
+                JOIN vendors v ON vp.vendor_id = v.vendor_id
+                WHERE vp.product_name = :product_name
+                  AND v.vendor_name   = :vendor_name
+                  AND vp.deleted_at IS NULL
+                ON CONFLICT ON CONSTRAINT uq_product_embeddedness_rating DO NOTHING
+            """),
+            {
+                "product_name":   product_name,
+                "vendor_name":    vendor_name,
+                "indicator_code": indicator_code,
+                "rating_code":    rating_code,
+            },
+        )
+        inserted += result.rowcount
+    print(f"  → {inserted} product embeddedness ratings seeded (ON CONFLICT DO NOTHING).")
 
 
 def _compute_portfolio_insights() -> None:
@@ -2323,12 +2529,84 @@ def _compute_portfolio_insights() -> None:
 
 
 async def _async_compute_portfolio_insights(tenant_id) -> None:
+    import uuid
     from app.core.database import async_session_factory
+    from app.core.security import CurrentUser
+    from app.core.exceptions import BusinessRuleViolation
     from app.domains.portfolio_insights.service import (
         initialise_tenant_scoring_config,
         recompute_all_vendor_risks_for_tenant,
         regenerate_insights_for_tenant,
+        create_subscription_embeddedness,
+        update_subscription_embeddedness,
     )
+    from app.domains.portfolio_insights.schemas import (
+        SubscriptionEmbeddednessCreate,
+        SubscriptionEmbeddednessUpdate,
+    )
+    from app.domains.portfolio_insights import repository
+
+    GETC_PM = CurrentUser(
+        user_id=uuid.UUID("ce000001-0000-0000-0000-000000000002"),
+        tenant_id=tenant_id,
+        role_name="PROCUREMENT_MANAGER",
+        email="david.chen@getc.internal",
+    )
+
+    # (subscription_id, usage_context) — grounded in GETC product usage patterns
+    SUBSCRIPTION_EMBEDDEDNESS = [
+        ("ce000004-0000-0000-0000-000000000001", "TRADING_MODEL_INPUT"),
+        ("ce000004-0000-0000-0000-000000000002", "EMBEDDED_IN_SYSTEM"),
+        ("ce000004-0000-0000-0000-000000000003", "STRATEGIC_PLANNING"),
+        ("ce000004-0000-0000-0000-000000000004", "CONTRACT_BENCHMARK_USE"),
+        ("ce000004-0000-0000-0000-000000000005", "CONTRACT_BENCHMARK_USE"),
+        ("ce000004-0000-0000-0000-000000000006", "STRATEGIC_PLANNING"),
+        ("ce000004-0000-0000-0000-000000000007", "OPERATIONAL_WORKFLOW"),
+        ("ce000004-0000-0000-0000-000000000008", "PRICING_VALUATION"),
+        ("ce000004-0000-0000-0000-000000000009", "PRICING_VALUATION"),
+    ]
+
+    from datetime import date as _date
+    reviewed_on = _date(2026, 4, 1)
+
+    created = 0
+    updated = 0
+    for sub_id_str, usage_ctx in SUBSCRIPTION_EMBEDDEDNESS:
+        sub_id = uuid.UUID(sub_id_str)
+        async with async_session_factory() as session:
+            try:
+                await create_subscription_embeddedness(
+                    session,
+                    SubscriptionEmbeddednessCreate(
+                        subscription_id=sub_id,
+                        usage_context=usage_ctx,
+                        last_reviewed_at=reviewed_on,
+                    ),
+                    GETC_PM,
+                )
+                await session.commit()
+                created += 1
+            except BusinessRuleViolation as exc:
+                await session.rollback()
+                if "DUPLICATE_EMBEDDEDNESS" not in str(exc):
+                    raise
+                async with async_session_factory() as s2:
+                    existing = await repository.get_subscription_embeddedness_by_subscription(
+                        s2, tenant_id, sub_id
+                    )
+                    if existing is not None:
+                        await update_subscription_embeddedness(
+                            s2,
+                            existing.embeddedness_id,
+                            SubscriptionEmbeddednessUpdate(
+                                usage_context=usage_ctx,
+                                last_reviewed_at=reviewed_on,
+                            ),
+                            GETC_PM,
+                        )
+                        await s2.commit()
+                        updated += 1
+    print(f"  → {created} subscription embeddedness records created, {updated} updated")
 
     async with async_session_factory() as session:
         await initialise_tenant_scoring_config(session, tenant_id)

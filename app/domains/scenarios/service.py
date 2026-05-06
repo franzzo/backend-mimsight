@@ -31,6 +31,7 @@ from app.domains.scenarios.schemas import (
     ScenarioRead,
     ScenarioSuggestion,
     ScenarioUpdate,
+    VendorRiskContext,
 )
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
@@ -293,6 +294,26 @@ async def get_scenario_detail(
         totals_scope = "full"
         visible_count = total_action_count
 
+    # Phase 4b: vendor risk context — batch-load all vendor risk scores then project
+    # only the vendors present in this scenario's actions. Single SELECT, no N+1.
+    from app.domains.portfolio_insights import repository as pi_repo
+    all_risk_scores = await pi_repo.get_vendor_risk_scores(session, scenario.tenant_id)
+    risk_by_vendor = {vrs.vendor_id: vrs for vrs in all_risk_scores}
+    vendor_ids_in_scenario = {a.vendor_id for a in all_actions_read}
+    vendor_risk_context = [
+        VendorRiskContext(
+            vendor_id=vrs.vendor_id,
+            vendor_name=vrs.vendor_name,
+            switching_difficulty=vrs.switching_difficulty,
+            business_criticality=vrs.business_criticality,
+            embeddedness_rollup=vrs.embeddedness_rollup,
+            quadrant=vrs.quadrant,
+            risk_level=vrs.risk_level,
+        )
+        for vid in vendor_ids_in_scenario
+        if (vrs := risk_by_vendor.get(vid)) is not None
+    ]
+
     return ScenarioDetailRead(
         scenario_id=scenario.scenario_id,
         tenant_id=scenario.tenant_id,
@@ -315,6 +336,7 @@ async def get_scenario_detail(
         total_action_count=total_action_count,
         visible_action_count=visible_count,
         totals_scope=totals_scope,
+        vendor_risk_context=vendor_risk_context,
     )
 
 
@@ -1069,7 +1091,55 @@ async def get_suggestions(
             seen[key] = len(deduped)
             deduped.append(s)
 
-    return deduped
+    # Phase 4b: enrich suggestions with vendor risk context — switching_difficulty
+    # and business_criticality surface as coverage_gap_risk warnings so procurement
+    # managers see exit risk alongside savings opportunity.
+    from app.domains.portfolio_insights import repository as pi_repo
+    all_risk_scores = await pi_repo.get_vendor_risk_scores(session, current_user.tenant_id)
+    risk_by_vendor = {vrs.vendor_id: vrs for vrs in all_risk_scores}
+
+    enriched: list[ScenarioSuggestion] = []
+    for s in deduped:
+        if s.vendor_id is None or s.vendor_id not in risk_by_vendor:
+            enriched.append(s)
+            continue
+        vrs = risk_by_vendor[s.vendor_id]
+        risk_notes: list[str] = []
+        if vrs.quadrant == "STRATEGIC_LOCKIN":
+            risk_notes.append(
+                f"Strategic lock-in — switching difficulty {vrs.switching_difficulty:.0f}/100"
+            )
+        elif vrs.switching_difficulty >= Decimal("75"):
+            risk_notes.append(
+                f"Very high switching difficulty ({vrs.switching_difficulty:.0f}/100)"
+            )
+        elif vrs.switching_difficulty >= Decimal("50"):
+            risk_notes.append(
+                f"High switching difficulty ({vrs.switching_difficulty:.0f}/100)"
+            )
+        if vrs.business_criticality >= Decimal("75"):
+            risk_notes.append(
+                f"business criticality {vrs.business_criticality:.0f}/100"
+            )
+        if risk_notes:
+            existing = s.coverage_gap_risk or ""
+            sep = " | " if existing else ""
+            enriched.append(s.model_copy(update={
+                "coverage_gap_risk": existing + sep + "; ".join(risk_notes)
+            }))
+        else:
+            enriched.append(s)
+
+    # Sort: STRATEGIC_LOCKIN first, then highest switching_difficulty, then highest savings.
+    # Vendors with no risk score sort last within their savings tier.
+    def _risk_sort_key(s: ScenarioSuggestion) -> tuple:
+        if s.vendor_id and s.vendor_id in risk_by_vendor:
+            vrs = risk_by_vendor[s.vendor_id]
+            lockin_rank = 0 if vrs.quadrant == "STRATEGIC_LOCKIN" else 1
+            return (lockin_rank, -vrs.switching_difficulty, -s.estimated_savings)
+        return (2, Decimal("0"), -s.estimated_savings)
+
+    return sorted(enriched, key=_risk_sort_key)
 
 
 # ─── Opportunity Score (R-CST-05) ─────────────────────────────────────────
