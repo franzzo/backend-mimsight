@@ -99,10 +99,12 @@ class TaxonomyCriticality(TimestampMixin, SoftDeleteMixin, Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Numeric scoring weight (0–100) used by portfolio insights criticality calculations.
+    numeric_value: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
 
 
 class TaxonomyEmbeddedness(TimestampMixin, SoftDeleteMixin, Base):
-    """Taxonomy Layer G — embeddedness signals."""
+    """Taxonomy Layer G — embeddedness signals with platform scoring weights (0–100)."""
     __tablename__ = "taxonomy_embeddedness_indicators"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
@@ -111,6 +113,9 @@ class TaxonomyEmbeddedness(TimestampMixin, SoftDeleteMixin, Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Platform default scoring weight (0–100). Two-tier: tenant may override via
+    # tenant_embeddedness_weight_overrides. Mirrors taxonomy_criticalities.numeric_value.
+    numeric_value: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
 
 
 class TaxonomyUsageContext(TimestampMixin, SoftDeleteMixin, Base):
@@ -177,6 +182,18 @@ class TaxonomyRatingLevel(TimestampMixin, SoftDeleteMixin, Base):
 # taxonomy management fields (is_active, display_order, timestamps, soft-delete).
 # Imported here as TaxonomyDataType so the taxonomy CRUD stack can use it uniformly.
 from app.shared.reference_data import DataType as TaxonomyDataType  # noqa: E402
+
+
+class TaxonomyDependencyType(TimestampMixin, SoftDeleteMixin, Base):
+    """Subscription dependency type classifications — DB-managed taxonomy replacing DependencyType enum."""
+    __tablename__ = "taxonomy_dependency_types"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
 class TaxonomyCapability(TimestampMixin, SoftDeleteMixin, Base):

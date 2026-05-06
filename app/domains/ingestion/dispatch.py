@@ -28,7 +28,6 @@ from app.domains.ingestion.loaders import (
     load_vendor_contacts,
     load_vendor_notes,
     load_vendor_relationship_scores,
-    load_vendor_switching_conditions,
 )
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.row_models import (
@@ -47,7 +46,6 @@ from app.domains.ingestion.row_models import (
     ValidatedVendorContactRow,
     ValidatedVendorNoteRow,
     ValidatedVendorRelationshipScoreRow,
-    ValidatedVendorSwitchingConditionRow,
 )
 from app.domains.ingestion.validators import (
     validate_business_unit_rows,
@@ -65,7 +63,6 @@ from app.domains.ingestion.validators import (
     validate_vendor_contact_rows,
     validate_vendor_notes_rows,
     validate_vendor_relationship_score_rows,
-    validate_vendor_switching_condition_rows,
 )
 from app.shared.enums import TemplateType
 
@@ -104,8 +101,6 @@ async def dispatch_validate(
         return await validate_vendor_catalog_rows(session, rows)
     elif template_type == TemplateType.PRODUCT_CATALOG:
         return await validate_product_catalog_rows(session, rows)
-    elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
-        return await validate_vendor_switching_condition_rows(session, rows)
     elif template_type == TemplateType.PRODUCT_COVERAGE:
         return await validate_product_coverage_rows(session, rows)
     elif template_type == TemplateType.PRODUCT_CAPABILITIES:
@@ -166,9 +161,6 @@ async def dispatch_load(
     elif template_type == TemplateType.PRODUCT_CATALOG:
         typed = [ValidatedProductCatalogRow(**r) for r in raw_rows]
         return await load_product_catalog(session, typed, batch, user_id)
-    elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
-        typed = [ValidatedVendorSwitchingConditionRow(**r) for r in raw_rows]
-        return await load_vendor_switching_conditions(session, typed, batch, user_id)
     elif template_type == TemplateType.PRODUCT_COVERAGE:
         typed = [ValidatedProductCoverageRow(**r) for r in raw_rows]
         return await load_product_coverage(session, typed, batch, user_id)

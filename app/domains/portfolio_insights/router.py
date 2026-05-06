@@ -7,10 +7,6 @@ Session 2a endpoints:
   GET /portfolio-insights/dependency-matrix
 
 Session 2b endpoints (Component 3):
-  GET    /portfolio-insights/embeddedness/profiles
-  POST   /portfolio-insights/embeddedness/profiles
-  PUT    /portfolio-insights/embeddedness/profiles/{profile_id}
-  DELETE /portfolio-insights/embeddedness/profiles/{profile_id}
   GET    /portfolio-insights/embeddedness/subscription/{subscription_id}
   POST   /portfolio-insights/embeddedness/subscription
   PUT    /portfolio-insights/embeddedness/subscription/{embeddedness_id}
@@ -22,7 +18,6 @@ Session 2c endpoints (Components 5, 7):
   POST /portfolio-insights/insights/{insight_id}/acknowledge
   POST /portfolio-insights/insights/{insight_id}/dismiss
 
-Platform profile endpoints use get_async_session (no RLS — shared catalog).
 Tenant subscription endpoints use get_current_tenant_session (RLS active).
 """
 
@@ -44,16 +39,23 @@ from app.domains.portfolio_insights.schemas import (
     InsightDismissRequest,
     PortfolioEmbednessSummaryResponse,
     PortfolioOverviewItem,
-    ProductEmbeddednessProfileCreate,
-    ProductEmbeddednessProfileRead,
-    ProductEmbeddednessProfileUpdate,
+    ProductEmbeddednessRatingCreate,
+    ProductEmbeddednessRatingRead,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
     RiskPanelResponse,
     ScoringPresetRead,
     SubscriptionEmbeddednessCreate,
+    SubscriptionEmbeddednessOverrideCreate,
+    SubscriptionEmbeddednessOverrideRead,
     SubscriptionEmbeddednessRead,
     SubscriptionEmbeddednessUpdate,
+    TenantCriticalityWeightOverrideCreate,
+    TenantCriticalityWeightOverrideRead,
+    TenantCriticalityWeightOverrideUpdate,
+    TenantEmbeddednessWeightOverrideCreate,
+    TenantEmbeddednessWeightOverrideRead,
+    TenantEmbeddednessWeightOverrideUpdate,
     TenantScoringConfigRead,
     TenantScoringConfigUpdate,
     VendorEmbeddednessRollup,
@@ -98,72 +100,6 @@ async def dependency_matrix(
 ) -> DependencyMatrixResponse:
     """Dependency matrix bubbles (x=switching difficulty, y=business criticality)."""
     return await service.get_dependency_matrix(session, current_user)
-
-
-# ─── Component 3: Platform profile CRUD (PLATFORM_ADMIN only) ────────────────
-
-@router.get("/embeddedness/profiles", response_model=list[ProductEmbeddednessProfileRead])
-async def list_product_profiles(
-    product_id: UUID | None = Query(default=None),
-    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
-    session: AsyncSession = Depends(get_async_session),
-) -> list[ProductEmbeddednessProfileRead]:
-    """List platform embeddedness profiles, optionally filtered by product_id."""
-    return await service.list_product_profiles(session, product_id=product_id)
-
-
-@router.post("/embeddedness/profiles", response_model=ProductEmbeddednessProfileRead, status_code=201)
-async def create_product_profile(
-    body: ProductEmbeddednessProfileCreate,
-    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
-    session: AsyncSession = Depends(get_async_session),
-) -> ProductEmbeddednessProfileRead:
-    """Create or update a platform embeddedness profile (upsert on product_id+usage_context)."""
-    result = await service.upsert_product_profile(session, body, current_user)
-    await session.commit()
-    return result
-
-
-@router.put("/embeddedness/profiles/{profile_id}", response_model=ProductEmbeddednessProfileRead)
-async def update_product_profile(
-    profile_id: UUID,
-    body: ProductEmbeddednessProfileUpdate,
-    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
-    session: AsyncSession = Depends(get_async_session),
-) -> ProductEmbeddednessProfileRead:
-    """Update dimension fields on an existing platform profile by profile_id."""
-    # Build a create-style payload for upsert, resolving the profile_id → product+context
-    from app.domains.portfolio_insights import repository as _repo
-    existing = await _repo.get_product_profile_by_id(session, profile_id)
-    if existing is None:
-        from app.core.exceptions import EntityNotFound
-        raise EntityNotFound("ProductEmbeddednessProfile", profile_id)
-
-    merged = ProductEmbeddednessProfileCreate(
-        product_id=existing.product_id,
-        usage_context=existing.usage_context,
-        api_integrated=body.api_integrated if body.api_integrated is not None else existing.api_integrated,
-        used_in_model=body.used_in_model if body.used_in_model is not None else existing.used_in_model,
-        benchmark_dependency=body.benchmark_dependency if body.benchmark_dependency is not None else existing.benchmark_dependency,
-        reporting_dependency=body.reporting_dependency if body.reporting_dependency is not None else existing.reporting_dependency,
-        last_reviewed_at=body.last_reviewed_at if body.last_reviewed_at is not None else existing.last_reviewed_at,
-        notes=body.notes if "notes" in body.model_fields_set else existing.notes,
-    )
-    result = await service.upsert_product_profile(session, merged, current_user)
-    await session.commit()
-    return result
-
-
-@router.delete("/embeddedness/profiles/{profile_id}", response_model=MessageResponse)
-async def delete_product_profile(
-    profile_id: UUID,
-    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
-    session: AsyncSession = Depends(get_async_session),
-) -> MessageResponse:
-    """Soft-delete a platform embeddedness profile."""
-    await service.delete_product_profile(session, profile_id, current_user)
-    await session.commit()
-    return MessageResponse(detail=f"Profile {profile_id} deleted")
 
 
 # ─── Component 3: Tenant subscription embeddedness CRUD ──────────────────────
@@ -215,6 +151,59 @@ async def update_subscription_embeddedness(
     result = await service.update_subscription_embeddedness(session, embeddedness_id, body, current_user)
     await session.commit()
     return result
+
+
+# ─── Subscription Embeddedness Overrides (PROCUREMENT_MANAGER) ───────────────
+
+@router.get(
+    "/embeddedness/subscription/{subscription_id}/overrides",
+    response_model=list[SubscriptionEmbeddednessOverrideRead],
+)
+async def list_subscription_embeddedness_overrides(
+    subscription_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> list[SubscriptionEmbeddednessOverrideRead]:
+    """List all active per-indicator embeddedness overrides for a subscription."""
+    return await service.list_subscription_embeddedness_overrides(
+        session, subscription_id, current_user
+    )
+
+
+@router.put(
+    "/embeddedness/subscription/{subscription_id}/overrides",
+    response_model=SubscriptionEmbeddednessOverrideRead,
+    status_code=200,
+)
+async def set_subscription_embeddedness_override(
+    subscription_id: UUID,
+    body: SubscriptionEmbeddednessOverrideCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> SubscriptionEmbeddednessOverrideRead:
+    """Upsert one per-indicator embeddedness override for a subscription (PROCUREMENT_MANAGER+)."""
+    result = await service.set_subscription_embeddedness_override(
+        session, subscription_id, body, current_user
+    )
+    await session.commit()
+    return result
+
+
+@router.delete(
+    "/embeddedness/subscription/{subscription_id}/overrides/{override_id}",
+    status_code=204,
+)
+async def delete_subscription_embeddedness_override(
+    subscription_id: UUID,
+    override_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> None:
+    """Soft-delete a subscription embeddedness override, reverting to product baseline."""
+    await service.delete_subscription_embeddedness_override(
+        session, override_id, current_user
+    )
+    await session.commit()
 
 
 @router.get(
@@ -358,3 +347,160 @@ async def update_scoring_config(
     result = await service.update_tenant_scoring_config(session, body, current_user)
     await session.commit()
     return result
+
+
+# ─── Embeddedness Weight Overrides ────────────────────────────────────────────
+
+@router.get(
+    "/embeddedness-weights",
+    response_model=list[TenantEmbeddednessWeightOverrideRead],
+)
+async def list_embeddedness_weight_overrides(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> list[TenantEmbeddednessWeightOverrideRead]:
+    return await service.list_embeddedness_weight_overrides(session, current_user)
+
+
+@router.put(
+    "/embeddedness-weights",
+    response_model=TenantEmbeddednessWeightOverrideRead,
+    status_code=200,
+)
+async def set_embeddedness_weight_override(
+    body: TenantEmbeddednessWeightOverrideCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> TenantEmbeddednessWeightOverrideRead:
+    result = await service.set_embeddedness_weight_override(session, body, current_user)
+    await session.commit()
+    return result
+
+
+@router.patch(
+    "/embeddedness-weights/{override_id}",
+    response_model=TenantEmbeddednessWeightOverrideRead,
+)
+async def update_embeddedness_weight_override(
+    override_id: UUID,
+    body: TenantEmbeddednessWeightOverrideUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> TenantEmbeddednessWeightOverrideRead:
+    result = await service.update_embeddedness_weight_override(
+        session, override_id, body, current_user
+    )
+    await session.commit()
+    return result
+
+
+@router.delete("/embeddedness-weights/{override_id}", status_code=204)
+async def delete_embeddedness_weight_override(
+    override_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> None:
+    await service.delete_embeddedness_weight_override(session, override_id, current_user)
+    await session.commit()
+
+
+# ─── Product Embeddedness Ratings ────────────────────────────────────────────
+
+@router.get(
+    "/embeddedness/products/{product_id}/ratings",
+    response_model=list[ProductEmbeddednessRatingRead],
+)
+async def list_product_embeddedness_ratings(
+    product_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> list[ProductEmbeddednessRatingRead]:
+    """List all active embeddedness ratings for a product (platform-scope)."""
+    return await service.list_product_embeddedness_ratings(session, product_id, current_user)
+
+
+@router.put(
+    "/embeddedness/products/{product_id}/ratings",
+    response_model=ProductEmbeddednessRatingRead,
+    status_code=200,
+)
+async def set_product_embeddedness_rating(
+    product_id: UUID,
+    body: ProductEmbeddednessRatingCreate,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> ProductEmbeddednessRatingRead:
+    """Upsert a product embeddedness rating for one indicator (PLATFORM_ADMIN)."""
+    result = await service.set_product_embeddedness_rating(session, body, current_user)
+    await session.commit()
+    return result
+
+
+@router.delete(
+    "/embeddedness/products/{product_id}/ratings/{rating_id}",
+    status_code=204,
+)
+async def delete_product_embeddedness_rating(
+    product_id: UUID,
+    rating_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> None:
+    """Soft-delete a product embeddedness rating (PLATFORM_ADMIN)."""
+    await service.delete_product_embeddedness_rating(session, rating_id, current_user)
+    await session.commit()
+
+
+# ─── Criticality Weight Overrides ─────────────────────────────────────────────
+
+@router.get(
+    "/criticality-weights",
+    response_model=list[TenantCriticalityWeightOverrideRead],
+)
+async def list_criticality_weight_overrides(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> list[TenantCriticalityWeightOverrideRead]:
+    return await service.list_criticality_weight_overrides(session, current_user)
+
+
+@router.put(
+    "/criticality-weights",
+    response_model=TenantCriticalityWeightOverrideRead,
+    status_code=200,
+)
+async def set_criticality_weight_override(
+    body: TenantCriticalityWeightOverrideCreate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> TenantCriticalityWeightOverrideRead:
+    result = await service.set_criticality_weight_override(session, body, current_user)
+    await session.commit()
+    return result
+
+
+@router.patch(
+    "/criticality-weights/{override_id}",
+    response_model=TenantCriticalityWeightOverrideRead,
+)
+async def update_criticality_weight_override(
+    override_id: UUID,
+    body: TenantCriticalityWeightOverrideUpdate,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> TenantCriticalityWeightOverrideRead:
+    result = await service.update_criticality_weight_override(
+        session, override_id, body, current_user
+    )
+    await session.commit()
+    return result
+
+
+@router.delete("/criticality-weights/{override_id}", status_code=204)
+async def delete_criticality_weight_override(
+    override_id: UUID,
+    current_user: CurrentUser = Depends(require_role("PROCUREMENT_MANAGER")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> None:
+    await service.delete_criticality_weight_override(session, override_id, current_user)
+    await session.commit()

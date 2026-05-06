@@ -9,11 +9,13 @@ from app.domains.taxonomy.models import (
     TaxonomyCapability,
     TaxonomyCriticality,
     TaxonomyDataType,
+    TaxonomyDependencyType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
     TaxonomyMarketSector,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
+    TaxonomyRatingLevel,
     TaxonomyRegion,
     TaxonomySegment,
     TaxonomySubsegment,
@@ -780,6 +782,65 @@ async def update_data_type(
     return result.scalar_one()
 
 
+# ─── TaxonomyDependencyType ───────────────────────────────────────────────────
+
+async def list_dependency_types(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyDependencyType]:
+    q = select(TaxonomyDependencyType).where(TaxonomyDependencyType.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyDependencyType.is_active.is_(True))
+    q = q.order_by(TaxonomyDependencyType.display_order, TaxonomyDependencyType.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_dependency_type_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyDependencyType | None:
+    result = await session.execute(
+        select(TaxonomyDependencyType).where(
+            TaxonomyDependencyType.code == code,
+            TaxonomyDependencyType.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_dependency_type_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyDependencyType | None:
+    result = await session.execute(
+        select(TaxonomyDependencyType).where(
+            TaxonomyDependencyType.id == id,
+            TaxonomyDependencyType.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_dependency_type(
+    session: AsyncSession, obj: TaxonomyDependencyType
+) -> TaxonomyDependencyType:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyDependencyType).where(TaxonomyDependencyType.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_dependency_type(
+    session: AsyncSession, obj: TaxonomyDependencyType, data: dict
+) -> TaxonomyDependencyType:
+    for key, value in data.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyDependencyType).where(TaxonomyDependencyType.id == obj.id)
+    )
+    return result.scalar_one()
+
+
 # ─── TaxonomyCapability ───────────────────────────────────────────────────────
 
 async def list_capabilities(
@@ -835,5 +896,64 @@ async def update_capability(
     await session.flush()
     result = await session.execute(
         select(TaxonomyCapability).where(TaxonomyCapability.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyRatingLevel ───────────────────────────────────────────────────────
+
+async def list_rating_levels(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyRatingLevel]:
+    q = select(TaxonomyRatingLevel).where(TaxonomyRatingLevel.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyRatingLevel.is_active.is_(True))
+    q = q.order_by(TaxonomyRatingLevel.display_order, TaxonomyRatingLevel.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_rating_level_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyRatingLevel | None:
+    result = await session.execute(
+        select(TaxonomyRatingLevel).where(
+            TaxonomyRatingLevel.code == code,
+            TaxonomyRatingLevel.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_rating_level_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyRatingLevel | None:
+    result = await session.execute(
+        select(TaxonomyRatingLevel).where(
+            TaxonomyRatingLevel.id == id,
+            TaxonomyRatingLevel.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_rating_level(
+    session: AsyncSession, obj: TaxonomyRatingLevel
+) -> TaxonomyRatingLevel:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyRatingLevel).where(TaxonomyRatingLevel.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_rating_level(
+    session: AsyncSession, obj: TaxonomyRatingLevel, updates: dict
+) -> TaxonomyRatingLevel:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyRatingLevel).where(TaxonomyRatingLevel.id == obj.id)
     )
     return result.scalar_one()

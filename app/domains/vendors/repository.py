@@ -1,4 +1,4 @@
-"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore, VendorSwitchingDifficultyCondition.
+"""Repository layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore.
 
 All SQL lives here.
 """
@@ -9,7 +9,6 @@ from uuid import UUID
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.shared.enums import SwitchingDifficulty
 from app.shared.reference_data import (  # cross-domain JOIN dependency
     Commodity,
     CommodityCategory,
@@ -30,7 +29,6 @@ from app.domains.vendors.models import (
     VendorProduct,
     VendorRelationshipScore,
     VendorSecondarySegment,
-    VendorSwitchingDifficultyCondition,
 )
 
 
@@ -61,7 +59,6 @@ async def list_vendors(
     primary_segment: str | None = None,
     primary_region: str | None = None,
     market_sector: str | None = None,
-    switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
@@ -136,10 +133,6 @@ async def list_vendors(
         base = base.where(Vendor.market_sector == market_sector)
         count_q = count_q.where(Vendor.market_sector == market_sector)
 
-    if switching_difficulty:
-        base = base.where(Vendor.switching_difficulty == switching_difficulty)
-        count_q = count_q.where(Vendor.switching_difficulty == switching_difficulty)
-
     if commodity_id:
         # Filter vendors whose products cover the given commodity
         commodity_vendor_ids = (
@@ -189,7 +182,6 @@ async def list_portfolio_vendors(
     primary_segment: str | None = None,
     primary_region: str | None = None,
     market_sector: str | None = None,
-    switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
 ) -> tuple[list[tuple[Vendor, int, float | None, int]], int]:
     """List vendors the tenant actively subscribes to, with product counts, spend and contract count.
@@ -293,10 +285,6 @@ async def list_portfolio_vendors(
     if market_sector:
         base = base.where(Vendor.market_sector == market_sector)
         count_q = count_q.where(Vendor.market_sector == market_sector)
-
-    if switching_difficulty:
-        base = base.where(Vendor.switching_difficulty == switching_difficulty)
-        count_q = count_q.where(Vendor.switching_difficulty == switching_difficulty)
 
     if commodity_id:
         commodity_vendor_ids = (
@@ -1358,67 +1346,6 @@ async def get_latest_scores_per_vendor(
         )
     )
     return list(result.scalars().all())
-
-
-# ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
-
-
-async def list_switching_conditions(
-    session: AsyncSession,
-    vendor_id: UUID,
-) -> list[VendorSwitchingDifficultyCondition]:
-    """Return all active switching difficulty conditions for a vendor, ordered by usage_context."""
-    result = await session.execute(
-        select(VendorSwitchingDifficultyCondition)
-        .where(
-            VendorSwitchingDifficultyCondition.vendor_id == vendor_id,
-            VendorSwitchingDifficultyCondition.deleted_at.is_(None),
-        )
-        .order_by(VendorSwitchingDifficultyCondition.usage_context)
-    )
-    return list(result.scalars().all())
-
-
-async def get_switching_condition_by_id(
-    session: AsyncSession,
-    condition_id: UUID,
-) -> VendorSwitchingDifficultyCondition | None:
-    result = await session.execute(
-        select(VendorSwitchingDifficultyCondition).where(
-            VendorSwitchingDifficultyCondition.id == condition_id,
-            VendorSwitchingDifficultyCondition.deleted_at.is_(None),
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def create_switching_condition(
-    session: AsyncSession,
-    condition: VendorSwitchingDifficultyCondition,
-) -> VendorSwitchingDifficultyCondition:
-    session.add(condition)
-    await session.flush()
-    result = await session.execute(select(VendorSwitchingDifficultyCondition).where(VendorSwitchingDifficultyCondition.id == condition.id))
-    return result.scalar_one()
-
-
-async def update_switching_condition(
-    session: AsyncSession,
-    condition: VendorSwitchingDifficultyCondition,
-    updates: dict,
-) -> VendorSwitchingDifficultyCondition:
-    for key, val in updates.items():
-        setattr(condition, key, val)
-    await session.flush()
-    return condition
-
-
-async def soft_delete_switching_condition(
-    session: AsyncSession,
-    condition: VendorSwitchingDifficultyCondition,
-) -> None:
-    condition.deleted_at = datetime.now(timezone.utc)
-    await session.flush()
 
 
 # ─── ProductDeliveryMethod ────────────────────────────────────────────────────

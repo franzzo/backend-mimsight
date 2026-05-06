@@ -161,9 +161,6 @@ class VendorEscalationBenchmarkRead(ApiResponseModel):
     vendor_uplift_low: Decimal | None
     vendor_uplift_high: Decimal | None
     uplift_assessment: str | None  # "below_vendor_range" | "within_vendor_range" | "above_vendor_range"
-    # Switching difficulty context
-    switching_difficulty: str | None
-    switching_difficulty_notes: str | None
     # Optional filters applied
     product_criticality_filter: str | None
     pricing_model_filter: str | None

@@ -1,6 +1,6 @@
 # Taxonomy Domain — Architecture Rules
 
-## The 10 Dimensions Live in the DB, Not in Code
+## The 11 Dimensions Live in the DB, Not in Code
 
 Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/taxonomy/` API.
 **Never add a Python enum for these.** New values are added by PLATFORM_ADMIN — no code change needed.
@@ -14,6 +14,7 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 | Delivery Method | `taxonomy_delivery_methods` | `taxonomy_repo.list_delivery_methods()` |
 | Pricing Model | `taxonomy_pricing_models` | `taxonomy_repo.list_pricing_models()` |
 | Product Criticality | `taxonomy_criticalities` | `taxonomy_repo.list_criticalities()` |
+| Dependency Type | `taxonomy_dependency_types` | `taxonomy_repo.list_dependency_types()` |
 | Embeddedness Indicator | `taxonomy_embeddedness_indicators` | `taxonomy_repo.list_embeddedness_indicators()` |
 | Usage Context | `taxonomy_usage_contexts` | `taxonomy_repo.list_usage_contexts()` |
 | Update Frequency | `taxonomy_update_frequencies` | `taxonomy_repo.list_update_frequencies()` |

@@ -12,7 +12,6 @@ from app.domains.ingestion.loaders.contract_enrichment import _load_contract_enr
 from app.domains.ingestion.loaders.subscription_dependencies import _load_subscription_dependencies as load_subscription_dependencies
 from app.domains.ingestion.loaders.vendor_catalog import load_vendor_catalog
 from app.domains.ingestion.loaders.product_catalog import load_product_catalog
-from app.domains.ingestion.loaders.vendor_switching_conditions import load_vendor_switching_conditions
 from app.domains.ingestion.loaders.product_coverage import load_product_coverage
 from app.domains.ingestion.loaders.product_capabilities import load_product_capabilities
 from app.domains.ingestion.loaders.product_delivery_methods import load_product_delivery_methods
@@ -30,7 +29,6 @@ __all__ = [
     "load_subscription_dependencies",
     "load_vendor_catalog",
     "load_product_catalog",
-    "load_vendor_switching_conditions",
     "load_product_coverage",
     "load_product_capabilities",
     "load_product_delivery_methods",

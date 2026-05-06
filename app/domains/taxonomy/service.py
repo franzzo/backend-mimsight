@@ -12,6 +12,7 @@ from app.domains.taxonomy.models import (
     TaxonomyCategory,
     TaxonomyCriticality,
     TaxonomyDataType,
+    TaxonomyDependencyType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
     TaxonomyMarketSector,
@@ -31,6 +32,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomyCriticalityUpdate,
     TaxonomyDataTypeCreate,
     TaxonomyDataTypeUpdate,
+    TaxonomyDependencyTypeCreate,
+    TaxonomyDependencyTypeUpdate,
     TaxonomyDeliveryMethodCreate,
     TaxonomyDeliveryMethodUpdate,
     TaxonomyEmbeddednessCreate,
@@ -41,6 +44,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomyPricingModelUpdate,
     TaxonomyProductCategoryCreate,
     TaxonomyProductCategoryUpdate,
+    TaxonomyRatingLevelCreate,
+    TaxonomyRatingLevelUpdate,
     TaxonomyRegionCreate,
     TaxonomyRegionUpdate,
     TaxonomySegmentCreate,
@@ -453,7 +458,11 @@ async def update_criticality(
     if not updates:
         return obj
     await _guard_deactivation(session, "criticalities", obj, updates)
-    return await repo.update_criticality(session, obj, updates)
+    result = await repo.update_criticality(session, obj, updates)
+    # Scoring weight change invalidates all tenants' risk scores
+    if "numeric_value" in updates:
+        await _enqueue_recompute_all_tenants(session)
+    return result
 
 
 # ─── TaxonomyEmbeddedness ─────────────────────────────────────────────────────
@@ -499,7 +508,11 @@ async def update_embeddedness(
     if not updates:
         return obj
     await _guard_deactivation(session, "embeddedness_indicators", obj, updates)
-    return await repo.update_embeddedness(session, obj, updates)
+    result = await repo.update_embeddedness(session, obj, updates)
+    # Scoring weight change invalidates all tenants' embeddedness scores
+    if "numeric_value" in updates:
+        await _enqueue_recompute_all_tenants(session)
+    return result
 
 
 # ─── TaxonomyUsageContext ─────────────────────────────────────────────────────
@@ -739,6 +752,52 @@ async def update_region(
     return await repo.update_region(session, obj, updates)
 
 
+# ─── TaxonomyDependencyType ───────────────────────────────────────────────────
+
+async def list_dependency_types(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyDependencyType]:
+    return await repo.list_dependency_types(session, include_inactive=include_inactive)
+
+
+async def get_dependency_type(session: AsyncSession, id: UUID) -> TaxonomyDependencyType:
+    obj = await repo.get_dependency_type_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyDependencyType", id)
+    return obj
+
+
+async def create_dependency_type(
+    session: AsyncSession,
+    data: TaxonomyDependencyTypeCreate,
+    current_user: CurrentUser,
+) -> TaxonomyDependencyType:
+    _require_platform_admin(current_user, "Creating taxonomy dependency types")
+    existing = await repo.get_dependency_type_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy dependency type with code '{data.code}' already exists",
+        )
+    obj = TaxonomyDependencyType(**data.model_dump())
+    return await repo.create_dependency_type(session, obj)
+
+
+async def update_dependency_type(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyDependencyTypeUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyDependencyType:
+    _require_platform_admin(current_user, "Updating taxonomy dependency types")
+    obj = await get_dependency_type(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "dependency_types", obj, updates)
+    return await repo.update_dependency_type(session, obj, updates)
+
+
 # ─── TaxonomyCapability ───────────────────────────────────────────────────────
 
 async def list_capabilities(
@@ -785,6 +844,52 @@ async def update_capability(
     return await repo.update_capability(session, obj, updates)
 
 
+# ─── TaxonomyRatingLevel ──────────────────────────────────────────────────────
+
+async def list_rating_levels(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyRatingLevel]:
+    return await repo.list_rating_levels(session, include_inactive=include_inactive)
+
+
+async def get_rating_level(session: AsyncSession, id: UUID) -> TaxonomyRatingLevel:
+    obj = await repo.get_rating_level_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyRatingLevel", id)
+    return obj
+
+
+async def create_rating_level(
+    session: AsyncSession,
+    data: TaxonomyRatingLevelCreate,
+    current_user: CurrentUser,
+) -> TaxonomyRatingLevel:
+    _require_platform_admin(current_user, "Creating taxonomy rating levels")
+    existing = await repo.get_rating_level_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy rating level with code '{data.code}' already exists",
+        )
+    obj = TaxonomyRatingLevel(**data.model_dump())
+    return await repo.create_rating_level(session, obj)
+
+
+async def update_rating_level(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyRatingLevelUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyRatingLevel:
+    _require_platform_admin(current_user, "Updating taxonomy rating levels")
+    obj = await get_rating_level(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "rating_levels", obj, updates)
+    return await repo.update_rating_level(session, obj, updates)
+
+
 # ─── Named wrappers for callers that must not import taxonomy models ──────────
 
 async def validate_usage_context_code(
@@ -801,3 +906,39 @@ async def validate_rating_level_codes(
     field_name: str,
 ) -> None:
     await validate_taxonomy_codes(session, TaxonomyRatingLevel, codes, field_name)
+
+
+async def _enqueue_recompute_all_tenants(session: AsyncSession) -> None:
+    """Fire-and-forget: enqueue recompute_all_tenant_task for every active tenant.
+
+    Called when a platform-scope scoring weight changes (taxonomy_criticalities.numeric_value
+    or taxonomy_embeddedness_indicators.numeric_value), which affects all tenants' scores.
+    Errors are swallowed — the nightly 02:00 UTC job covers the change anyway.
+    """
+    from sqlalchemy import text
+    rows = await session.execute(
+        text("""
+            SELECT tenant_id FROM tenants
+            WHERE deleted_at IS NULL
+              AND onboarding_status NOT IN ('CHURNED')
+        """)
+    )
+    tenant_ids = [str(r["tenant_id"]) for r in rows.mappings()]
+    if not tenant_ids:
+        return
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            for tid in tenant_ids:
+                await pool.enqueue_job(
+                    "recompute_all_tenant_task", tid, _queue_name="default",
+                )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue global recompute after taxonomy weight change: %s", exc,
+        )

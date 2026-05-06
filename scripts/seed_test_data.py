@@ -673,12 +673,14 @@ def _seed_subscriptions(conn, products: dict) -> None:
         conn.execute(text(f"""
             INSERT INTO subscriptions (
                 subscription_id, tenant_id, contract_id, product_id, business_unit_id,
+                vendor_id,
                 subscription_status, licensed_seats, actual_users,
                 annual_cost, currency_code, cost_allocation_method, per_seat_cost,
                 start_date, end_date,
                 internal_owner_id, created_at, updated_at
             ) VALUES (
                 '{sid}', '{T}', '{cid}', CAST(:prod_id AS uuid), '{bu_id}',
+                (SELECT vendor_id FROM vendor_products WHERE product_id = CAST(:prod_id AS uuid)),
                 :status, {seats_sql}, {actual_sql},
                 {acv}, :currency, :method, {per_seat_sql},
                 '2024-01-01', '2026-12-31',
@@ -2018,29 +2020,6 @@ def _seed_approval_decisions(conn) -> None:
     """))
 
 
-def _seed_tenant_scoring_config(conn) -> None:
-    """Seed GETC tenant_scoring_configs with the GENERIC preset (Phase 11)."""
-    conn.execute(text(f"""
-        INSERT INTO tenant_scoring_configs (
-            tenant_id, preset_code,
-            w_renewal, w_concentration, w_overlap, w_pricing, w_usage, w_governance,
-            threshold_high, threshold_moderate,
-            criticality_cutoff, switching_cutoff,
-            ew_cost, ew_seat_count, ew_criticality,
-            insight_cooldown_days,
-            created_at, updated_at
-        ) VALUES (
-            '{T}', 'GENERIC',
-            0.250, 0.200, 0.200, 0.150, 0.100, 0.100,
-            70.0, 40.0,
-            50.0, 50.0,
-            0.600, 0.250, 0.150,
-            7,
-            NOW(), NOW()
-        ) ON CONFLICT (tenant_id) DO NOTHING
-    """))
-
-
 def _seed_scheduled_jobs(conn) -> None:
     """Seed scheduled_jobs for the GETC demo tenant (Pattern 1 — DB-driven dispatcher).
 
@@ -2307,9 +2286,6 @@ def run(*, wipe_first: bool = True) -> None:
         _seed_approval_requests(conn)    # must follow chains + scenarios
         _seed_approval_decisions(conn)   # must follow requests
 
-        # Phase 11: Portfolio insights scoring config (no FK deps on transactional data)
-        _seed_tenant_scoring_config(conn)
-
         # Job infrastructure: scheduled_jobs rows for the demo tenant (Pattern 1)
         _seed_scheduled_jobs(conn)
 
@@ -2318,7 +2294,56 @@ def run(*, wipe_first: bool = True) -> None:
         _seed_attestation_responses(conn)
         _seed_attestation_recipients(conn)  # NOT NULL FK → subscription_user_assignments
 
-        print(f"Seed complete — APP_ENV={APP_ENV} / tenant GETC ({T})")
+    # Portfolio Insights computed data — runs after the sync psycopg block closes
+    # so all source data (subscriptions, overlaps, benchmarks) is committed first.
+    _compute_portfolio_insights()
+
+    print(f"Seed complete — APP_ENV={APP_ENV} / tenant GETC ({T})")
+
+
+def _compute_portfolio_insights() -> None:
+    """Compute vendor_risk_scores and actionable_insights for the GETC tenant.
+
+    These tables are normally populated by arq worker tasks (nightly cron).
+    The seed script bypasses the application write path, so no arq jobs are
+    triggered.  This function runs the same service functions synchronously
+    via asyncio.run() so the test environment is fully usable after seeding.
+    """
+    import asyncio
+    import os
+    import uuid
+
+    # Ensure the backend root (parent of scripts/) is on sys.path so that
+    # the async imports inside asyncio.run() can resolve the 'app' package.
+    backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if backend_root not in sys.path:
+        sys.path.insert(0, backend_root)
+
+    asyncio.run(_async_compute_portfolio_insights(uuid.UUID(T)))
+
+
+async def _async_compute_portfolio_insights(tenant_id) -> None:
+    from app.core.database import async_session_factory
+    from app.domains.portfolio_insights.service import (
+        initialise_tenant_scoring_config,
+        recompute_all_vendor_risks_for_tenant,
+        regenerate_insights_for_tenant,
+    )
+
+    async with async_session_factory() as session:
+        await initialise_tenant_scoring_config(session, tenant_id)
+        await session.commit()
+        print(f"  → scoring config initialised from GENERIC preset")
+
+    async with async_session_factory() as session:
+        n = await recompute_all_vendor_risks_for_tenant(session, tenant_id)
+        await session.commit()
+        print(f"  → {n} vendor risk scores computed")
+
+    async with async_session_factory() as session:
+        n = await regenerate_insights_for_tenant(session, tenant_id)
+        await session.commit()
+        print(f"  → {n} actionable insights generated")
 
 
 if __name__ == "__main__":

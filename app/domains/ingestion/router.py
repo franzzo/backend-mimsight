@@ -59,10 +59,10 @@ async def download_template(
 
     Returns .xlsx by default. Use ?format=csv to download a CSV template instead.
 
-    For taxonomy-driven templates (VENDOR_CATALOG, PRODUCT_CATALOG,
-    VENDOR_SWITCHING_CONDITIONS), column definitions are built from live
-    taxonomy values fetched from the DB so they always reflect the current
-    platform configuration without requiring a code deployment.
+    For taxonomy-driven templates (VENDOR_CATALOG, PRODUCT_CATALOG),
+    column definitions are built from live taxonomy values fetched from the DB
+    so they always reflect the current platform configuration without requiring
+    a code deployment.
     """
     columns = None
     examples = None

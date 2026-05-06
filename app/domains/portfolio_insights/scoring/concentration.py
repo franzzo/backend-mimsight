@@ -41,13 +41,17 @@ class VendorConcentrationResult:
 
 def classify_concentration(
     subs: list[SubscriptionConcentrationInput],
+    overlap_threshold: Decimal = CORE_OVERLAP_THRESHOLD,
+    grey_util_threshold: Decimal = GREY_UTIL_THRESHOLD,
 ) -> list[VendorConcentrationResult]:
     """Classify each subscription into exactly one spend bucket and aggregate per vendor.
+
+    overlap_threshold and grey_util_threshold default to the module constants but
+    callers should pass tenant-resolved values from tenant_scoring_configs.
 
     Returns one VendorConcentrationResult per distinct vendor_id present in subs.
     Returns an empty list when subs is empty.
     """
-    # Accumulate per-vendor buckets
     vendor_buckets: dict[UUID, dict[str, Decimal]] = {}
 
     for sub in subs:
@@ -65,9 +69,9 @@ def classify_concentration(
 
         # Priority: grey → overlap → core
         util = sub.utilisation_pct
-        if util is None or util <= GREY_UTIL_THRESHOLD:
+        if util is None or util <= grey_util_threshold:
             b["grey"] += sub.annual_cost
-        elif sub.composite_overlap_score >= CORE_OVERLAP_THRESHOLD:
+        elif sub.composite_overlap_score >= overlap_threshold:
             b["overlap"] += sub.annual_cost
         else:
             b["core"] += sub.annual_cost

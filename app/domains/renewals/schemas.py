@@ -115,7 +115,6 @@ class RiskScoreRead(ReadBaseModel):
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
-    switching_difficulty: str | None = None
     procurement_negotiation_leverage_notes: str | None = None
     discount_optimisation_flag: bool = Field(
         False, description="True when current contract discount is below vendor's typical range"
@@ -133,6 +132,20 @@ class RiskScoreRead(ReadBaseModel):
     # e.g. "Bloomberg Terminal · Bloomberg Data License" or "Argus Crude Report"
     # None when contract has no active subscriptions (fall back to contract_reference)
     product_label: str | None = None
+
+    # Vendor risk score context (Phase 4 — from vendor_risk_scores, null if not yet computed)
+    vendor_quadrant: str | None = Field(
+        None, description="Quadrant position: STRATEGIC_LOCKIN | REPLACEABLE_CRITICAL | LOW_PRIORITY | NON_CRITICAL"
+    )
+    vendor_business_criticality: Decimal | None = Field(
+        None, description="0–100 weighted criticality score from taxonomy_criticalities"
+    )
+    vendor_embeddedness_rollup: Decimal | None = Field(
+        None, description="0–12 weighted embeddedness score across tenant subscriptions"
+    )
+    vendor_final_risk_score: Decimal | None = Field(
+        None, description="0–100 composite vendor risk score"
+    )
 
 
 # ─── Upcoming Contracts ─────────────────────────────────────────────────────

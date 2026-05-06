@@ -469,13 +469,19 @@ def _compute_dependency_score(total_users: int) -> float:
     return min(total_users / 50 * 100, 100.0)
 
 
+# Switching difficulty score thresholds — stable product semantics, never tenant-configurable.
+_SD_VERY_HIGH = Decimal("75")
+_SD_HIGH      = Decimal("50")
+_SD_MEDIUM    = Decimal("25")
+
+
 def _compute_alternative_score(
-    alt_count: int, switching_difficulty: str | None = None
+    alt_count: int, switching_difficulty_score: Decimal | None = None
 ) -> float:
     """Score based on alternative product availability: fewer alts = higher risk.
 
-    When switching_difficulty is provided from vendor procurement intel, the base
-    score is increased for high-difficulty vendors (harder to replace = higher risk).
+    When switching_difficulty_score (0–100) is provided from vendor_risk_scores,
+    the base score is raised for high-difficulty vendors (harder to replace = higher risk).
     """
     if alt_count == 0:
         base = 100.0
@@ -486,14 +492,12 @@ def _compute_alternative_score(
     else:
         base = 10.0
 
-    # High switching difficulty increases risk even when alternatives exist
-    if switching_difficulty:
-        difficulty_upper = switching_difficulty.upper()
-        if difficulty_upper == "VERY_HIGH":
+    if switching_difficulty_score is not None:
+        if switching_difficulty_score >= _SD_VERY_HIGH:
             base = min(base + 25.0, 100.0)
-        elif difficulty_upper == "HIGH":
+        elif switching_difficulty_score >= _SD_HIGH:
             base = min(base + 15.0, 100.0)
-        elif difficulty_upper == "MEDIUM":
+        elif switching_difficulty_score >= _SD_MEDIUM:
             base = min(base + 5.0, 100.0)
 
     return base
@@ -589,7 +593,12 @@ async def compute_risk_scores(
         procurement_intel = await vendor_service.get_vendor_procurement_intel(
             session, contract.vendor_id
         )
-        switching_difficulty = procurement_intel.switching_difficulty if procurement_intel else None
+        # Fetch vendor risk score (Phase 4) — read-only, null-safe
+        from app.domains.portfolio_insights import repository as pi_repo
+        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+            session, current_user.tenant_id, contract.vendor_id
+        )
+        switching_difficulty_score = vendor_risk.switching_difficulty if vendor_risk else None
 
         value_score = _compute_value_score(contract.annual_contract_value, max_value)
         urgency_score = _compute_urgency_score(days_remaining)
@@ -597,7 +606,7 @@ async def compute_risk_scores(
             contract.auto_renewal, contract.notice_deadline_date
         )
         dependency_score = _compute_dependency_score(total_users)
-        alternative_score = _compute_alternative_score(alt_count, switching_difficulty)
+        alternative_score = _compute_alternative_score(alt_count, switching_difficulty_score)
 
         # R-REN-03 enhancement: if contract's historical escalation exceeds
         # vendor's known uplift band, boost urgency score
@@ -663,17 +672,29 @@ async def compute_risk_scores(
                 typical_discount_range_high=procurement_intel.typical_discount_range_high if procurement_intel else None,
                 typical_annual_uplift_low=procurement_intel.typical_annual_uplift_low if procurement_intel else None,
                 typical_annual_uplift_high=procurement_intel.typical_annual_uplift_high if procurement_intel else None,
-                switching_difficulty=switching_difficulty,
                 procurement_negotiation_leverage_notes=procurement_intel.procurement_negotiation_leverage_notes if procurement_intel else None,
                 discount_optimisation_flag=discount_optimisation_flag,
                 has_negotiation_events=neg_event_counts.get(contract.contract_id, 0) > 0,
                 batna_strength=batna_strengths.get(contract.contract_id),
                 product_label=product_labels.get(contract.contract_id),
+                vendor_quadrant=vendor_risk.quadrant if vendor_risk else None,
+                vendor_business_criticality=vendor_risk.business_criticality if vendor_risk else None,
+                vendor_embeddedness_rollup=vendor_risk.embeddedness_rollup if vendor_risk else None,
+                vendor_final_risk_score=vendor_risk.final_score if vendor_risk else None,
             )
         )
 
-    # Sort by composite score descending (highest risk first)
-    results.sort(key=lambda r: r.composite_score, reverse=True)
+    # Sort: STRATEGIC_LOCKIN vendors first, then by composite score descending
+    _quadrant_priority = {
+        "STRATEGIC_LOCKIN": 0,
+        "REPLACEABLE_CRITICAL": 1,
+        "LOW_PRIORITY": 2,
+        "NON_CRITICAL": 3,
+        None: 4,
+    }
+    results.sort(
+        key=lambda r: (_quadrant_priority.get(r.vendor_quadrant, 4), -r.composite_score)
+    )
     return results, total
 
 
@@ -723,13 +744,11 @@ async def get_calendar_contracts(
         procurement_intel = await vendor_service.get_vendor_procurement_intel(
             session, contract.vendor_id
         )
-        switching_difficulty = procurement_intel.switching_difficulty if procurement_intel else None
-
         value_score = _compute_value_score(contract.annual_contract_value, max_value)
         urgency_score = _compute_urgency_score(days_remaining)
         notice_score = _compute_notice_score(contract.auto_renewal, contract.notice_deadline_date)
         dependency_score = _compute_dependency_score(total_users)
-        alternative_score = _compute_alternative_score(alt_count, switching_difficulty)
+        alternative_score = _compute_alternative_score(alt_count)
 
         if procurement_intel and procurement_intel.typical_annual_uplift_high is not None:
             _, avg_escalation_pct, _ = await repo.get_escalation_data_for_contract(

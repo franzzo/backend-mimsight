@@ -32,7 +32,6 @@ from app.domains.ingestion.loaders import (
     load_product_catalog,
     load_user_assignments,
     load_vendor_relationship_scores,
-    load_vendor_switching_conditions,
     load_product_coverage,
     load_product_capabilities,
     load_product_delivery_methods,
@@ -52,7 +51,6 @@ from app.domains.ingestion.row_models import (
     ValidatedVendorNoteRow,
     ValidatedUserAssignmentRow,
     ValidatedVendorRelationshipScoreRow,
-    ValidatedVendorSwitchingConditionRow,
     ValidatedProductCoverageRow,
     ValidatedProductCapabilityRow,
     ValidatedProductDeliveryMethodRow,
@@ -77,7 +75,6 @@ from app.domains.ingestion.validators import (
     validate_vendor_catalog_rows,
     validate_product_catalog_rows,
     validate_vendor_relationship_score_rows,
-    validate_vendor_switching_condition_rows,
     validate_product_coverage_rows,
     validate_product_capability_rows,
     validate_product_delivery_method_rows,
@@ -159,12 +156,8 @@ async def _fetch_valid_taxonomy(
         taxonomy["product_categories"] = [r.code for r in await taxonomy_repo.list_product_categories(session)]
         taxonomy["pricing_models"] = [r.code for r in await taxonomy_repo.list_pricing_models(session)]
         taxonomy["product_criticalities"] = [r.code for r in await taxonomy_repo.list_criticalities(session)]
-        taxonomy["embeddedness_indicators"] = [r.code for r in await taxonomy_repo.list_embeddedness_indicators(session)]
         taxonomy["vendor_subsegments"] = [r.code for r in await taxonomy_repo.list_subsegments(session)]
         taxonomy["update_frequencies"] = [r.code for r in await taxonomy_repo.list_update_frequencies(session)]
-
-    elif template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
-        taxonomy["usage_contexts"] = [r.code for r in await taxonomy_repo.list_usage_contexts(session)]
 
     return taxonomy
 
@@ -229,12 +222,11 @@ async def upload_and_validate(
         raise IngestionError("Uploaded file contains no data rows")
 
     # Validate headers
-    # Taxonomy-driven templates (VENDOR_CATALOG, PRODUCT_CATALOG,
-    # VENDOR_SWITCHING_CONDITIONS) are NOT in TEMPLATE_REGISTRY — they live in
-    # TAXONOMY_TEMPLATE_FACTORIES and require live DB taxonomy values to build
-    # their column list. Calling get_template_headers / get_required_columns for
-    # these types raises KeyError, crashing the upload before the batch record
-    # is even created.
+    # Taxonomy-driven templates (VENDOR_CATALOG, PRODUCT_CATALOG) are NOT in
+    # TEMPLATE_REGISTRY — they live in TAXONOMY_TEMPLATE_FACTORIES and require
+    # live DB taxonomy values to build their column list. Calling
+    # get_template_headers / get_required_columns for these types raises KeyError,
+    # crashing the upload before the batch record is even created.
     if template_type in TAXONOMY_TEMPLATE_FACTORIES:
         valid_taxonomy = await _fetch_valid_taxonomy(session, template_type)
         factory = TAXONOMY_TEMPLATE_FACTORIES[template_type]
@@ -312,7 +304,6 @@ async def upload_and_validate(
             | list[ValidatedSubscriptionDependencyRow]
             | list[ValidatedVendorCatalogRow]
             | list[ValidatedProductCatalogRow]
-            | list[ValidatedVendorSwitchingConditionRow]
             | list[ValidatedProductCoverageRow]
             | list[ValidatedProductCapabilityRow]
             | list[ValidatedProductDeliveryMethodRow]

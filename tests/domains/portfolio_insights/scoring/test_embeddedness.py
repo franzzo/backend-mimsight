@@ -1,13 +1,3 @@
-"""Unit tests for scoring/embeddedness.py — compute_product_embeddedness + rollup_to_vendor.
-
-Tests cover:
-  - All-low, mid, all-high dimension combos
-  - Label banding boundaries (§16 Q2 committed defaults)
-  - Custom rating_values injection
-  - rollup_to_vendor: single sub, multiple subs, zero-cost edge, no-seats fallback
-No DB required.
-"""
-
 from decimal import Decimal
 from uuid import uuid4
 
@@ -17,12 +7,14 @@ from app.domains.portfolio_insights.scoring.embeddedness import (
     HIGH_BAND,
     MEDIUM_BAND,
     RATING_VALUE,
-    ProductRatingInputs,
     RollupWeights,
     SubscriptionRollupInput,
     compute_product_embeddedness,
     rollup_to_vendor,
 )
+
+_CODES = ["API_INTEGRATED", "USED_IN_TRADING_MODEL", "USED_IN_ERP", "COUNTERPARTY_CONTRACT"]
+_EQ = {c: Decimal("1") for c in _CODES}
 
 _WEIGHTS = RollupWeights(
     ew_cost=Decimal("0.60"),
@@ -33,130 +25,121 @@ _WEIGHTS = RollupWeights(
 
 # ─── compute_product_embeddedness ─────────────────────────────────────────────
 
+def test_empty_ratings_returns_zero_low():
+    score, label = compute_product_embeddedness({}, _EQ)
+    assert score == Decimal("0")
+    assert label == "LOW"
+
+
+def test_empty_weights_returns_zero_low():
+    score, label = compute_product_embeddedness({c: "HIGH" for c in _CODES}, {})
+    assert score == Decimal("0")
+    assert label == "LOW"
+
+
 def test_all_low_returns_score_4_and_low_label():
-    inputs = ProductRatingInputs(
-        api_integrated="LOW",
-        used_in_model="LOW",
-        benchmark_dependency="LOW",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
+    # equal weights: raw/max = 1/3 → 1/3×12 = 4
+    score, label = compute_product_embeddedness({c: "LOW" for c in _CODES}, _EQ)
     assert score == Decimal("4")
     assert label == "LOW"
 
 
 def test_all_medium_returns_score_8_and_medium_label():
-    inputs = ProductRatingInputs(
-        api_integrated="MEDIUM",
-        used_in_model="MEDIUM",
-        benchmark_dependency="MEDIUM",
-        reporting_dependency="MEDIUM",
-    )
-    score, label = compute_product_embeddedness(inputs)
+    # equal weights: raw/max = 2/3 → 2/3×12 = 8
+    score, label = compute_product_embeddedness({c: "MEDIUM" for c in _CODES}, _EQ)
     assert score == Decimal("8")
     assert label == "MEDIUM"
 
 
 def test_all_high_returns_score_12_and_high_label():
-    inputs = ProductRatingInputs(
-        api_integrated="HIGH",
-        used_in_model="HIGH",
-        benchmark_dependency="HIGH",
-        reporting_dependency="HIGH",
-    )
-    score, label = compute_product_embeddedness(inputs)
+    # equal weights: raw/max = 3/3 → 12
+    score, label = compute_product_embeddedness({c: "HIGH" for c in _CODES}, _EQ)
     assert score == Decimal("12")
     assert label == "HIGH"
 
 
-def test_mixed_low_medium_returns_medium():
-    inputs = ProductRatingInputs(
-        api_integrated="HIGH",
-        used_in_model="HIGH",
-        benchmark_dependency="LOW",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
-    assert score == Decimal("8")
-    assert label == "MEDIUM"
-
-
-def test_score_at_high_band_boundary():
-    """Score exactly == HIGH_BAND (9) → HIGH label."""
-    # HIGH+HIGH+HIGH+LOW = 3+3+3+1 = 10 ≥ 9 → HIGH
-    inputs = ProductRatingInputs(
-        api_integrated="HIGH",
-        used_in_model="HIGH",
-        benchmark_dependency="HIGH",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
+def test_mixed_three_high_one_low_above_high_band():
+    # (3+3+3+1)/(4×3)×12 = 10 → HIGH
+    ratings = {
+        "API_INTEGRATED": "HIGH",
+        "USED_IN_TRADING_MODEL": "HIGH",
+        "USED_IN_ERP": "HIGH",
+        "COUNTERPARTY_CONTRACT": "LOW",
+    }
+    score, label = compute_product_embeddedness(ratings, _EQ)
     assert score == Decimal("10")
     assert label == "HIGH"
 
 
-def test_score_just_below_high_band():
-    """Score of 8 → MEDIUM (one below HIGH_BAND=9). HIGH+HIGH+LOW+LOW = 3+3+1+1 = 8."""
-    inputs = ProductRatingInputs(
-        api_integrated="HIGH",
-        used_in_model="HIGH",
-        benchmark_dependency="LOW",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
+def test_mixed_two_high_two_low_is_medium():
+    # (3+3+1+1)/(4×3)×12 = 8 → MEDIUM (above MEDIUM_BAND, below HIGH_BAND)
+    ratings = {
+        "API_INTEGRATED": "HIGH",
+        "USED_IN_TRADING_MODEL": "HIGH",
+        "USED_IN_ERP": "LOW",
+        "COUNTERPARTY_CONTRACT": "LOW",
+    }
+    score, label = compute_product_embeddedness(ratings, _EQ)
     assert score == Decimal("8")
     assert label == "MEDIUM"
 
 
-def test_score_at_medium_band_boundary():
-    """Score exactly == MEDIUM_BAND (6) → MEDIUM label."""
-    inputs = ProductRatingInputs(
-        api_integrated="HIGH",
-        used_in_model="MEDIUM",
-        benchmark_dependency="LOW",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
-    assert score == Decimal("7")
+def test_score_at_medium_band_boundary_is_medium():
+    # 1×MEDIUM + 1×LOW, equal weights: (2+1)/(2×3)×12 = 6 → MEDIUM (exactly at band)
+    ratings = {"API_INTEGRATED": "MEDIUM", "USED_IN_TRADING_MODEL": "LOW"}
+    weights = {"API_INTEGRATED": Decimal("1"), "USED_IN_TRADING_MODEL": Decimal("1")}
+    score, label = compute_product_embeddedness(ratings, weights)
+    assert score == Decimal("6")
     assert label == "MEDIUM"
 
 
 def test_score_below_medium_band_is_low():
-    """Score of 5 → LOW."""
-    inputs = ProductRatingInputs(
-        api_integrated="MEDIUM",
-        used_in_model="LOW",
-        benchmark_dependency="LOW",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
-    assert score == Decimal("5")
+    # 2×LOW, equal weights: (1+1)/(2×3)×12 = 4 → LOW
+    ratings = {"API_INTEGRATED": "LOW", "USED_IN_TRADING_MODEL": "LOW"}
+    weights = {"API_INTEGRATED": Decimal("1"), "USED_IN_TRADING_MODEL": Decimal("1")}
+    score, label = compute_product_embeddedness(ratings, weights)
+    assert score == Decimal("4")
     assert label == "LOW"
 
 
+def test_unequal_weights_higher_weight_indicator_dominates():
+    # API_INTEGRATED weight=3 HIGH, COUNTERPARTY_CONTRACT weight=1 LOW
+    # raw = 3×3 + 1×1 = 10, max = (3+1)×3 = 12, score = 10/12×12 = 10 → HIGH
+    ratings = {"API_INTEGRATED": "HIGH", "COUNTERPARTY_CONTRACT": "LOW"}
+    weights = {"API_INTEGRATED": Decimal("3"), "COUNTERPARTY_CONTRACT": Decimal("1")}
+    score, label = compute_product_embeddedness(ratings, weights)
+    assert score == Decimal("10")
+    assert label == "HIGH"
+
+
 def test_custom_rating_values_injected():
-    """Caller can inject live taxonomy values."""
+    # custom max=4; all HIGH: score = 4/4×12 = 12
     custom = {"HIGH": Decimal("4"), "MEDIUM": Decimal("2"), "LOW": Decimal("1")}
-    inputs = ProductRatingInputs(
-        api_integrated="HIGH",
-        used_in_model="HIGH",
-        benchmark_dependency="HIGH",
-        reporting_dependency="HIGH",
-    )
-    score, _ = compute_product_embeddedness(inputs, rating_values=custom)
-    assert score == Decimal("16")
+    score, _ = compute_product_embeddedness({c: "HIGH" for c in _CODES}, _EQ, rating_values=custom)
+    assert score == Decimal("12")
 
 
 def test_unknown_rating_code_treated_as_zero():
-    """Unknown codes fall back to 0 rather than crashing."""
-    inputs = ProductRatingInputs(
-        api_integrated="UNKNOWN",
-        used_in_model="LOW",
-        benchmark_dependency="LOW",
-        reporting_dependency="LOW",
-    )
-    score, label = compute_product_embeddedness(inputs)
+    # UNKNOWN → 0; 3×LOW = raw 3, total_weight 4, max_rating 3
+    # score = 3/(4×3)×12 = 3 → LOW
+    ratings = {
+        "API_INTEGRATED": "UNKNOWN",
+        "USED_IN_TRADING_MODEL": "LOW",
+        "USED_IN_ERP": "LOW",
+        "COUNTERPARTY_CONTRACT": "LOW",
+    }
+    score, label = compute_product_embeddedness(ratings, _EQ)
     assert score == Decimal("3")
+    assert label == "LOW"
+
+
+def test_indicator_absent_from_weights_contributes_zero():
+    # USED_IN_ERP missing from weights → weight 0 → excluded from raw and total_weight
+    # 3 remaining indicators all HIGH: raw = 3×3 = 9, total_weight = 3, score = 9/(3×3)×12 = 12
+    weights = {c: Decimal("1") for c in _CODES if c != "USED_IN_ERP"}
+    score, label = compute_product_embeddedness({c: "HIGH" for c in _CODES}, weights)
+    assert score == Decimal("12")
+    assert label == "HIGH"
 
 
 # ─── rollup_to_vendor ─────────────────────────────────────────────────────────
@@ -177,13 +160,11 @@ def test_rollup_single_sub_returns_that_score():
         criticality_value=Decimal("3"),
     )
     score, label = rollup_to_vendor([sub], _WEIGHTS)
-    # Single subscription: weight sums to 1, so vendor score == sub score
     assert score == pytest.approx(Decimal("10"), abs=Decimal("0.01"))
     assert label == "HIGH"
 
 
-def test_rollup_two_subs_weighted_average():
-    """Higher-cost sub should pull the average toward its score."""
+def test_rollup_two_subs_higher_cost_dominates():
     sub_high = SubscriptionRollupInput(
         subscription_id=uuid4(),
         product_id=uuid4(),
@@ -201,12 +182,10 @@ def test_rollup_two_subs_weighted_average():
         criticality_value=Decimal("1"),
     )
     score, _ = rollup_to_vendor([sub_high, sub_low], _WEIGHTS)
-    # Higher-cost, higher-seats sub dominates → score should be > 7.5 (midpoint)
     assert score > Decimal("7")
 
 
 def test_rollup_no_seats_falls_back_to_cost_weight():
-    """When licensed_seats is None/0 for all subs, seat weight redistributes to cost."""
     sub1 = SubscriptionRollupInput(
         subscription_id=uuid4(),
         product_id=uuid4(),
@@ -224,7 +203,6 @@ def test_rollup_no_seats_falls_back_to_cost_weight():
         criticality_value=Decimal("1"),
     )
     score, _ = rollup_to_vendor([sub1, sub2], _WEIGHTS)
-    # Should still produce a valid weighted average
     assert Decimal("3") <= score <= Decimal("12")
 
 
@@ -257,7 +235,6 @@ def test_rollup_low_score_returns_low_label():
 # ─── Constants guard ──────────────────────────────────────────────────────────
 
 def test_committed_constant_values():
-    """§16 Q2 committed defaults must not drift."""
     assert HIGH_BAND == 9
     assert MEDIUM_BAND == 6
     assert RATING_VALUE["HIGH"] == Decimal("3")

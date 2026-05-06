@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -22,6 +22,62 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 RatingLevel = str
 RiskLevel = Literal["HIGH", "MODERATE", "LOW"]
 Quadrant = Literal["STRATEGIC_LOCKIN", "REPLACEABLE_CRITICAL", "LOW_PRIORITY", "NON_CRITICAL"]
+
+
+# ─── Insight rule thresholds (stored in tenant_scoring_configs.insight_rule_params) ───
+
+class InsightRuleParams(BaseModel):
+    model_config = ConfigDict(json_encoders={Decimal: float})
+
+    overlap_high_same_segment_threshold: Decimal = Decimal("60")
+    overlap_benchmark_duplication_threshold: Decimal = Decimal("50")
+    overlap_consolidation_threshold: Decimal = Decimal("40")
+    renewal_imminent_days: int = 45
+    renewal_critical_days: int = 90
+    renewal_strategic_lockin_days: int = 90
+    renewal_cluster_window_days: int = 30
+    concentration_single_vendor_pct: Decimal = Decimal("30")
+    concentration_segment_threshold: Decimal = Decimal("55")
+    pricing_above_market_pct: Decimal = Decimal("10")
+    pricing_discount_below_pct: Decimal = Decimal("10")
+    usage_underutil_threshold: Decimal = Decimal("50")
+    usage_low_embed_util_threshold: Decimal = Decimal("40")
+    usage_low_embed_score_threshold: Decimal = Decimal("7")
+    governance_attestation_threshold: Decimal = Decimal("50")
+    governance_unowned_days: int = 180
+    governance_majority_horizon_days: int = 365
+    embed_lock_in_score: Decimal = Decimal("8")
+    embed_lock_in_switch_difficulty: Decimal = Decimal("65")
+    embed_double_jeopardy_score: Decimal = Decimal("7")
+    seat_inflation_ratio: Decimal = Decimal("2.0")
+    overlap_cross_segment_threshold: Decimal = Decimal("45")
+
+
+# ─── VendorRiskScoreRead — shared cross-domain read type ─────────────────────
+# Used by renewals, scenarios, and negotiation domains to surface vendor risk
+# context without importing portfolio_insights ORM models.
+
+class VendorRiskScoreRead(ReadBaseModel):
+    """Snapshot of a vendor's computed risk position for one tenant."""
+    score_id: UUID
+    vendor_id: UUID
+    vendor_name: str
+    computed_at: datetime
+    renewal_factor: Decimal
+    concentration_factor: Decimal
+    overlap_factor: Decimal
+    pricing_factor: Decimal
+    usage_factor: Decimal
+    governance_factor: Decimal
+    final_score: Decimal          # 0–100 composite
+    risk_level: RiskLevel         # HIGH | MODERATE | LOW
+    business_criticality: Decimal # 0–100 from taxonomy_criticalities.numeric_value
+    switching_difficulty: Decimal # 0–100 computed from embeddedness + dependency data
+    embeddedness_rollup: Decimal  # 0–12 weighted product embeddedness
+    quadrant: Quadrant            # STRATEGIC_LOCKIN | REPLACEABLE_CRITICAL | etc.
+    tenant_spend: Decimal
+    currency_code: str
+    spend_share_pct: Decimal      # % of tenant total
 
 
 # ─── Component 1: Top Vendor Concentration ────────────────────────────────────
@@ -79,53 +135,14 @@ class RiskDistributionDetailResponse(ApiResponseModel):
 
 # ─── Component 3: Embeddedness ────────────────────────────────────────────────
 
-class ProductEmbeddednessProfileCreate(BaseModel):
-    product_id: UUID
-    usage_context: str | None = None
-    api_integrated: RatingLevel
-    used_in_model: RatingLevel
-    benchmark_dependency: RatingLevel
-    reporting_dependency: RatingLevel
-    last_reviewed_at: date
-    notes: str | None = None
-
-class ProductEmbeddednessProfileUpdate(BaseModel):
-    api_integrated: RatingLevel | None = None
-    used_in_model: RatingLevel | None = None
-    benchmark_dependency: RatingLevel | None = None
-    reporting_dependency: RatingLevel | None = None
-    last_reviewed_at: date | None = None
-    notes: str | None = None
-
-class ProductEmbeddednessProfileRead(ReadBaseModel):
-    profile_id: UUID
-    product_id: UUID
-    product_name: str
-    usage_context: str | None
-    api_integrated: RatingLevel
-    used_in_model: RatingLevel
-    benchmark_dependency: RatingLevel
-    reporting_dependency: RatingLevel
-    last_reviewed_at: date
-    notes: str | None
-
-
 class SubscriptionEmbeddednessCreate(BaseModel):
     subscription_id: UUID
     usage_context: str
-    api_integrated_override: RatingLevel | None = None
-    used_in_model_override: RatingLevel | None = None
-    benchmark_dependency_override: RatingLevel | None = None
-    reporting_dependency_override: RatingLevel | None = None
     last_reviewed_at: date
     notes: str | None = None
 
 class SubscriptionEmbeddednessUpdate(BaseModel):
     usage_context: str | None = None
-    api_integrated_override: RatingLevel | None = None
-    used_in_model_override: RatingLevel | None = None
-    benchmark_dependency_override: RatingLevel | None = None
-    reporting_dependency_override: RatingLevel | None = None
     last_reviewed_at: date | None = None
     notes: str | None = None
 
@@ -133,10 +150,6 @@ class SubscriptionEmbeddednessRead(ReadBaseModel):
     embeddedness_id: UUID
     subscription_id: UUID
     usage_context: str
-    resolved_api_integrated: RatingLevel
-    resolved_used_in_model: RatingLevel
-    resolved_benchmark_dependency: RatingLevel
-    resolved_reporting_dependency: RatingLevel
     embeddedness_score: Decimal  # 0-12
     embeddedness_label: RatingLevel
     last_reviewed_at: date
@@ -254,6 +267,11 @@ class ScoringPresetRead(ReadBaseModel):
     ew_seat_count: Decimal
     ew_criticality: Decimal
     insight_cooldown_days: int
+    concentration_overlap_threshold: Decimal
+    concentration_grey_util_threshold: Decimal
+    embed_high_band: Decimal
+    embed_medium_band: Decimal
+    insight_rule_params: InsightRuleParams
 
 class TenantScoringConfigUpdate(BaseModel):
     preset_code: str | None = None
@@ -271,6 +289,11 @@ class TenantScoringConfigUpdate(BaseModel):
     ew_seat_count: Decimal | None = None
     ew_criticality: Decimal | None = None
     insight_cooldown_days: int | None = Field(default=None, ge=1, le=90)
+    concentration_overlap_threshold: Decimal | None = None
+    concentration_grey_util_threshold: Decimal | None = None
+    embed_high_band: Decimal | None = None
+    embed_medium_band: Decimal | None = None
+    insight_rule_params: InsightRuleParams | None = None
     change_reason: str | None = None
 
     @field_validator(
@@ -281,6 +304,20 @@ class TenantScoringConfigUpdate(BaseModel):
     def _range(cls, v: Decimal | None) -> Decimal | None:
         if v is not None and (v < 0 or v > 1):
             raise ValueError("weight must be in [0.0, 1.0]")
+        return v
+
+    @field_validator("concentration_overlap_threshold", "concentration_grey_util_threshold")
+    @classmethod
+    def _pct_range(cls, v: Decimal | None) -> Decimal | None:
+        if v is not None and (v < 0 or v > 100):
+            raise ValueError("must be in [0, 100]")
+        return v
+
+    @field_validator("embed_high_band", "embed_medium_band")
+    @classmethod
+    def _band_range(cls, v: Decimal | None) -> Decimal | None:
+        if v is not None and (v < 0 or v > 12):
+            raise ValueError("must be in [0, 12]")
         return v
 
 class TenantScoringConfigRead(ReadBaseModel):
@@ -300,6 +337,11 @@ class TenantScoringConfigRead(ReadBaseModel):
     ew_seat_count: Decimal
     ew_criticality: Decimal
     insight_cooldown_days: int
+    concentration_overlap_threshold: Decimal
+    concentration_grey_util_threshold: Decimal
+    embed_high_band: Decimal
+    embed_medium_band: Decimal
+    insight_rule_params: InsightRuleParams
     updated_at: datetime
 
 
@@ -331,3 +373,88 @@ class RiskPanelAlert(ApiResponseModel):
 class RiskPanelResponse(ApiResponseModel):
     alerts: list[RiskPanelAlert]
     key_narrative: str | None     # compound auto-generated sentence; None if insufficient data
+
+
+# ─── Product Embeddedness Ratings ────────────────────────────────────────────
+
+class ProductEmbeddednessRatingCreate(BaseModel):
+    product_id: UUID
+    indicator_code: str = Field(..., min_length=1, max_length=100)
+    rating_code: str = Field(..., min_length=1, max_length=20)
+
+
+class ProductEmbeddednessRatingUpdate(BaseModel):
+    rating_code: str = Field(..., min_length=1, max_length=20)
+
+
+class ProductEmbeddednessRatingRead(ReadBaseModel):
+    id: UUID
+    product_id: UUID
+    indicator_code: str
+    rating_code: str
+    created_by: UUID | None
+    updated_by: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Tenant Criticality Weight Overrides ─────────────────────────────────────
+
+class TenantCriticalityWeightOverrideCreate(BaseModel):
+    criticality_code: str = Field(..., min_length=1, max_length=100)
+    numeric_value: Decimal = Field(..., ge=0, le=100)
+
+
+class TenantCriticalityWeightOverrideUpdate(BaseModel):
+    numeric_value: Decimal | None = Field(None, ge=0, le=100)
+
+
+class TenantCriticalityWeightOverrideRead(ReadBaseModel):
+    id: UUID
+    tenant_id: UUID
+    criticality_code: str
+    numeric_value: Decimal
+    created_by: UUID | None
+    updated_by: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Subscription Embeddedness Overrides (PROCUREMENT_MANAGER) ───────────────
+
+class SubscriptionEmbeddednessOverrideCreate(BaseModel):
+    indicator_code: str = Field(..., min_length=1, max_length=100)
+    rating_override: str = Field(..., min_length=1, max_length=20)
+
+
+class SubscriptionEmbeddednessOverrideRead(ReadBaseModel):
+    id: UUID
+    subscription_id: UUID
+    indicator_code: str
+    rating_override: str
+    created_by: UUID | None
+    updated_by: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ─── Tenant Embeddedness Weight Overrides ────────────────────────────────────
+
+class TenantEmbeddednessWeightOverrideCreate(BaseModel):
+    indicator_code: str = Field(..., min_length=1, max_length=100)
+    numeric_value: Decimal = Field(..., ge=0, le=100)
+
+
+class TenantEmbeddednessWeightOverrideUpdate(BaseModel):
+    numeric_value: Decimal | None = Field(None, ge=0, le=100)
+
+
+class TenantEmbeddednessWeightOverrideRead(ReadBaseModel):
+    id: UUID
+    tenant_id: UUID
+    indicator_code: str
+    numeric_value: Decimal
+    created_by: UUID | None
+    updated_by: UUID | None
+    created_at: datetime
+    updated_at: datetime

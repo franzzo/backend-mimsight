@@ -19,10 +19,8 @@ from app.domains.ingestion.validators.base import (
     _parse_decimal,
     _parse_int,
 )
-from app.shared.enums import Criticality, DependencyType, SubscriptionStatus
+from app.shared.enums import SubscriptionStatus
 
-_VALID_DEPENDENCY_TYPES = frozenset(e.value for e in DependencyType)
-_VALID_CRITICALITIES = frozenset(e.value for e in Criticality)
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -60,6 +58,8 @@ def _validate_subscription_dependency_row(
     errors: list[dict],
     resolved_subscriptions: dict[tuple[UUID, UUID, UUID], UUID | None],
     resolved_alt_subscriptions: dict[tuple[UUID, UUID], list[Subscription]],
+    valid_dependency_types: frozenset[str] | None = None,
+    valid_criticalities: frozenset[str] | None = None,
 ) -> ValidatedSubscriptionDependencyRow | None:
     """Validate a single subscription dependency row.
 
@@ -130,17 +130,20 @@ def _validate_subscription_dependency_row(
 
     # ── Required: dependency_type ────────────────────────────────────────────
     dep_type_str = row.get("dependency_type", "").strip().upper()
+    dep_type_desc = (
+        ", ".join(sorted(valid_dependency_types))
+        if valid_dependency_types
+        else "valid dependency type code"
+    )
     if not dep_type_str:
         _add_error(
             errors, row_number, "dependency_type", "REQUIRED",
-            f"One of: {', '.join(sorted(_VALID_DEPENDENCY_TYPES))}",
-            "", "dependency_type is required",
+            dep_type_desc, "", "dependency_type is required",
         )
-    elif dep_type_str not in _VALID_DEPENDENCY_TYPES:
+    elif valid_dependency_types is not None and dep_type_str not in valid_dependency_types:
         _add_error(
             errors, row_number, "dependency_type", "VALIDATION",
-            f"One of: {', '.join(sorted(_VALID_DEPENDENCY_TYPES))}",
-            dep_type_str,
+            dep_type_desc, dep_type_str,
             f"Invalid dependency_type: '{dep_type_str}'",
         )
     else:
@@ -148,17 +151,20 @@ def _validate_subscription_dependency_row(
 
     # ── Required: criticality ────────────────────────────────────────────────
     criticality_str = row.get("criticality", "").strip().upper()
+    criticality_desc = (
+        ", ".join(sorted(valid_criticalities))
+        if valid_criticalities
+        else "valid criticality code"
+    )
     if not criticality_str:
         _add_error(
             errors, row_number, "criticality", "REQUIRED",
-            f"One of: {', '.join(sorted(_VALID_CRITICALITIES))}",
-            "", "criticality is required",
+            criticality_desc, "", "criticality is required",
         )
-    elif criticality_str not in _VALID_CRITICALITIES:
+    elif valid_criticalities is not None and criticality_str not in valid_criticalities:
         _add_error(
             errors, row_number, "criticality", "VALIDATION",
-            f"One of: {', '.join(sorted(_VALID_CRITICALITIES))}",
-            criticality_str,
+            criticality_desc, criticality_str,
             f"Invalid criticality: '{criticality_str}'",
         )
     else:
@@ -382,11 +388,21 @@ async def validate_subscription_dependency_rows(
 ) -> tuple[list[ValidatedSubscriptionDependencyRow], list[dict]]:
     """Validate all subscription dependency rows.
 
+    Loads valid dependency_type and criticality codes from DB at call time
+    (Pattern B — per ingestion CLAUDE.md rule #4 and taxonomy/CLAUDE.md Pattern B).
+
     Returns:
         (validated_rows, errors) where validated_rows contain resolved UUIDs
         and any warnings accumulated during optional lookups.
     """
     cache = await _build_lookup_cache(session)
+
+    # Load valid codes from DB at request time (never hardcoded enum values)
+    from app.domains.taxonomy import repository as taxonomy_repo
+    dep_type_rows = await taxonomy_repo.list_dependency_types(session)
+    valid_dependency_types: frozenset[str] = frozenset(r.code for r in dep_type_rows)
+    criticality_rows = await taxonomy_repo.list_criticalities(session)
+    valid_criticalities: frozenset[str] = frozenset(r.code for r in criticality_rows)
 
     validated_rows: list[ValidatedSubscriptionDependencyRow] = []
     errors: list[dict] = []
@@ -446,6 +462,8 @@ async def validate_subscription_dependency_rows(
         row_number = idx + 1
         result = _validate_subscription_dependency_row(
             row, row_number, cache, errors, resolved_subscriptions, resolved_alt_subscriptions,
+            valid_dependency_types=valid_dependency_types,
+            valid_criticalities=valid_criticalities,
         )
         if result is not None:
             validated_rows.append(result)

@@ -41,7 +41,6 @@ def _validate_product_catalog_row(
     valid_product_categories: frozenset[str],
     valid_pricing_models: frozenset[str],
     valid_product_criticalities: frozenset[str],
-    valid_embeddedness_indicators: frozenset[str],
     valid_vendor_subsegments: frozenset[str],
     valid_update_frequencies: frozenset[str],
 ) -> ValidatedProductCatalogRow | None:
@@ -170,23 +169,6 @@ def _validate_product_catalog_row(
     else:
         validated["product_criticality"] = None
 
-    # ── Optional: embeddedness_indicators (comma-separated) ──────────────────
-    emb_raw = row.get("embeddedness_indicators", "").strip()
-    if emb_raw:
-        indicators = [e.strip().upper() for e in emb_raw.split(",") if e.strip()]
-        invalid = [e for e in indicators if e not in valid_embeddedness_indicators]
-        if invalid:
-            _add_error(
-                errors, row_number, "embeddedness_indicators", "VALIDATION",
-                f"Comma-separated values from: {', '.join(sorted(valid_embeddedness_indicators))}",
-                emb_raw,
-                f"Invalid embeddedness_indicator value(s): {', '.join(invalid)}",
-            )
-        else:
-            validated["embeddedness_indicators"] = indicators
-    else:
-        validated["embeddedness_indicators"] = None
-
     # ── Optional: product_subsegment (Taxonomy Layer B — Gap 1) ──────────────
     ps_raw = row.get("product_subsegment", "").strip().upper()
     if ps_raw:
@@ -253,9 +235,6 @@ async def validate_product_catalog_rows(
     valid_product_criticalities = frozenset(
         row.code for row in await taxonomy_repo.list_criticalities(session)
     )
-    valid_embeddedness_indicators = frozenset(
-        row.code for row in await taxonomy_repo.list_embeddedness_indicators(session)
-    )
     valid_vendor_subsegments = frozenset(
         row.code for row in await taxonomy_repo.list_subsegments(session)
     )
@@ -271,7 +250,7 @@ async def validate_product_catalog_rows(
         result = _validate_product_catalog_row(
             row, row_number, cache, product_cache, errors,
             valid_product_categories, valid_pricing_models,
-            valid_product_criticalities, valid_embeddedness_indicators, valid_vendor_subsegments,
+            valid_product_criticalities, valid_vendor_subsegments,
             valid_update_frequencies,
         )
         if result is not None:

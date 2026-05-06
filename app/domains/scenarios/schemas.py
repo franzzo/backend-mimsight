@@ -312,12 +312,16 @@ class TCOVendorIntel(BaseModel):
 
     vendor_id: UUID | None = None
     vendor_name: str | None = None
-    switching_difficulty: str | None = None
     relationship_score: int | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
+    # Vendor risk score context (Phase 4)
+    vendor_quadrant: str | None = None
+    business_criticality: Decimal | None = None
+    embeddedness_rollup: Decimal | None = None
+    vendor_risk_score: Decimal | None = None
 
 
 class TCOHeuristicRates(BaseModel):
@@ -333,8 +337,6 @@ class TCOHeuristicRates(BaseModel):
     expansion_premium_pct: Decimal
     """Expansion cost premium as a fraction of target subscription annual cost (e.g. 0.15 = 15%)."""
 
-    switching_difficulty_multipliers: dict[str, Decimal]
-    """Maps switching difficulty level to a multiplier on year-1 subscription cost."""
 
 
 class ScenarioTCORead(ApiResponseModel):

@@ -294,7 +294,6 @@ class AlternativeProduct(BaseModel):
     # Phase 2B: Enrichment fields for recommendation context
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
-    switching_difficulty: str | None = None
     relationship_score: int | None = None
     # Phase 5: Attestation-validated user signals
     user_validated: bool = False        # True if users mentioned this product as an alternative

@@ -11,7 +11,6 @@ from app.core.exceptions import BusinessRuleViolation, DomainException
 from app.core.permissions import require_role
 from app.core.security import CurrentUser, get_current_user
 from app.domains.vendors import repository, service
-from app.shared.enums import SwitchingDifficulty
 from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
     CommodityCoverageRead,
@@ -50,9 +49,6 @@ from app.domains.vendors.schemas import (
     VendorRelationshipScoreCreate,
     VendorRelationshipScoreRead,
     VendorUpdate,
-    SwitchingDifficultyConditionCreate,
-    SwitchingDifficultyConditionRead,
-    SwitchingDifficultyConditionUpdate,
 )
 from app.shared.schemas import MessageResponse, PaginatedResponse
 
@@ -73,16 +69,15 @@ async def list_vendors(
     primary_segment: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
     primary_region: str | None = Query(None, description="Taxonomy region code e.g. EUROPE"),
     market_sector: str | None = Query(None, description="Taxonomy market sector code e.g. CRUDE_PRODUCTS"),
-    switching_difficulty: SwitchingDifficulty | None = Query(None),
     commodity_id: UUID | None = None,
 ):
-    """List all active vendors (shared data). Optionally filter by region, market sector, segment, or switching difficulty."""
+    """List all active vendors (shared data). Optionally filter by region, market sector, or segment."""
     items, total = await service.list_vendors(
         session, tenant_id=current_user.tenant_id,
         limit=None if all_matches else limit, offset=offset, search=search,
         vendor_type=vendor_type, primary_segment=primary_segment,
         primary_region=primary_region, market_sector=market_sector,
-        switching_difficulty=switching_difficulty, commodity_id=commodity_id,
+        commodity_id=commodity_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -114,7 +109,6 @@ async def list_portfolio_vendors(
     primary_segment: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
     primary_region: str | None = Query(None, description="Taxonomy region code e.g. EUROPE"),
     market_sector: str | None = Query(None, description="Taxonomy market sector code e.g. CRUDE_PRODUCTS"),
-    switching_difficulty: SwitchingDifficulty | None = Query(None),
     commodity_id: UUID | None = None,
 ):
     """Vendors the current tenant actively subscribes to.
@@ -133,7 +127,6 @@ async def list_portfolio_vendors(
         primary_segment=primary_segment,
         primary_region=primary_region,
         market_sector=market_sector,
-        switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
@@ -822,69 +815,4 @@ async def get_relationship_trend(
     return await service.get_relationship_trend(session, vendor_id, current_user)
 
 
-# ─── Vendor Switching Difficulty Conditions (Gap 5, platform-admin owned) ────
-
-
-@vendor_router.get(
-    "/{vendor_id}/switching-difficulty-conditions",
-    response_model=list[SwitchingDifficultyConditionRead],
-)
-async def list_switching_conditions(
-    vendor_id: UUID,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    """List all switching difficulty conditions for a vendor (shared platform data)."""
-    return await service.list_switching_conditions(session, vendor_id, current_user)
-
-
-@vendor_router.post(
-    "/{vendor_id}/switching-difficulty-conditions",
-    response_model=SwitchingDifficultyConditionRead,
-    status_code=201,
-)
-async def create_switching_condition(
-    vendor_id: UUID,
-    body: SwitchingDifficultyConditionCreate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    """Create a switching difficulty condition for a vendor. Requires PLATFORM_ADMIN."""
-    condition = await service.create_switching_condition(session, vendor_id, body, current_user)
-    await session.commit()
-    return condition
-
-
-@vendor_router.patch(
-    "/{vendor_id}/switching-difficulty-conditions/{condition_id}",
-    response_model=SwitchingDifficultyConditionRead,
-)
-async def update_switching_condition(
-    vendor_id: UUID,
-    condition_id: UUID,
-    body: SwitchingDifficultyConditionUpdate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    """Update a switching difficulty condition. Requires PLATFORM_ADMIN."""
-    condition = await service.update_switching_condition(
-        session, vendor_id, condition_id, body, current_user
-    )
-    await session.commit()
-    return condition
-
-
-@vendor_router.delete(
-    "/{vendor_id}/switching-difficulty-conditions/{condition_id}",
-    status_code=204,
-)
-async def delete_switching_condition(
-    vendor_id: UUID,
-    condition_id: UUID,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    """Soft-delete a switching difficulty condition. Requires PLATFORM_ADMIN."""
-    await service.delete_switching_condition(session, vendor_id, condition_id, current_user)
-    await session.commit()
 

@@ -22,6 +22,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyDataTypeCreate,
     TaxonomyDataTypeRead,
     TaxonomyDataTypeUpdate,
+    TaxonomyDependencyTypeCreate,
+    TaxonomyDependencyTypeRead,
+    TaxonomyDependencyTypeUpdate,
     TaxonomyDeliveryMethodCreate,
     TaxonomyDeliveryMethodRead,
     TaxonomyDeliveryMethodUpdate,
@@ -37,6 +40,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyProductCategoryCreate,
     TaxonomyProductCategoryRead,
     TaxonomyProductCategoryUpdate,
+    TaxonomyRatingLevelCreate,
+    TaxonomyRatingLevelRead,
+    TaxonomyRatingLevelUpdate,
     TaxonomyRegionCreate,
     TaxonomyRegionRead,
     TaxonomyRegionUpdate,
@@ -697,5 +703,97 @@ async def update_region(
     session: AsyncSession = Depends(get_async_session),
 ):
     obj = await service.update_region(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Rating Levels ────────────────────────────────────────────────────────────
+
+rating_levels_router = APIRouter(prefix="/taxonomy/rating-levels", tags=["taxonomy"])
+
+
+@rating_levels_router.get("", response_model=list[TaxonomyRatingLevelRead])
+async def list_rating_levels(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_rating_levels(session, include_inactive=include_inactive)
+
+
+@rating_levels_router.post("", response_model=TaxonomyRatingLevelRead, status_code=201)
+async def create_rating_level(
+    body: TaxonomyRatingLevelCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_rating_level(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@rating_levels_router.get("/{id}", response_model=TaxonomyRatingLevelRead)
+async def get_rating_level(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_rating_level(session, id)
+
+
+@rating_levels_router.patch("/{id}", response_model=TaxonomyRatingLevelRead)
+async def update_rating_level(
+    id: UUID,
+    body: TaxonomyRatingLevelUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_rating_level(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Dependency Types ─────────────────────────────────────────────────────────
+
+dependency_types_router = APIRouter(prefix="/taxonomy/dependency-types", tags=["taxonomy"])
+
+
+@dependency_types_router.get("", response_model=list[TaxonomyDependencyTypeRead])
+async def list_dependency_types(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_dependency_types(session, include_inactive=include_inactive)
+
+
+@dependency_types_router.post("", response_model=TaxonomyDependencyTypeRead, status_code=201)
+async def create_dependency_type(
+    body: TaxonomyDependencyTypeCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_dependency_type(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@dependency_types_router.get("/{id}", response_model=TaxonomyDependencyTypeRead)
+async def get_dependency_type(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_dependency_type(session, id)
+
+
+@dependency_types_router.patch("/{id}", response_model=TaxonomyDependencyTypeRead)
+async def update_dependency_type(
+    id: UUID,
+    body: TaxonomyDependencyTypeUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_dependency_type(session, id, body, current_user)
     await session.commit()
     return obj

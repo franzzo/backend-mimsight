@@ -30,6 +30,11 @@ class ResolvedTenantWeights:
     criticality_cutoff: Decimal
     switching_cutoff: Decimal
     insight_cooldown_days: int
+    concentration_overlap_threshold: Decimal
+    concentration_grey_util_threshold: Decimal
+    embed_high_band: int
+    embed_medium_band: int
+    insight_rule_params: "InsightRuleParams"
 
 
 async def resolve_tenant_weights(
@@ -43,6 +48,7 @@ async def resolve_tenant_weights(
     - The preset row is not found (defensive — should not happen after seeding)
     """
     from app.domains.portfolio_insights.models import ScoringPreset, TenantScoringConfig
+    from app.domains.portfolio_insights.schemas import InsightRuleParams
 
     # Try tenant-specific config first.
     tenant_row = await session.execute(
@@ -67,6 +73,9 @@ async def resolve_tenant_weights(
         # Hard fallback — should never reach here if migrations ran
         return _hardcoded_generic_fallback()
 
+    raw_irp = config.get("insight_rule_params") or {}
+    insight_rule_params = InsightRuleParams(**(raw_irp if isinstance(raw_irp, dict) else {}))
+
     return ResolvedTenantWeights(
         risk_weights=RiskWeights(
             w_renewal=Decimal(str(config["w_renewal"])),
@@ -86,11 +95,18 @@ async def resolve_tenant_weights(
         criticality_cutoff=Decimal(str(config["criticality_cutoff"])),
         switching_cutoff=Decimal(str(config["switching_cutoff"])),
         insight_cooldown_days=int(config["insight_cooldown_days"]),
+        concentration_overlap_threshold=Decimal(str(config["concentration_overlap_threshold"])),
+        concentration_grey_util_threshold=Decimal(str(config["concentration_grey_util_threshold"])),
+        embed_high_band=int(Decimal(str(config["embed_high_band"]))),
+        embed_medium_band=int(Decimal(str(config["embed_medium_band"]))),
+        insight_rule_params=insight_rule_params,
     )
 
 
 def _hardcoded_generic_fallback() -> ResolvedTenantWeights:
-    """Last-resort fallback matching the GENERIC preset seed row in migration p65."""
+    """Last-resort fallback matching the GENERIC preset seed row in migrations p65+p76."""
+    from app.domains.portfolio_insights.schemas import InsightRuleParams
+
     return ResolvedTenantWeights(
         risk_weights=RiskWeights(
             w_renewal=Decimal("0.25"),
@@ -110,4 +126,9 @@ def _hardcoded_generic_fallback() -> ResolvedTenantWeights:
         criticality_cutoff=Decimal("50.0"),
         switching_cutoff=Decimal("50.0"),
         insight_cooldown_days=7,
+        concentration_overlap_threshold=Decimal("40.0"),
+        concentration_grey_util_threshold=Decimal("30.0"),
+        embed_high_band=9,
+        embed_medium_band=6,
+        insight_rule_params=InsightRuleParams(),
     )

@@ -1512,6 +1512,12 @@ async def create_subscription_dependency(
     # Validate subscription exists
     await get_subscription(session, data.subscription_id)
 
+    # L2 taxonomy validation for dependency_type and criticality
+    from app.domains.taxonomy.service import validate_taxonomy_code
+    from app.domains.taxonomy.models import TaxonomyDependencyType, TaxonomyCriticality
+    await validate_taxonomy_code(session, TaxonomyDependencyType, data.dependency_type, "dependency_type")
+    await validate_taxonomy_code(session, TaxonomyCriticality, data.criticality, "criticality")
+
     # Create dependency with tenant_id from current user
     dependency_data = data.model_dump()
     dependency_data["tenant_id"] = current_user.tenant_id
@@ -1527,6 +1533,9 @@ async def create_subscription_dependency(
         entity_id=dependency.dependency_id,
         new_values=model_to_dict(dependency),
     )
+    await _enqueue_vendor_recompute_for_subscription(
+        session, dependency.subscription_id, current_user.tenant_id
+    )
     return dependency
 
 
@@ -1541,6 +1550,15 @@ async def update_subscription_dependency(
     updates = data.model_dump(exclude_unset=True)
     if not updates:
         return dependency
+
+    # L2 taxonomy validation for updated fields
+    from app.domains.taxonomy.service import validate_taxonomy_code
+    from app.domains.taxonomy.models import TaxonomyDependencyType, TaxonomyCriticality
+    if "dependency_type" in updates and updates["dependency_type"] is not None:
+        await validate_taxonomy_code(session, TaxonomyDependencyType, updates["dependency_type"], "dependency_type")
+    if "criticality" in updates and updates["criticality"] is not None:
+        await validate_taxonomy_code(session, TaxonomyCriticality, updates["criticality"], "criticality")
+
     dependency = await repo.update_subscription_dependency(session, dependency, updates)
     await write_audit_log(
         session,
@@ -1552,6 +1570,9 @@ async def update_subscription_dependency(
         old_values=old,
         new_values=model_to_dict(dependency),
     )
+    await _enqueue_vendor_recompute_for_subscription(
+        session, dependency.subscription_id, current_user.tenant_id
+    )
     return dependency
 
 
@@ -1560,8 +1581,9 @@ async def delete_subscription_dependency(
     dependency_id: UUID,
     current_user: CurrentUser,
 ) -> None:
-    # Verify exists before deleting
-    await get_subscription_dependency(session, dependency_id)
+    # Load before deleting so we have subscription_id for recompute trigger
+    dep = await get_subscription_dependency(session, dependency_id)
+    subscription_id = dep.subscription_id
     deleted = await repo.delete_subscription_dependency(session, dependency_id)
     if not deleted:
         raise EntityNotFound("SubscriptionDependency", dependency_id)
@@ -1573,6 +1595,54 @@ async def delete_subscription_dependency(
         entity_type="SUBSCRIPTION_DEPENDENCY",
         entity_id=dependency_id,
     )
+    await _enqueue_vendor_recompute_for_subscription(
+        session, subscription_id, current_user.tenant_id
+    )
+
+
+# ─── Phase 3: Recompute trigger helper ───────────────────────────────────────
+
+async def _enqueue_vendor_recompute_for_subscription(
+    session: AsyncSession,
+    subscription_id: UUID,
+    tenant_id: UUID,
+) -> None:
+    """Fire-and-forget: enqueue recompute_vendor_risk_task after a dependency write.
+
+    Looks up vendor_id from subscription → contract, then enqueues the arq task.
+    Errors are swallowed — the nightly 02:00 UTC job covers the change anyway.
+    """
+    from sqlalchemy import text
+    row = await session.execute(
+        text("""
+            SELECT c.vendor_id
+            FROM subscriptions s
+            JOIN contracts c ON c.contract_id = s.contract_id
+            WHERE s.subscription_id = CAST(:sid AS uuid)
+              AND s.deleted_at IS NULL
+        """).bindparams(sid=str(subscription_id))
+    )
+    r = row.mappings().first()
+    if r is None:
+        return
+    vendor_id = str(r["vendor_id"])
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            await pool.enqueue_job(
+                "recompute_vendor_risk_task", str(tenant_id), vendor_id,
+                _queue_name="default",
+            )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue recompute after dependency write (subscription=%s): %s",
+            subscription_id, exc,
+        )
 
 
 # ─── Phase 9A: Contract Ownership ─────────────────────────────────────────

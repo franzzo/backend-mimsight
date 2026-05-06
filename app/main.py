@@ -47,11 +47,13 @@ from app.domains.taxonomy.router import (
     capability_router as taxonomy_capability_router,
     criticality_router,
     data_type_router,
+    dependency_types_router,
     delivery_method_router,
     embeddedness_router,
     market_sector_router,
     pricing_model_router,
     product_category_router,
+    rating_levels_router,
     region_router,
     segment_router,
     subsegment_router,
@@ -207,6 +209,8 @@ def create_app() -> FastAPI:
     app.include_router(pricing_model_router)
     app.include_router(criticality_router)
     app.include_router(embeddedness_router)
+    app.include_router(dependency_types_router)
+    app.include_router(rating_levels_router)
     app.include_router(usage_context_router)
     app.include_router(update_frequency_router)
     app.include_router(data_type_router)

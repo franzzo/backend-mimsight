@@ -790,8 +790,6 @@ async def get_escalation_rate_benchmark(
             vendor_uplift_low=procurement_intel.typical_annual_uplift_low if procurement_intel else None,
             vendor_uplift_high=procurement_intel.typical_annual_uplift_high if procurement_intel else None,
             uplift_assessment=None,
-            switching_difficulty=procurement_intel.switching_difficulty if procurement_intel else None,
-            switching_difficulty_notes=procurement_intel.switching_difficulty_notes if procurement_intel else None,
             product_criticality_filter=product_criticality,
             pricing_model_filter=pricing_model,
         )
@@ -817,8 +815,6 @@ async def get_escalation_rate_benchmark(
         vendor_uplift_low=uplift_low,
         vendor_uplift_high=uplift_high,
         uplift_assessment=uplift_assessment,
-        switching_difficulty=procurement_intel.switching_difficulty if procurement_intel else None,
-        switching_difficulty_notes=procurement_intel.switching_difficulty_notes if procurement_intel else None,
         product_criticality_filter=product_criticality,
         pricing_model_filter=pricing_model,
     )

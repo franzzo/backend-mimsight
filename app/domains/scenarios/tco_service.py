@@ -25,26 +25,28 @@ from app.shared.enums import ScenarioActionType
 from app.core.exceptions import EntityNotFound
 
 
-# ─── Switching Difficulty → Cost Multiplier ───────────────────────────────────
-# Maps switching difficulty level to a multiplier applied to year-1 subscription
-# cost as an additional one-time switching cost component.
-
-_SWITCHING_DIFFICULTY_MULTIPLIERS: dict[str, Decimal] = {
-    "LOW": Decimal("0.05"),
-    "MEDIUM": Decimal("0.10"),
-    "HIGH": Decimal("0.20"),
-    "VERY_HIGH": Decimal("0.35"),
-}
+# Switching difficulty score thresholds — stable product semantics, never tenant-configurable.
+# Maps computed numeric score (0–100) to switching cost multiplier bands.
+_SD_VERY_HIGH = Decimal("75")
+_SD_HIGH      = Decimal("50")
+_SD_MEDIUM    = Decimal("25")
 
 
 def _switching_cost_from_difficulty(
-    switching_difficulty: str | None,
+    switching_difficulty_score: Decimal | None,
     annual_cost: Decimal,
 ) -> Decimal:
-    """Compute a one-time switching cost component based on difficulty level."""
-    if not switching_difficulty:
+    """Compute one-time switching cost from computed numeric score (0–100)."""
+    if switching_difficulty_score is None:
         return Decimal("0")
-    multiplier = _SWITCHING_DIFFICULTY_MULTIPLIERS.get(switching_difficulty, Decimal("0"))
+    if switching_difficulty_score >= _SD_VERY_HIGH:
+        multiplier = Decimal("0.35")
+    elif switching_difficulty_score >= _SD_HIGH:
+        multiplier = Decimal("0.20")
+    elif switching_difficulty_score >= _SD_MEDIUM:
+        multiplier = Decimal("0.10")
+    else:
+        multiplier = Decimal("0.05")
     return (annual_cost * multiplier).quantize(Decimal("0.01"))
 
 
@@ -147,17 +149,47 @@ async def compute_scenario_tco(
         if rel_score is not None:
             relationship_score_val = rel_score.overall_score
 
+    # Fetch vendor risk score for source vendor — informs risk-adjusted switching cost (Phase 4)
+    source_vendor_risk = None
+    if _target_vendor_id is not None:
+        # Source vendor is the vendor being substituted/cancelled — read from subscriptions
+        source_vendor_id = None
+        for action in scenario.actions:
+            if action.action_type in [
+                ScenarioActionType.CANCEL_SUBSCRIPTION,
+                ScenarioActionType.SUBSTITUTE_PRODUCT,
+            ] and action.subscription_id is not None:
+                from app.domains.contracts.models import Subscription, Contract
+                from sqlalchemy import select as _select
+                sub_row = await session.execute(
+                    _select(Contract.vendor_id)
+                    .join(Subscription, Subscription.contract_id == Contract.contract_id)
+                    .where(Subscription.subscription_id == action.subscription_id)
+                )
+                vid = sub_row.scalar_one_or_none()
+                if vid is not None:
+                    source_vendor_id = vid
+                break
+        if source_vendor_id is not None:
+            from app.domains.portfolio_insights import repository as pi_repo
+            source_vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+                session, tenant_id, source_vendor_id
+            )
+
     # Build target vendor intel summary
     if procurement_intel is not None:
         target_vendor_intel = TCOVendorIntel(
             vendor_id=procurement_intel.vendor_id,
             vendor_name=procurement_intel.vendor_name,
-            switching_difficulty=procurement_intel.switching_difficulty,
             relationship_score=relationship_score_val,
             typical_discount_range_low=procurement_intel.typical_discount_range_low,
             typical_discount_range_high=procurement_intel.typical_discount_range_high,
             typical_annual_uplift_low=procurement_intel.typical_annual_uplift_low,
             typical_annual_uplift_high=procurement_intel.typical_annual_uplift_high,
+            vendor_quadrant=source_vendor_risk.quadrant if source_vendor_risk else None,
+            business_criticality=source_vendor_risk.business_criticality if source_vendor_risk else None,
+            embeddedness_rollup=source_vendor_risk.embeddedness_rollup if source_vendor_risk else None,
+            vendor_risk_score=source_vendor_risk.final_score if source_vendor_risk else None,
         )
 
     for action in scenario.actions:
@@ -208,13 +240,22 @@ async def compute_scenario_tco(
             retraining_cost = switchover_cost * retraining_pct
 
             # Phase 2A Gap 1a: Switching difficulty cost for SUBSTITUTE_PRODUCT
+            # Phase 4: Amplify when vendor is STRATEGIC_LOCKIN or business_criticality > 75
             switching_cost = Decimal("0")
             if action.action_type == ScenarioActionType.SUBSTITUTE_PRODUCT:
-                if procurement_intel is not None:
+                if source_vendor_risk is not None:
                     switching_cost = _switching_cost_from_difficulty(
-                        procurement_intel.switching_difficulty,
+                        source_vendor_risk.switching_difficulty,
                         action.current_cost,
                     )
+                # Risk-informed amplifier: high-criticality vendors cost more to exit
+                if source_vendor_risk is not None:
+                    is_lockin = source_vendor_risk.quadrant == "STRATEGIC_LOCKIN"
+                    is_high_crit = source_vendor_risk.business_criticality >= Decimal("75")
+                    if is_lockin:
+                        switching_cost = switching_cost * Decimal("1.5")  # 50% premium
+                    elif is_high_crit:
+                        switching_cost = switching_cost * Decimal("1.25")  # 25% premium
 
             # Phase 2A Gap 1c: Transition risk for CANCEL/REPLACE
             product_id = subscription.product_id if subscription else None
@@ -248,9 +289,9 @@ async def compute_scenario_tco(
             year3_savings += annual_savings
 
             # Phase 2A Gap 1a: Switching difficulty cost for CONSOLIDATE_VENDOR
-            if procurement_intel is not None:
+            if source_vendor_risk is not None:
                 switching_cost = _switching_cost_from_difficulty(
-                    procurement_intel.switching_difficulty,
+                    source_vendor_risk.switching_difficulty,
                     action.current_cost,
                 )
                 total_switching_cost += switching_cost
@@ -391,7 +432,6 @@ async def compute_scenario_tco(
         heuristic_rates=TCOHeuristicRates(
             retraining_pct=retraining_pct,
             expansion_premium_pct=expansion_premium_pct,
-            switching_difficulty_multipliers=_SWITCHING_DIFFICULTY_MULTIPLIERS,
         ),
     )
 

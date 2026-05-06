@@ -8,6 +8,7 @@ Critical differences from tenant-scoped loaders:
     a full replace would cascade-delete live tenant data.
 """
 
+import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession

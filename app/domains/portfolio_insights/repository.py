@@ -30,8 +30,11 @@ from app.domains.benchmarks.models import BenchmarkAggregate  # noqa: F401
 
 from app.domains.portfolio_insights.models import (
     ActionableInsight,
-    ProductEmbeddednessProfile,
+    ProductEmbeddednessRating,
     ScoringPreset,
+    TenantCriticalityWeightOverride,
+    TenantEmbeddednessSubscriptionOverride,
+    TenantEmbeddednessWeightOverride,
     TenantScoringConfig,
     TenantScoringConfigHistory,
     TenantSubscriptionEmbeddedness,
@@ -68,7 +71,7 @@ class VendorRiskRecomputeData:
     """All inputs needed to recompute a vendor's risk score for one tenant."""
     vendor_id: UUID
     vendor_name: str
-    switching_difficulty_score: Decimal   # 0–100 normalised from SwitchingDifficulty enum
+    switching_difficulty_score: Decimal   # 0–100 computed from operational dependency data
     primary_segment: str | None
 
     # Spend
@@ -102,15 +105,185 @@ class VendorRiskRecomputeData:
     embeddedness_rollup_score: Decimal   # 0–12 from TenantSubscriptionEmbeddedness
 
 
-# SwitchingDifficulty → 0–100
-_SWITCH_SCORE: dict[str, Decimal] = {
-    "LOW": Decimal("10"),
-    "LOW_MEDIUM": Decimal("25"),
-    "MEDIUM": Decimal("40"),
-    "MEDIUM_HIGH": Decimal("60"),
-    "HIGH": Decimal("75"),
-    "VERY_HIGH": Decimal("90"),
-}
+# ─── Embeddedness data loaders (Phase 2a) ────────────────────────────────────
+
+async def load_product_embeddedness_ratings(
+    session: AsyncSession,
+    product_id: UUID,
+    tenant_id: UUID | None = None,
+    subscription_id: UUID | None = None,
+) -> dict[str, str]:
+    """Load {indicator_code: rating_code} with optional tenant subscription overrides.
+
+    Resolution priority:
+      1. tenant_embeddedness_subscription_overrides (if tenant_id + subscription_id given)
+      2. product_embeddedness_ratings (platform baseline)
+      3. Absent indicator → caller defaults to 'LOW'
+
+    When called without tenant_id / subscription_id returns platform baseline only.
+    """
+    rows = await session.execute(
+        text("""
+            SELECT indicator_code, rating_code
+            FROM product_embeddedness_ratings
+            WHERE product_id = CAST(:pid AS uuid)
+              AND deleted_at IS NULL
+        """).bindparams(pid=str(product_id))
+    )
+    ratings = {r["indicator_code"]: r["rating_code"] for r in rows.mappings()}
+
+    # Apply tenant subscription overrides from junction table (Phase 2c)
+    if tenant_id is not None and subscription_id is not None:
+        override_rows = await session.execute(
+            text("""
+                SELECT indicator_code, rating_override
+                FROM tenant_embeddedness_subscription_overrides
+                WHERE tenant_id      = CAST(:tid AS uuid)
+                  AND subscription_id = CAST(:sid AS uuid)
+                  AND deleted_at IS NULL
+            """).bindparams(tid=str(tenant_id), sid=str(subscription_id))
+        )
+        for r in override_rows.mappings():
+            ratings[r["indicator_code"]] = r["rating_override"]
+
+    return ratings
+
+
+async def upsert_embeddedness_subscription_override(
+    session: AsyncSession, obj: TenantEmbeddednessSubscriptionOverride,
+) -> TenantEmbeddednessSubscriptionOverride:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TenantEmbeddednessSubscriptionOverride).where(
+            TenantEmbeddednessSubscriptionOverride.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def get_embeddedness_subscription_overrides(
+    session: AsyncSession, tenant_id: UUID, subscription_id: UUID,
+) -> list[TenantEmbeddednessSubscriptionOverride]:
+    result = await session.execute(
+        select(TenantEmbeddednessSubscriptionOverride).where(
+            TenantEmbeddednessSubscriptionOverride.tenant_id == tenant_id,
+            TenantEmbeddednessSubscriptionOverride.subscription_id == subscription_id,
+            TenantEmbeddednessSubscriptionOverride.deleted_at.is_(None),
+        ).order_by(TenantEmbeddednessSubscriptionOverride.indicator_code)
+    )
+    return list(result.scalars().all())
+
+
+async def delete_embeddedness_subscription_override(
+    session: AsyncSession, obj: TenantEmbeddednessSubscriptionOverride,
+) -> None:
+    obj.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+async def load_indicator_weights_for_tenant(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> dict[str, Decimal]:
+    """Load per-indicator scoring weights, applying any tenant-level overrides.
+
+    Two-tier resolution:
+      1. tenant_embeddedness_weight_overrides (sparse — only where tenant differs)
+      2. taxonomy_embeddedness_indicators.numeric_value (platform default fallback)
+
+    Returns {indicator_code: effective_weight} for all active indicators.
+    """
+    rows = await session.execute(
+        text("""
+            SELECT
+                i.code,
+                COALESCE(o.numeric_value, i.numeric_value) AS effective_weight
+            FROM taxonomy_embeddedness_indicators i
+            LEFT JOIN tenant_embeddedness_weight_overrides o
+                ON o.indicator_code = i.code
+               AND o.tenant_id = CAST(:tid AS uuid)
+               AND o.deleted_at IS NULL
+            WHERE i.deleted_at IS NULL
+              AND i.is_active = true
+        """).bindparams(tid=str(tenant_id))
+    )
+    return {r["code"]: Decimal(str(r["effective_weight"])) for r in rows.mappings()}
+
+
+def _score_one_product(
+    embed_score: Decimal,
+    product_spend: Decimal,
+    max_days: int,
+    total_cost: Decimal,
+    no_alt_count: int,
+    total_deps: int,
+    has_regulatory: bool,
+) -> Decimal:
+    embed_base = (embed_score / Decimal("12")) * Decimal("50")
+    time_pts   = min(Decimal(max_days) / Decimal("90") * Decimal("20"), Decimal("20"))
+    spend_base = product_spend if product_spend > 0 else Decimal("1")
+    cost_pts   = min(total_cost / spend_base * Decimal("20"), Decimal("20"))
+    alt_pts    = (Decimal(no_alt_count) / Decimal(total_deps) * Decimal("10")) if total_deps > 0 else Decimal("0")
+    reg_pts    = Decimal("5") if has_regulatory else Decimal("0")
+    score      = min(embed_base + time_pts + cost_pts + alt_pts + reg_pts, Decimal("100"))
+    return max(score, Decimal("75")) if has_regulatory else score
+
+
+async def compute_switching_difficulty_score(
+    session: AsyncSession,
+    tenant_id: UUID,
+    sub_ids_pg: str,
+) -> Decimal:
+    """Compute switching difficulty score (0–100) at product level, MAX-rolled to vendor.
+
+    For each product the tenant subscribes to through this vendor:
+      - embed_score  from tenant_subscription_embeddedness (0–12)
+      - dependency aggregates from subscription_dependencies
+    Apply the additive formula via _score_one_product, then return the vendor MAX.
+    The vendor is as hard to exit as its single hardest-to-exit product.
+    Falls back to 50 when no product data exists (neutral default).
+    """
+    rows = await session.execute(
+        text("""
+            SELECT
+                COALESCE(MAX(tse.embeddedness_score), 0)              AS embed_score,
+                COALESCE(SUM(s.annual_cost), 0)                       AS product_spend,
+                COALESCE(MAX(sd.switchover_time_days), 0)             AS max_days,
+                COALESCE(SUM(sd.switchover_cost_estimate), 0)         AS total_cost,
+                COUNT(sd.dependency_id)
+                    FILTER (WHERE sd.alternative_subscription_id IS NULL)
+                                                                      AS no_alt_count,
+                COUNT(sd.dependency_id)                               AS total_deps,
+                BOOL_OR(sd.regulatory_reference IS NOT NULL)          AS has_regulatory
+            FROM subscriptions s
+            LEFT JOIN tenant_subscription_embeddedness tse
+                ON tse.subscription_id = s.subscription_id
+               AND tse.tenant_id = CAST(:tid AS uuid)
+               AND tse.deleted_at IS NULL
+            LEFT JOIN subscription_dependencies sd
+                ON sd.subscription_id = s.subscription_id
+               AND sd.tenant_id = CAST(:tid AS uuid)
+               AND sd.deleted_at IS NULL
+            WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
+            GROUP BY s.product_id
+        """).bindparams(sub_ids=sub_ids_pg, tid=str(tenant_id))
+    )
+    products = rows.mappings().all()
+    if not products:
+        return Decimal("50")
+    return max(
+        _score_one_product(
+            embed_score=Decimal(str(p["embed_score"])),
+            product_spend=Decimal(str(p["product_spend"])),
+            max_days=int(p["max_days"] or 0),
+            total_cost=Decimal(str(p["total_cost"])),
+            no_alt_count=int(p["no_alt_count"] or 0),
+            total_deps=int(p["total_deps"] or 0),
+            has_regulatory=bool(p["has_regulatory"]),
+        )
+        for p in products
+    )
 
 
 # ─── Writes ──────────────────────────────────────────────────────────────────
@@ -198,20 +371,6 @@ async def update_subscription_embeddedness(
     return result.scalar_one()
 
 
-async def upsert_product_profile(
-    session: AsyncSession, row: ProductEmbeddednessProfile,
-) -> ProductEmbeddednessProfile:
-    """Re-selects after flush to initialise lazy="selectin" product relationship (§18.1)."""
-    session.add(row)
-    await session.flush()
-    result = await session.execute(
-        select(ProductEmbeddednessProfile).where(
-            ProductEmbeddednessProfile.profile_id == row.profile_id,
-        ),
-    )
-    return result.scalar_one()
-
-
 async def insert_actionable_insights(
     session: AsyncSession, rows: list[ActionableInsight],
 ) -> int:
@@ -254,6 +413,22 @@ async def get_vendor_risk_scores(
         )
     )
     return list(result.scalars().all())
+
+
+async def get_vendor_risk_score_by_vendor(
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_id: UUID,
+) -> VendorRiskScore | None:
+    """Return the active risk score for a specific vendor, or None if not yet computed."""
+    result = await session.execute(
+        select(VendorRiskScore).where(
+            VendorRiskScore.tenant_id == tenant_id,
+            VendorRiskScore.vendor_id == vendor_id,
+            VendorRiskScore.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
 
 
 async def get_tenant_total_spend(
@@ -487,58 +662,6 @@ async def get_cluster_rows_by_market_sector(
     ]
 
 
-async def list_product_profiles(
-    session: AsyncSession, product_id: UUID | None = None,
-) -> list[ProductEmbeddednessProfile]:
-    """Return all active (non-deleted) product embeddedness profiles.
-
-    Optionally filtered by product_id.
-    """
-    stmt = select(ProductEmbeddednessProfile).where(
-        ProductEmbeddednessProfile.deleted_at.is_(None),
-    )
-    if product_id is not None:
-        stmt = stmt.where(ProductEmbeddednessProfile.product_id == product_id)
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
-
-
-async def get_product_profile_by_id(
-    session: AsyncSession, profile_id: UUID,
-) -> ProductEmbeddednessProfile | None:
-    """Fetch a single platform profile by PK (includes soft-deleted rows for admin ops)."""
-    result = await session.execute(
-        select(ProductEmbeddednessProfile).where(
-            ProductEmbeddednessProfile.profile_id == profile_id,
-            ProductEmbeddednessProfile.deleted_at.is_(None),
-        ),
-    )
-    return result.scalar_one_or_none()
-
-
-async def get_product_profile(
-    session: AsyncSession, product_id: UUID, usage_context: str | None,
-) -> ProductEmbeddednessProfile | None:
-    """Exact match on (product_id, usage_context). Caller falls back to usage_context=None."""
-    if usage_context is None:
-        result = await session.execute(
-            select(ProductEmbeddednessProfile).where(
-                ProductEmbeddednessProfile.product_id == product_id,
-                ProductEmbeddednessProfile.usage_context.is_(None),
-                ProductEmbeddednessProfile.deleted_at.is_(None),
-            ),
-        )
-    else:
-        result = await session.execute(
-            select(ProductEmbeddednessProfile).where(
-                ProductEmbeddednessProfile.product_id == product_id,
-                ProductEmbeddednessProfile.usage_context == usage_context,
-                ProductEmbeddednessProfile.deleted_at.is_(None),
-            ),
-        )
-    return result.scalar_one_or_none()
-
-
 async def get_subscription_embeddedness_by_subscription(
     session: AsyncSession, tenant_id: UUID, subscription_id: UUID,
 ) -> TenantSubscriptionEmbeddedness | None:
@@ -694,6 +817,20 @@ async def get_tenant_scoring_config(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def create_tenant_scoring_config(
+    session: AsyncSession,
+    cfg: TenantScoringConfig,
+) -> TenantScoringConfig:
+    session.add(cfg)
+    await session.flush()
+    result = await session.execute(
+        select(TenantScoringConfig).where(
+            TenantScoringConfig.tenant_id == cfg.tenant_id,
+        )
+    )
+    return result.scalar_one()
 
 
 async def load_tenant_analytics_context(
@@ -979,7 +1116,7 @@ async def get_vendor_risk_recompute_data(
     # ── Vendor meta ──────────────────────────────────────────────────────────
     vendor_row = await session.execute(
         text("""
-            SELECT vendor_id, vendor_name, switching_difficulty, primary_segment
+            SELECT vendor_id, vendor_name, primary_segment
             FROM vendors
             WHERE vendor_id = CAST(:vid AS uuid)
               AND deleted_at IS NULL
@@ -988,10 +1125,6 @@ async def get_vendor_risk_recompute_data(
     vendor = vendor_row.mappings().first()
     if vendor is None:
         return None
-
-    switching_score = _SWITCH_SCORE.get(
-        vendor["switching_difficulty"] or "", Decimal("50")
-    )
 
     # ── Tenant total spend ────────────────────────────────────────────────────
     total_row = await session.execute(
@@ -1184,6 +1317,13 @@ async def get_vendor_risk_recompute_data(
     embed_score = embed_row.scalar_one()
     embeddedness_rollup = Decimal(str(embed_score)) if embed_score is not None else Decimal("0")
 
+    # ── Switching difficulty — computed from real operational data (Phase 2b) ──
+    switching_score = await compute_switching_difficulty_score(
+        session,
+        tenant_id=tenant_id,
+        sub_ids_pg=sub_ids_pg,
+    )
+
     return VendorRiskRecomputeData(
         vendor_id=UUID(str(vendor["vendor_id"])),
         vendor_name=str(vendor["vendor_name"]),
@@ -1271,107 +1411,111 @@ async def get_portfolio_embeddedness_summary(
 ) -> "PortfolioEmbednessSummaryResponse":
     """Aggregate embeddedness dimension counts across the tenant's active subscriptions.
 
-    Resolution order per embeddedness-indicator.pdf:
-      1. tenant_subscription_embeddedness.resolved_* (tenant override, if rated)
-      2. product_embeddedness_profiles.*             (platform baseline, PLATFORM_ADMIN-controlled)
-      3. 'LOW'                                        (safe default when neither exists)
+    Resolution order per indicator:
+      1. tenant_embeddedness_subscription_overrides (tenant override, if present)
+      2. product_embeddedness_ratings               (platform baseline, PLATFORM_ADMIN-rated)
+      3. 'LOW'                                       (safe default when neither exists)
 
-    This mirrors _resolve_dimensions() in service.py but operates at portfolio
-    aggregate level rather than per-subscription.
+    Reports 4 indicators that map from the original stakeholder taxonomy:
+      API_INTEGRATED, USED_IN_TRADING_MODEL, COUNTERPARTY_CONTRACT, USED_IN_RISK_REPORTING
     """
     from app.domains.portfolio_insights.schemas import (
         EmbeddednessDimensionBar,
         PortfolioEmbednessSummaryResponse,
     )
 
-    # ── Step 1: resolve each active subscription's 4 dimensions ─────────────────
-    # LEFT JOIN both override and baseline tables so neither is required.
-    # product_embeddedness_profiles with usage_context IS NULL is the default
-    # platform profile (the one PLATFORM_ADMIN sets without a specific usage context).
+    _JOIN_FRAGMENT = """
+        FROM subscriptions s
+        JOIN contracts c ON c.contract_id = s.contract_id
+        LEFT JOIN product_embeddedness_ratings per_ai
+            ON per_ai.product_id = s.product_id
+           AND per_ai.indicator_code = 'API_INTEGRATED'
+           AND per_ai.deleted_at IS NULL
+        LEFT JOIN tenant_embeddedness_subscription_overrides teso_ai
+            ON teso_ai.subscription_id = s.subscription_id
+           AND teso_ai.tenant_id = CAST(:tid AS uuid)
+           AND teso_ai.indicator_code = 'API_INTEGRATED'
+           AND teso_ai.deleted_at IS NULL
+        LEFT JOIN product_embeddedness_ratings per_tm
+            ON per_tm.product_id = s.product_id
+           AND per_tm.indicator_code = 'USED_IN_TRADING_MODEL'
+           AND per_tm.deleted_at IS NULL
+        LEFT JOIN tenant_embeddedness_subscription_overrides teso_tm
+            ON teso_tm.subscription_id = s.subscription_id
+           AND teso_tm.tenant_id = CAST(:tid AS uuid)
+           AND teso_tm.indicator_code = 'USED_IN_TRADING_MODEL'
+           AND teso_tm.deleted_at IS NULL
+        LEFT JOIN product_embeddedness_ratings per_cc
+            ON per_cc.product_id = s.product_id
+           AND per_cc.indicator_code = 'COUNTERPARTY_CONTRACT'
+           AND per_cc.deleted_at IS NULL
+        LEFT JOIN tenant_embeddedness_subscription_overrides teso_cc
+            ON teso_cc.subscription_id = s.subscription_id
+           AND teso_cc.tenant_id = CAST(:tid AS uuid)
+           AND teso_cc.indicator_code = 'COUNTERPARTY_CONTRACT'
+           AND teso_cc.deleted_at IS NULL
+        LEFT JOIN product_embeddedness_ratings per_rr
+            ON per_rr.product_id = s.product_id
+           AND per_rr.indicator_code = 'USED_IN_RISK_REPORTING'
+           AND per_rr.deleted_at IS NULL
+        LEFT JOIN tenant_embeddedness_subscription_overrides teso_rr
+            ON teso_rr.subscription_id = s.subscription_id
+           AND teso_rr.tenant_id = CAST(:tid AS uuid)
+           AND teso_rr.indicator_code = 'USED_IN_RISK_REPORTING'
+           AND teso_rr.deleted_at IS NULL
+        WHERE c.tenant_id = CAST(:tid AS uuid)
+          AND s.deleted_at IS NULL
+          AND c.deleted_at IS NULL
+          AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+    """
+
+    # ── Step 1: per-indicator dimension counts ────────────────────────────────────
     rows = await session.execute(
-        text("""
+        text(f"""
             WITH resolved AS (
                 SELECT
-                    COALESCE(tse.resolved_api_integrated,
-                             pep.api_integrated,
-                             'LOW')               AS api_integrated,
-                    COALESCE(tse.resolved_used_in_model,
-                             pep.used_in_model,
-                             'LOW')               AS used_in_model,
-                    COALESCE(tse.resolved_benchmark_dependency,
-                             pep.benchmark_dependency,
-                             'LOW')               AS benchmark_dependency,
-                    COALESCE(tse.resolved_reporting_dependency,
-                             pep.reporting_dependency,
-                             'LOW')               AS reporting_dependency
-                FROM subscriptions s
-                JOIN contracts c
-                    ON c.contract_id = s.contract_id
-                -- tenant override (optional — does not drive the join)
-                LEFT JOIN tenant_subscription_embeddedness tse
-                    ON tse.subscription_id = s.subscription_id
-                   AND tse.tenant_id = CAST(:tid AS uuid)
-                   AND tse.deleted_at IS NULL
-                -- platform baseline — NULL usage_context = default profile
-                LEFT JOIN product_embeddedness_profiles pep
-                    ON pep.product_id = s.product_id
-                   AND pep.usage_context IS NULL
-                   AND pep.deleted_at IS NULL
-                WHERE c.tenant_id = CAST(:tid AS uuid)
-                  AND s.deleted_at IS NULL
-                  AND c.deleted_at IS NULL
-                  AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+                    COALESCE(teso_ai.rating_override, per_ai.rating_code, 'LOW') AS api_integrated,
+                    COALESCE(teso_tm.rating_override, per_tm.rating_code, 'LOW') AS used_in_model,
+                    COALESCE(teso_cc.rating_override, per_cc.rating_code, 'LOW') AS benchmark_dependency,
+                    COALESCE(teso_rr.rating_override, per_rr.rating_code, 'LOW') AS reporting_dependency
+                {_JOIN_FRAGMENT}
             )
             SELECT
-                COUNT(*) FILTER (WHERE api_integrated = 'HIGH')          AS api_high,
-                COUNT(*) FILTER (WHERE api_integrated = 'MEDIUM')        AS api_med,
-                COUNT(*) FILTER (WHERE api_integrated = 'LOW')           AS api_low,
-                COUNT(*) FILTER (WHERE used_in_model = 'HIGH')           AS model_high,
-                COUNT(*) FILTER (WHERE used_in_model = 'MEDIUM')         AS model_med,
-                COUNT(*) FILTER (WHERE used_in_model = 'LOW')            AS model_low,
-                COUNT(*) FILTER (WHERE benchmark_dependency = 'HIGH')    AS bench_high,
-                COUNT(*) FILTER (WHERE benchmark_dependency = 'MEDIUM')  AS bench_med,
-                COUNT(*) FILTER (WHERE benchmark_dependency = 'LOW')     AS bench_low,
-                COUNT(*) FILTER (WHERE reporting_dependency = 'HIGH')    AS report_high,
-                COUNT(*) FILTER (WHERE reporting_dependency = 'MEDIUM')  AS report_med,
-                COUNT(*) FILTER (WHERE reporting_dependency = 'LOW')     AS report_low,
-                COUNT(*)                                                  AS total_count
+                COUNT(*) FILTER (WHERE api_integrated = 'HIGH')         AS api_high,
+                COUNT(*) FILTER (WHERE api_integrated = 'MEDIUM')       AS api_med,
+                COUNT(*) FILTER (WHERE api_integrated = 'LOW')          AS api_low,
+                COUNT(*) FILTER (WHERE used_in_model = 'HIGH')          AS model_high,
+                COUNT(*) FILTER (WHERE used_in_model = 'MEDIUM')        AS model_med,
+                COUNT(*) FILTER (WHERE used_in_model = 'LOW')           AS model_low,
+                COUNT(*) FILTER (WHERE benchmark_dependency = 'HIGH')   AS bench_high,
+                COUNT(*) FILTER (WHERE benchmark_dependency = 'MEDIUM') AS bench_med,
+                COUNT(*) FILTER (WHERE benchmark_dependency = 'LOW')    AS bench_low,
+                COUNT(*) FILTER (WHERE reporting_dependency = 'HIGH')   AS report_high,
+                COUNT(*) FILTER (WHERE reporting_dependency = 'MEDIUM') AS report_med,
+                COUNT(*) FILTER (WHERE reporting_dependency = 'LOW')    AS report_low,
+                COUNT(*)                                                 AS total_count
             FROM resolved
         """).bindparams(tid=str(tenant_id))
     )
     r = rows.mappings().first()
 
-    # ── Step 2: count highly-embedded vendors from resolved data ─────────────────
-    # Map HIGH=3, MEDIUM=2, LOW=1 per PDF scoring; avg product score >= 8.5/12
-    # approximates the vendor rollup HIGH threshold from the PDF (Bloomberg = 8.65).
+    # ── Step 2: count highly-embedded vendors ────────────────────────────────────
+    # HIGH=3, MEDIUM=2, LOW=1; avg product score >= 8.5/12 ≈ vendor rollup HIGH band.
     vendor_rows = await session.execute(
-        text("""
+        text(f"""
             WITH resolved_scores AS (
                 SELECT
                     c.vendor_id,
-                    (CASE COALESCE(tse.resolved_api_integrated, pep.api_integrated, 'LOW')
+                    (CASE COALESCE(teso_ai.rating_override, per_ai.rating_code, 'LOW')
                          WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                   + CASE COALESCE(tse.resolved_used_in_model, pep.used_in_model, 'LOW')
+                   + CASE COALESCE(teso_tm.rating_override, per_tm.rating_code, 'LOW')
                          WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                   + CASE COALESCE(tse.resolved_benchmark_dependency, pep.benchmark_dependency, 'LOW')
+                   + CASE COALESCE(teso_cc.rating_override, per_cc.rating_code, 'LOW')
                          WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
-                   + CASE COALESCE(tse.resolved_reporting_dependency, pep.reporting_dependency, 'LOW')
+                   + CASE COALESCE(teso_rr.rating_override, per_rr.rating_code, 'LOW')
                          WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END
                     )::numeric AS product_score
-                FROM subscriptions s
-                JOIN contracts c ON c.contract_id = s.contract_id
-                LEFT JOIN tenant_subscription_embeddedness tse
-                    ON tse.subscription_id = s.subscription_id
-                   AND tse.tenant_id = CAST(:tid AS uuid)
-                   AND tse.deleted_at IS NULL
-                LEFT JOIN product_embeddedness_profiles pep
-                    ON pep.product_id = s.product_id
-                   AND pep.usage_context IS NULL
-                   AND pep.deleted_at IS NULL
-                WHERE c.tenant_id = CAST(:tid AS uuid)
-                  AND s.deleted_at IS NULL
-                  AND c.deleted_at IS NULL
-                  AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+                {_JOIN_FRAGMENT}
             ),
             vendor_avg AS (
                 SELECT vendor_id, AVG(product_score) AS avg_score
@@ -1463,19 +1607,26 @@ async def get_risk_panel_data(
     )
     trading_count = int(trading_row.scalar_one() or 0)
 
-    # 2. Vendors used in regulatory reporting (high reporting_dependency)
+    # 2. Vendors used in regulatory reporting (USED_IN_RISK_REPORTING = HIGH)
     reporting_row = await session.execute(
         text("""
             SELECT COUNT(DISTINCT c.vendor_id) AS cnt
-            FROM tenant_subscription_embeddedness tse
-            JOIN subscriptions s ON s.subscription_id = tse.subscription_id
+            FROM subscriptions s
             JOIN contracts c ON c.contract_id = s.contract_id
-            WHERE tse.tenant_id = CAST(:tid AS uuid)
-              AND tse.deleted_at IS NULL
-              AND tse.resolved_reporting_dependency = 'HIGH'
+            LEFT JOIN product_embeddedness_ratings per_rr
+                ON per_rr.product_id = s.product_id
+               AND per_rr.indicator_code = 'USED_IN_RISK_REPORTING'
+               AND per_rr.deleted_at IS NULL
+            LEFT JOIN tenant_embeddedness_subscription_overrides teso_rr
+                ON teso_rr.subscription_id = s.subscription_id
+               AND teso_rr.tenant_id = CAST(:tid AS uuid)
+               AND teso_rr.indicator_code = 'USED_IN_RISK_REPORTING'
+               AND teso_rr.deleted_at IS NULL
+            WHERE c.tenant_id = CAST(:tid AS uuid)
               AND s.deleted_at IS NULL
               AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+              AND COALESCE(teso_rr.rating_override, per_rr.rating_code, 'LOW') = 'HIGH'
         """).bindparams(tid=str(tenant_id))
     )
     reporting_count = int(reporting_row.scalar_one() or 0)
@@ -1564,3 +1715,306 @@ async def get_risk_panel_data(
         )
 
     return RiskPanelResponse(alerts=alerts, key_narrative=key_narrative)
+
+
+# ─── TenantEmbeddednessWeightOverride ─────────────────────────────────────────
+
+async def list_embeddedness_weight_overrides(
+    session: AsyncSession, tenant_id: UUID
+) -> list[TenantEmbeddednessWeightOverride]:
+    result = await session.execute(
+        select(TenantEmbeddednessWeightOverride).where(
+            TenantEmbeddednessWeightOverride.tenant_id == tenant_id,
+            TenantEmbeddednessWeightOverride.deleted_at.is_(None),
+        ).order_by(TenantEmbeddednessWeightOverride.indicator_code)
+    )
+    return list(result.scalars().all())
+
+
+async def get_embeddedness_weight_override_by_indicator(
+    session: AsyncSession, tenant_id: UUID, indicator_code: str
+) -> TenantEmbeddednessWeightOverride | None:
+    result = await session.execute(
+        select(TenantEmbeddednessWeightOverride).where(
+            TenantEmbeddednessWeightOverride.tenant_id == tenant_id,
+            TenantEmbeddednessWeightOverride.indicator_code == indicator_code,
+            TenantEmbeddednessWeightOverride.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_embeddedness_weight_override_by_id(
+    session: AsyncSession, override_id: UUID
+) -> TenantEmbeddednessWeightOverride | None:
+    result = await session.execute(
+        select(TenantEmbeddednessWeightOverride).where(
+            TenantEmbeddednessWeightOverride.id == override_id,
+            TenantEmbeddednessWeightOverride.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_embeddedness_weight_override(
+    session: AsyncSession, obj: TenantEmbeddednessWeightOverride
+) -> TenantEmbeddednessWeightOverride:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TenantEmbeddednessWeightOverride).where(
+            TenantEmbeddednessWeightOverride.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def update_embeddedness_weight_override(
+    session: AsyncSession, obj: TenantEmbeddednessWeightOverride, updates: dict
+) -> TenantEmbeddednessWeightOverride:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TenantEmbeddednessWeightOverride).where(
+            TenantEmbeddednessWeightOverride.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def delete_embeddedness_weight_override(
+    session: AsyncSession, obj: TenantEmbeddednessWeightOverride
+) -> None:
+    obj.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+# ─── ProductEmbeddednessRating ────────────────────────────────────────────────
+
+async def list_product_embeddedness_ratings(
+    session: AsyncSession, product_id: UUID
+) -> list[ProductEmbeddednessRating]:
+    result = await session.execute(
+        select(ProductEmbeddednessRating).where(
+            ProductEmbeddednessRating.product_id == product_id,
+            ProductEmbeddednessRating.deleted_at.is_(None),
+        ).order_by(ProductEmbeddednessRating.indicator_code)
+    )
+    return list(result.scalars().all())
+
+
+async def get_product_embeddedness_rating_by_indicator(
+    session: AsyncSession, product_id: UUID, indicator_code: str
+) -> ProductEmbeddednessRating | None:
+    result = await session.execute(
+        select(ProductEmbeddednessRating).where(
+            ProductEmbeddednessRating.product_id == product_id,
+            ProductEmbeddednessRating.indicator_code == indicator_code,
+            ProductEmbeddednessRating.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_product_embeddedness_rating_by_id(
+    session: AsyncSession, rating_id: UUID
+) -> ProductEmbeddednessRating | None:
+    result = await session.execute(
+        select(ProductEmbeddednessRating).where(
+            ProductEmbeddednessRating.id == rating_id,
+            ProductEmbeddednessRating.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_product_embeddedness_rating(
+    session: AsyncSession, obj: ProductEmbeddednessRating
+) -> ProductEmbeddednessRating:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(ProductEmbeddednessRating).where(
+            ProductEmbeddednessRating.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def delete_product_embeddedness_rating(
+    session: AsyncSession, obj: ProductEmbeddednessRating
+) -> None:
+    obj.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+async def get_missing_indicator_ratings(
+    session: AsyncSession,
+    product_id: UUID,
+) -> list[str]:
+    """Return indicator codes that are active in taxonomy but have no rating row for this product.
+
+    Used by create_subscription_embeddedness to block scoring when the platform profile
+    is incomplete — missing indicators default to 'LOW', producing misleading scores.
+    Empty list means the product is fully rated and safe to score.
+    """
+    rows = await session.execute(
+        text("""
+            SELECT tei.code
+            FROM taxonomy_embeddedness_indicators tei
+            WHERE tei.is_active = true
+              AND tei.deleted_at IS NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM product_embeddedness_ratings per
+                  WHERE per.product_id = CAST(:product_id AS uuid)
+                    AND per.indicator_code = tei.code
+                    AND per.deleted_at IS NULL
+              )
+            ORDER BY tei.code
+        """).bindparams(product_id=str(product_id))
+    )
+    return [row[0] for row in rows]
+
+
+# ─── TenantCriticalityWeightOverride ──────────────────────────────────────────
+
+async def list_criticality_weight_overrides(
+    session: AsyncSession, tenant_id: UUID
+) -> list[TenantCriticalityWeightOverride]:
+    result = await session.execute(
+        select(TenantCriticalityWeightOverride).where(
+            TenantCriticalityWeightOverride.tenant_id == tenant_id,
+            TenantCriticalityWeightOverride.deleted_at.is_(None),
+        ).order_by(TenantCriticalityWeightOverride.criticality_code)
+    )
+    return list(result.scalars().all())
+
+
+async def get_criticality_weight_override_by_criticality(
+    session: AsyncSession, tenant_id: UUID, criticality_code: str
+) -> TenantCriticalityWeightOverride | None:
+    result = await session.execute(
+        select(TenantCriticalityWeightOverride).where(
+            TenantCriticalityWeightOverride.tenant_id == tenant_id,
+            TenantCriticalityWeightOverride.criticality_code == criticality_code,
+            TenantCriticalityWeightOverride.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_criticality_weight_override_by_id(
+    session: AsyncSession, override_id: UUID
+) -> TenantCriticalityWeightOverride | None:
+    result = await session.execute(
+        select(TenantCriticalityWeightOverride).where(
+            TenantCriticalityWeightOverride.id == override_id,
+            TenantCriticalityWeightOverride.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_criticality_weight_override(
+    session: AsyncSession, obj: TenantCriticalityWeightOverride
+) -> TenantCriticalityWeightOverride:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TenantCriticalityWeightOverride).where(
+            TenantCriticalityWeightOverride.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def update_criticality_weight_override(
+    session: AsyncSession, obj: TenantCriticalityWeightOverride, updates: dict
+) -> TenantCriticalityWeightOverride:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TenantCriticalityWeightOverride).where(
+            TenantCriticalityWeightOverride.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def delete_criticality_weight_override(
+    session: AsyncSession, obj: TenantCriticalityWeightOverride
+) -> None:
+    obj.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
+# ─── TenantEmbeddednessSubscriptionOverride ───────────────────────────────────
+
+async def list_subscription_embeddedness_overrides(
+    session: AsyncSession,
+    tenant_id: UUID,
+    subscription_id: UUID,
+) -> list[TenantEmbeddednessSubscriptionOverride]:
+    result = await session.execute(
+        select(TenantEmbeddednessSubscriptionOverride).where(
+            TenantEmbeddednessSubscriptionOverride.tenant_id == tenant_id,
+            TenantEmbeddednessSubscriptionOverride.subscription_id == subscription_id,
+            TenantEmbeddednessSubscriptionOverride.deleted_at.is_(None),
+        ).order_by(TenantEmbeddednessSubscriptionOverride.indicator_code)
+    )
+    return list(result.scalars().all())
+
+
+async def get_subscription_embeddedness_override_by_indicator(
+    session: AsyncSession,
+    tenant_id: UUID,
+    subscription_id: UUID,
+    indicator_code: str,
+) -> TenantEmbeddednessSubscriptionOverride | None:
+    result = await session.execute(
+        select(TenantEmbeddednessSubscriptionOverride).where(
+            TenantEmbeddednessSubscriptionOverride.tenant_id == tenant_id,
+            TenantEmbeddednessSubscriptionOverride.subscription_id == subscription_id,
+            TenantEmbeddednessSubscriptionOverride.indicator_code == indicator_code,
+            TenantEmbeddednessSubscriptionOverride.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_subscription_embeddedness_override_by_id(
+    session: AsyncSession,
+    override_id: UUID,
+) -> TenantEmbeddednessSubscriptionOverride | None:
+    result = await session.execute(
+        select(TenantEmbeddednessSubscriptionOverride).where(
+            TenantEmbeddednessSubscriptionOverride.id == override_id,
+            TenantEmbeddednessSubscriptionOverride.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_subscription_embeddedness_override(
+    session: AsyncSession,
+    obj: TenantEmbeddednessSubscriptionOverride,
+) -> TenantEmbeddednessSubscriptionOverride:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TenantEmbeddednessSubscriptionOverride).where(
+            TenantEmbeddednessSubscriptionOverride.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def delete_subscription_embeddedness_override(
+    session: AsyncSession,
+    obj: TenantEmbeddednessSubscriptionOverride,
+) -> None:
+    obj.deleted_at = datetime.now(timezone.utc)
+    await session.flush()

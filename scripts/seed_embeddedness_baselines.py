@@ -1,5 +1,11 @@
 """
-Seed platform-baseline embeddedness profiles for all vendor products.
+One-time backfill: seed platform-baseline embeddedness profiles for vendor products
+that were ingested before the PRODUCT_CATALOG post-hook was implemented.
+
+As of the post-hook addition to loaders/product_catalog.py, every newly ingested
+product automatically receives a baseline ProductEmbeddednessProfile row.
+This script is only needed to backfill products that were already in the catalogue
+before that change — it is safe to run at any time and is fully idempotent.
 
 Architecture tier: platform catalogue data (Tier 2 adjacent).
   - Does NOT touch Alembic bootstrap rows (roles, tenants, users).
@@ -8,8 +14,8 @@ Architecture tier: platform catalogue data (Tier 2 adjacent).
   - Pre-requisite: `alembic upgrade heads` AND PRODUCT_CATALOG ingestion have both run.
 
 Behaviour:
-  - Inserts one default profile (usage_context = NULL) per vendor product using
-    product_name / product_category heuristics.
+  - Inserts one default profile (usage_context = NULL) per vendor product that
+    does not already have one, using product_name / product_category heuristics.
   - Fully idempotent: WHERE NOT EXISTS guard means re-running is safe.
   - Additive only: never deletes or overwrites existing profiles.
   - No APP_ENV guard — this is real platform data, safe to run in production.
@@ -17,9 +23,6 @@ Behaviour:
 Usage:
   Local:   uv run python scripts/seed_embeddedness_baselines.py
   Railway: railway run python scripts/seed_embeddedness_baselines.py
-
-# TODO: move this logic into the PRODUCT_CATALOG post-ingest hook so new
-#       products receive a baseline profile automatically on load.
 """
 
 import os

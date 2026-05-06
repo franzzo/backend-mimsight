@@ -30,7 +30,10 @@ from app.core.security import CurrentUser
 from app.domains.portfolio_insights import repository
 from app.domains.portfolio_insights.models import (
     ActionableInsight,
-    ProductEmbeddednessProfile,
+    ProductEmbeddednessRating,
+    TenantCriticalityWeightOverride,
+    TenantEmbeddednessSubscriptionOverride,
+    TenantEmbeddednessWeightOverride,
     TenantScoringConfig,
     TenantSubscriptionEmbeddedness,
     VendorRiskScore,
@@ -44,17 +47,24 @@ from app.domains.portfolio_insights.schemas import (
     InsightDismissRequest,
     PortfolioOverviewItem,
     ProductEmbeddednessDriver,
-    ProductEmbeddednessProfileCreate,
-    ProductEmbeddednessProfileRead,
-    ProductEmbeddednessProfileUpdate,
+    ProductEmbeddednessRatingCreate,
+    ProductEmbeddednessRatingRead,
     RiskBandCount,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
     RiskFactorBreakdown,
     ScoringPresetRead,
     SubscriptionEmbeddednessCreate,
+    SubscriptionEmbeddednessOverrideCreate,
+    SubscriptionEmbeddednessOverrideRead,
     SubscriptionEmbeddednessRead,
     SubscriptionEmbeddednessUpdate,
+    TenantCriticalityWeightOverrideCreate,
+    TenantCriticalityWeightOverrideRead,
+    TenantCriticalityWeightOverrideUpdate,
+    TenantEmbeddednessWeightOverrideCreate,
+    TenantEmbeddednessWeightOverrideRead,
+    TenantEmbeddednessWeightOverrideUpdate,
     TenantScoringConfigRead,
     TenantScoringConfigUpdate,
     VendorConcentrationItem,
@@ -63,7 +73,6 @@ from app.domains.portfolio_insights.schemas import (
 from app.domains.portfolio_insights.scoring.concentration import classify_concentration
 from app.domains.portfolio_insights.scoring.embeddedness import (
     RATING_VALUE,
-    ProductRatingInputs,
     RollupWeights,
     compute_product_embeddedness,
     rollup_to_vendor,
@@ -123,7 +132,12 @@ async def get_top_concentration(
             as_of=datetime.now(timezone.utc),
         )
 
-    vendor_concentrations = classify_concentration(subs)
+    weights_cfg = await resolve_tenant_weights(session, tenant_id)
+    vendor_concentrations = classify_concentration(
+        subs,
+        overlap_threshold=weights_cfg.concentration_overlap_threshold,
+        grey_util_threshold=weights_cfg.concentration_grey_util_threshold,
+    )
 
     # Total spend from live data
     tenant_total = sum(v.total_spend for v in vendor_concentrations)
@@ -297,6 +311,12 @@ async def recompute_vendor_risk(
         # No active subscriptions for this vendor+tenant — nothing to compute
         return
 
+    # Capture previous quadrant before upserting — used for quadrant-change alert below
+    previous_score = await repository.get_vendor_risk_score_by_vendor(
+        session, tenant_id, vendor_id
+    )
+    previous_quadrant = previous_score.quadrant if previous_score else None
+
     tenant = await get_tenant(session, tenant_id)
     weights_cfg = await resolve_tenant_weights(session, tenant_id)
 
@@ -359,6 +379,46 @@ async def recompute_vendor_risk(
 
     await repository.upsert_vendor_risk_score(session, score_row)
 
+    # Phase 4 alert: notify when vendor enters STRATEGIC_LOCKIN quadrant
+    if quadrant == "STRATEGIC_LOCKIN" and previous_quadrant != "STRATEGIC_LOCKIN":
+        await _fire_strategic_lockin_alert(session, tenant_id, vendor_id, data.vendor_name)
+
+
+async def _fire_strategic_lockin_alert(
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_id: UUID,
+    vendor_name: str,
+) -> None:
+    """Fire an in-app notification when a vendor enters the STRATEGIC_LOCKIN quadrant.
+
+    Uses create_notification_if_not_exists so repeated recomputes don't spam.
+    The dedup_key includes the current month so the alert refreshes monthly.
+    """
+    from datetime import date
+    from app.shared.enums import AlertChannel, AlertPriority, DigestSchedule, NotificationType
+    from app.domains.notifications.service import create_notification_if_not_exists
+
+    month_key = date.today().strftime("%Y-%m")
+    await create_notification_if_not_exists(
+        session,
+        tenant_id=tenant_id,
+        notification_type=NotificationType.ESCALATION,
+        priority=AlertPriority.HIGH,
+        entity_type="VENDOR",
+        entity_id=vendor_id,
+        title=f"Strategic lock-in detected: {vendor_name}",
+        message=(
+            f"{vendor_name} has entered the Strategic Lock-in quadrant — "
+            f"high business criticality combined with high switching difficulty. "
+            f"Review renewal strategy and consider early negotiation."
+        ),
+        assigned_to=None,
+        channel=AlertChannel.IN_APP,
+        digest_schedule=DigestSchedule.NONE,
+        dedup_key=f"strategic-lockin-{vendor_id}-{tenant_id}-{month_key}",
+    )
+
 
 async def recompute_all_vendor_risks_for_tenant(
     session: AsyncSession, tenant_id: UUID,
@@ -383,45 +443,17 @@ async def recompute_all_vendor_risks_for_tenant(
     return count
 
 
-# ─── Resolution helper (pure — no DB access; tested independently) ────────────
+async def _load_rating_values(session: AsyncSession) -> dict[str, Decimal]:
+    """Load numeric values from taxonomy_rating_levels for live embeddedness scoring.
 
-def _resolve_dimensions(
-    baseline: ProductEmbeddednessProfile | None,
-    api_integrated_override: str | None,
-    used_in_model_override: str | None,
-    benchmark_dependency_override: str | None,
-    reporting_dependency_override: str | None,
-) -> dict[str, str]:
-    """Resolve 4 embeddedness dimension values from platform baseline + tenant overrides.
-
-    Priority (per §7):
-      1. Tenant override (if present) → use override
-      2. Platform baseline (if found) → use baseline value
-      3. Neither → "LOW" (neutral safe default)
-
-    Returns a dict with keys: api_integrated, used_in_model,
-    benchmark_dependency, reporting_dependency.
+    Returns {code: numeric_value} e.g. {"HIGH": Decimal("3"), "MEDIUM": Decimal("2"), "LOW": Decimal("1")}.
+    Falls back to module-level RATING_VALUE dict if the table is empty (should not happen).
     """
-    _FALLBACK = "LOW"
-
-    def _pick(override: str | None, baseline_val: str | None) -> str:
-        if override is not None:
-            return override
-        if baseline_val is not None:
-            return baseline_val
-        return _FALLBACK
-
-    base_api = baseline.api_integrated if baseline else None
-    base_model = baseline.used_in_model if baseline else None
-    base_bench = baseline.benchmark_dependency if baseline else None
-    base_report = baseline.reporting_dependency if baseline else None
-
-    return {
-        "api_integrated": _pick(api_integrated_override, base_api),
-        "used_in_model": _pick(used_in_model_override, base_model),
-        "benchmark_dependency": _pick(benchmark_dependency_override, base_bench),
-        "reporting_dependency": _pick(reporting_dependency_override, base_report),
-    }
+    rows = await session.execute(
+        text("SELECT code, numeric_value FROM taxonomy_rating_levels")
+    )
+    result = {r["code"]: Decimal(str(r["numeric_value"])) for r in rows.mappings()}
+    return result if result else dict(RATING_VALUE)
 
 
 async def _get_subscription_vendor_and_product(
@@ -454,122 +486,31 @@ async def _get_subscription_vendor_and_product(
 async def _resolve_and_score(
     session: AsyncSession,
     product_id: UUID,
-    usage_context: str,
-    api_integrated_override: str | None,
-    used_in_model_override: str | None,
-    benchmark_dependency_override: str | None,
-    reporting_dependency_override: str | None,
+    tenant_id: UUID,
+    rating_values: dict[str, Decimal] | None = None,
+    indicator_weights: dict[str, Decimal] | None = None,
+    high_band: int = 9,
+    medium_band: int = 6,
 ) -> tuple[dict[str, str], Decimal, str]:
-    """Look up platform baseline, apply overrides, compute score+label.
+    """Load product ratings from junction table and compute score.
 
-    Returns (resolved_dims, score, label).
+    Resolution priority:
+      1. product_embeddedness_ratings junction table (platform baseline)
+      2. "LOW" safe default for any indicator with no rating
+
+    rating_values + indicator_weights should be pre-loaded by the caller and passed in
+    to avoid redundant DB round-trips when scoring multiple subscriptions.
+
+    Returns (resolved_ratings, score_0_to_12, label).
     """
-    baseline = await repository.get_product_profile(session, product_id, usage_context)
-    if baseline is None:
-        # Fallback: try the default (NULL) baseline for this product
-        baseline = await repository.get_product_profile(session, product_id, None)
+    ratings = await repository.load_product_embeddedness_ratings(session, product_id)
 
-    resolved = _resolve_dimensions(
-        baseline,
-        api_integrated_override,
-        used_in_model_override,
-        benchmark_dependency_override,
-        reporting_dependency_override,
-    )
+    weights = indicator_weights
+    if weights is None:
+        weights = await repository.load_indicator_weights_for_tenant(session, tenant_id)
 
-    inputs = ProductRatingInputs(
-        api_integrated=resolved["api_integrated"],
-        used_in_model=resolved["used_in_model"],
-        benchmark_dependency=resolved["benchmark_dependency"],
-        reporting_dependency=resolved["reporting_dependency"],
-    )
-    score, label = compute_product_embeddedness(inputs, RATING_VALUE)
-    return resolved, score, label
-
-
-# ─── Component 3: Platform profile CRUD (PLATFORM_ADMIN) ─────────────────────
-
-async def list_product_profiles(
-    session: AsyncSession,
-    product_id: UUID | None = None,
-) -> list[ProductEmbeddednessProfileRead]:
-    """List all active platform embeddedness profiles, optionally filtered by product."""
-    rows = await repository.list_product_profiles(session, product_id=product_id)
-    return [ProductEmbeddednessProfileRead.model_validate(r) for r in rows]
-
-
-async def upsert_product_profile(
-    session: AsyncSession,
-    payload: ProductEmbeddednessProfileCreate,
-    current_user: CurrentUser,
-) -> ProductEmbeddednessProfileRead:
-    """Create or update a platform embeddedness profile.
-
-    Upserts on (product_id, usage_context) key — if an active row already exists,
-    its dimension fields are updated in place.
-    L2 taxonomy validation (§18.8) fires before any write.
-    """
-    _require_platform_admin(current_user)
-
-    # L2 validation — usage_context (nullable)
-    if payload.usage_context is not None:
-        await validate_usage_context_code(session, payload.usage_context)
-
-    # L2 validation — four rating level dimensions
-    rating_codes = [
-        payload.api_integrated,
-        payload.used_in_model,
-        payload.benchmark_dependency,
-        payload.reporting_dependency,
-    ]
-    await validate_rating_level_codes(session, rating_codes, "rating level dimensions")
-
-    existing = await repository.get_product_profile(
-        session, payload.product_id, payload.usage_context,
-    )
-
-    if existing is not None:
-        existing.api_integrated = payload.api_integrated
-        existing.used_in_model = payload.used_in_model
-        existing.benchmark_dependency = payload.benchmark_dependency
-        existing.reporting_dependency = payload.reporting_dependency
-        existing.last_reviewed_at = payload.last_reviewed_at
-        existing.last_reviewed_by = current_user.user_id
-        existing.notes = payload.notes
-        existing.updated_by = current_user.user_id
-        row = await repository.upsert_product_profile(session, existing)
-    else:
-        row = ProductEmbeddednessProfile(
-            product_id=payload.product_id,
-            usage_context=payload.usage_context,
-            api_integrated=payload.api_integrated,
-            used_in_model=payload.used_in_model,
-            benchmark_dependency=payload.benchmark_dependency,
-            reporting_dependency=payload.reporting_dependency,
-            last_reviewed_at=payload.last_reviewed_at,
-            last_reviewed_by=current_user.user_id,
-            notes=payload.notes,
-            created_by=current_user.user_id,
-            updated_by=current_user.user_id,
-        )
-        row = await repository.upsert_product_profile(session, row)
-
-    return ProductEmbeddednessProfileRead.model_validate(row)
-
-
-async def delete_product_profile(
-    session: AsyncSession, profile_id: UUID, current_user: CurrentUser,
-) -> None:
-    """Soft-delete a platform embeddedness profile."""
-    _require_platform_admin(current_user)
-
-    row = await repository.get_product_profile_by_id(session, profile_id)
-    if row is None:
-        raise EntityNotFound("ProductEmbeddednessProfile", profile_id)
-
-    row.deleted_at = utcnow()
-    row.updated_by = current_user.user_id
-    await session.flush()
+    score, label = compute_product_embeddedness(ratings, weights, rating_values, high_band, medium_band)
+    return ratings, score, label
 
 
 # ─── Component 3: Tenant subscription embeddedness CRUD (PROCUREMENT_MANAGER) ─
@@ -607,6 +548,16 @@ async def create_subscription_embeddedness(
         raise EntityNotFound("Subscription", payload.subscription_id)
     vendor_id, product_id = ids
 
+    # Phase 1b: block scoring when the platform profile is incomplete
+    missing = await repository.get_missing_indicator_ratings(session, product_id)
+    if missing:
+        raise BusinessRuleViolation(
+            "INCOMPLETE_PRODUCT_EMBEDDEDNESS",
+            f"Product {product_id} is missing platform ratings for indicators: "
+            + ", ".join(missing)
+            + ". A PLATFORM_ADMIN must rate all active indicators before tenant scoring.",
+        )
+
     # Guard: no active row already exists
     existing = await repository.get_subscription_embeddedness_by_subscription(
         session, current_user.tenant_id, payload.subscription_id,
@@ -620,38 +571,28 @@ async def create_subscription_embeddedness(
 
     # L2 validation
     await validate_usage_context_code(session, payload.usage_context)
-    overrides = [v for v in [
-        payload.api_integrated_override,
-        payload.used_in_model_override,
-        payload.benchmark_dependency_override,
-        payload.reporting_dependency_override,
-    ] if v is not None]
-    if overrides:
-        await validate_rating_level_codes(session, overrides, "rating level overrides")
+
+    weights_cfg = await resolve_tenant_weights(session, current_user.tenant_id)
+    rating_values = await _load_rating_values(session)
+    indicator_weights = await repository.load_indicator_weights_for_tenant(
+        session, current_user.tenant_id
+    )
 
     # Resolve dimensions + compute score
-    resolved, score, label = await _resolve_and_score(
+    _resolved, score, label = await _resolve_and_score(
         session,
         product_id,
-        payload.usage_context,
-        payload.api_integrated_override,
-        payload.used_in_model_override,
-        payload.benchmark_dependency_override,
-        payload.reporting_dependency_override,
+        current_user.tenant_id,
+        rating_values=rating_values,
+        indicator_weights=indicator_weights,
+        high_band=weights_cfg.embed_high_band,
+        medium_band=weights_cfg.embed_medium_band,
     )
 
     row = TenantSubscriptionEmbeddedness(
         tenant_id=current_user.tenant_id,
         subscription_id=payload.subscription_id,
         usage_context=payload.usage_context,
-        api_integrated_override=payload.api_integrated_override,
-        used_in_model_override=payload.used_in_model_override,
-        benchmark_dependency_override=payload.benchmark_dependency_override,
-        reporting_dependency_override=payload.reporting_dependency_override,
-        resolved_api_integrated=resolved["api_integrated"],
-        resolved_used_in_model=resolved["used_in_model"],
-        resolved_benchmark_dependency=resolved["benchmark_dependency"],
-        resolved_reporting_dependency=resolved["reporting_dependency"],
         embeddedness_score=score,
         embeddedness_label=label,
         last_reviewed_at=payload.last_reviewed_at,
@@ -693,40 +634,29 @@ async def update_subscription_embeddedness(
 
     # Apply mutable fields from payload
     new_usage_context = payload.usage_context if payload.usage_context is not None else row.usage_context
-    new_api_override = payload.api_integrated_override if "api_integrated_override" in payload.model_fields_set else row.api_integrated_override
-    new_model_override = payload.used_in_model_override if "used_in_model_override" in payload.model_fields_set else row.used_in_model_override
-    new_bench_override = payload.benchmark_dependency_override if "benchmark_dependency_override" in payload.model_fields_set else row.benchmark_dependency_override
-    new_report_override = payload.reporting_dependency_override if "reporting_dependency_override" in payload.model_fields_set else row.reporting_dependency_override
 
     # L2 validation on updated values
     if payload.usage_context is not None:
         await validate_usage_context_code(session, payload.usage_context)
-    new_overrides = [v for v in [
-        new_api_override, new_model_override, new_bench_override, new_report_override,
-    ] if v is not None]
-    if new_overrides:
-        await validate_rating_level_codes(session, new_overrides, "rating level overrides")
 
-    # Re-resolve dimensions from updated overrides
-    resolved, score, label = await _resolve_and_score(
+    weights_cfg = await resolve_tenant_weights(session, current_user.tenant_id)
+    rating_values = await _load_rating_values(session)
+    indicator_weights = await repository.load_indicator_weights_for_tenant(
+        session, current_user.tenant_id
+    )
+
+    # Re-resolve dimensions from updated usage context
+    _resolved, score, label = await _resolve_and_score(
         session,
         product_id,
-        new_usage_context,
-        new_api_override,
-        new_model_override,
-        new_bench_override,
-        new_report_override,
+        current_user.tenant_id,
+        rating_values=rating_values,
+        indicator_weights=indicator_weights,
+        high_band=weights_cfg.embed_high_band,
+        medium_band=weights_cfg.embed_medium_band,
     )
 
     row.usage_context = new_usage_context
-    row.api_integrated_override = new_api_override
-    row.used_in_model_override = new_model_override
-    row.benchmark_dependency_override = new_bench_override
-    row.reporting_dependency_override = new_report_override
-    row.resolved_api_integrated = resolved["api_integrated"]
-    row.resolved_used_in_model = resolved["used_in_model"]
-    row.resolved_benchmark_dependency = resolved["benchmark_dependency"]
-    row.resolved_reporting_dependency = resolved["reporting_dependency"]
     row.embeddedness_score = score
     row.embeddedness_label = label
     if payload.last_reviewed_at is not None:
@@ -761,7 +691,12 @@ async def get_vendor_embeddedness_rollup(
         ew_criticality=weights_cfg.embedded_rollup_weights.ew_criticality,
     )
 
-    rollup_score, rollup_label = rollup_to_vendor(rollup_inputs, rollup_weights)
+    rollup_score, rollup_label = rollup_to_vendor(
+        rollup_inputs,
+        rollup_weights,
+        high_band=weights_cfg.embed_high_band,
+        medium_band=weights_cfg.embed_medium_band,
+    )
 
     # Batch-load product names for all rollup inputs in a single query
     product_name_map: dict[UUID, str] = {}
@@ -920,8 +855,8 @@ async def regenerate_insights_for_tenant(
     # Load full analytics context (all snapshots, one pass)
     ctx = await repository.load_tenant_analytics_context(session, tenant_id)
 
-    # Run all rules (pure — no DB)
-    rule_results = run_all_rules(ctx)
+    # Run all rules (pure — no DB), passing tenant-resolved thresholds
+    rule_results = run_all_rules(ctx, params=weights_cfg.insight_rule_params)
 
     # Expire insights older than cooldown_days that haven't been acknowledged/dismissed
     cutoff = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
@@ -1016,7 +951,53 @@ def _config_to_snapshot(cfg: TenantScoringConfig) -> dict:
         "ew_seat_count": str(cfg.ew_seat_count),
         "ew_criticality": str(cfg.ew_criticality),
         "insight_cooldown_days": cfg.insight_cooldown_days,
+        "concentration_overlap_threshold": str(cfg.concentration_overlap_threshold),
+        "concentration_grey_util_threshold": str(cfg.concentration_grey_util_threshold),
+        "embed_high_band": str(cfg.embed_high_band),
+        "embed_medium_band": str(cfg.embed_medium_band),
+        "insight_rule_params": cfg.insight_rule_params,
     }
+
+
+async def _enqueue_recompute_for_product(session: AsyncSession, product_id: UUID) -> None:
+    """Fire-and-forget: recompute all tenant-vendor pairs that subscribe to this product.
+
+    Called when product_embeddedness_ratings changes for a product — affects every
+    tenant that has an active subscription to that product's vendor.
+    """
+    from sqlalchemy import text
+    rows = await session.execute(
+        text("""
+            SELECT DISTINCT c.tenant_id, vp.vendor_id
+            FROM vendor_products vp
+            JOIN subscriptions s ON s.product_id = vp.product_id
+            JOIN contracts c ON c.contract_id = s.contract_id
+            WHERE vp.product_id = CAST(:pid AS uuid)
+              AND vp.deleted_at IS NULL
+              AND s.deleted_at IS NULL
+              AND c.deleted_at IS NULL
+        """).bindparams(pid=str(product_id))
+    )
+    pairs = [(str(r["tenant_id"]), str(r["vendor_id"])) for r in rows.mappings()]
+    if not pairs:
+        return
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            for tid, vid in pairs:
+                await pool.enqueue_job(
+                    "recompute_vendor_risk_task", tid, vid, _queue_name="default",
+                )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue recompute after product rating change (product=%s): %s",
+            product_id, exc,
+        )
 
 
 async def _enqueue_recompute_all(tenant_id: UUID) -> None:
@@ -1045,6 +1026,54 @@ async def _enqueue_recompute_all(tenant_id: UUID) -> None:
 
 
 # ─── Tenant Scoring Configuration (PROCUREMENT_MANAGER) ──────────────────────
+
+async def initialise_tenant_scoring_config(
+    session: AsyncSession,
+    tenant_id: UUID,
+    preset_code: str = "GENERIC",
+) -> TenantScoringConfig:
+    """Create tenant_scoring_configs from a preset during tenant onboarding.
+
+    Idempotent — if a row already exists for this tenant, returns it unchanged.
+    Falls back to GENERIC preset if the requested preset_code is not found.
+    Called from tenants/service.py::create_tenant_admin() so every new tenant
+    receives a scoring config on creation without requiring a manual step.
+    """
+    existing = await repository.get_tenant_scoring_config(session, tenant_id)
+    if existing is not None:
+        return existing
+
+    preset = await repository.get_scoring_preset_by_code(session, preset_code)
+    if preset is None:
+        preset = await repository.get_scoring_preset_by_code(session, "GENERIC")
+    if preset is None:
+        raise EntityNotFound("ScoringPreset", preset_code)
+
+    cfg = TenantScoringConfig(
+        tenant_id=tenant_id,
+        preset_code=preset.preset_code,
+        w_renewal=preset.w_renewal,
+        w_concentration=preset.w_concentration,
+        w_overlap=preset.w_overlap,
+        w_pricing=preset.w_pricing,
+        w_usage=preset.w_usage,
+        w_governance=preset.w_governance,
+        threshold_high=preset.threshold_high,
+        threshold_moderate=preset.threshold_moderate,
+        criticality_cutoff=preset.criticality_cutoff,
+        switching_cutoff=preset.switching_cutoff,
+        ew_cost=preset.ew_cost,
+        ew_seat_count=preset.ew_seat_count,
+        ew_criticality=preset.ew_criticality,
+        insight_cooldown_days=preset.insight_cooldown_days,
+        concentration_overlap_threshold=preset.concentration_overlap_threshold,
+        concentration_grey_util_threshold=preset.concentration_grey_util_threshold,
+        embed_high_band=preset.embed_high_band,
+        embed_medium_band=preset.embed_medium_band,
+        insight_rule_params=preset.insight_rule_params,
+    )
+    return await repository.create_tenant_scoring_config(session, cfg)
+
 
 async def list_scoring_presets(session: AsyncSession) -> list[ScoringPresetRead]:
     """Return all active industry-vertical presets for the scoring config UI."""
@@ -1111,12 +1140,19 @@ async def update_tenant_scoring_config(
         cfg.ew_seat_count = preset.ew_seat_count
         cfg.ew_criticality = preset.ew_criticality
         cfg.insight_cooldown_days = preset.insight_cooldown_days
+        cfg.concentration_overlap_threshold = preset.concentration_overlap_threshold
+        cfg.concentration_grey_util_threshold = preset.concentration_grey_util_threshold
+        cfg.embed_high_band = preset.embed_high_band
+        cfg.embed_medium_band = preset.embed_medium_band
+        cfg.insight_rule_params = preset.insight_rule_params
 
     # Step 2 — apply individual field overrides (only fields explicitly sent in the request).
     _weight_fields = (
         "w_renewal", "w_concentration", "w_overlap", "w_pricing", "w_usage", "w_governance",
         "threshold_high", "threshold_moderate", "criticality_cutoff", "switching_cutoff",
         "ew_cost", "ew_seat_count", "ew_criticality",
+        "concentration_overlap_threshold", "concentration_grey_util_threshold",
+        "embed_high_band", "embed_medium_band",
     )
     for field_name in _weight_fields:
         if field_name in payload.model_fields_set:
@@ -1126,6 +1162,9 @@ async def update_tenant_scoring_config(
 
     if "insight_cooldown_days" in payload.model_fields_set and payload.insight_cooldown_days is not None:
         cfg.insight_cooldown_days = payload.insight_cooldown_days
+
+    if "insight_rule_params" in payload.model_fields_set and payload.insight_rule_params is not None:
+        cfg.insight_rule_params = payload.insight_rule_params.model_dump()
 
     # Step 3 — validate weight sums before touching the DB.
     risk_sum = (
@@ -1146,6 +1185,13 @@ async def update_tenant_scoring_config(
             "INVALID_WEIGHTS",
             f"Embeddedness rollup weights must sum to 1.000 (got {embed_sum:.3f}). "
             "Adjust ew_cost + ew_seat_count + ew_criticality = 1.000.",
+        )
+
+    if cfg.embed_high_band <= cfg.embed_medium_band:
+        raise BusinessRuleViolation(
+            "INVALID_BANDS",
+            f"embed_high_band ({cfg.embed_high_band}) must be greater than "
+            f"embed_medium_band ({cfg.embed_medium_band}).",
         )
 
     cfg.updated_by = current_user.user_id
@@ -1179,3 +1225,292 @@ async def get_portfolio_overview(
 ) -> list[PortfolioOverviewItem]:
     """Return one row per vendor in the tenant's portfolio, ordered by spend descending."""
     return await repository.get_portfolio_overview_rows(session, current_user.tenant_id)
+
+
+# ─── Tenant Embeddedness Weight Overrides ─────────────────────────────────────
+
+async def list_embeddedness_weight_overrides(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list[TenantEmbeddednessWeightOverrideRead]:
+    rows = await repository.list_embeddedness_weight_overrides(
+        session, current_user.tenant_id
+    )
+    return [TenantEmbeddednessWeightOverrideRead.model_validate(r) for r in rows]
+
+
+async def set_embeddedness_weight_override(
+    session: AsyncSession,
+    data: TenantEmbeddednessWeightOverrideCreate,
+    current_user: CurrentUser,
+) -> TenantEmbeddednessWeightOverrideRead:
+    _require_procurement_manager(current_user)
+
+    # Validate indicator_code exists in taxonomy
+    from app.domains.taxonomy.service import validate_taxonomy_code
+    from app.domains.taxonomy.models import TaxonomyEmbeddedness
+    await validate_taxonomy_code(
+        session, TaxonomyEmbeddedness, data.indicator_code, "indicator_code"
+    )
+
+    existing = await repository.get_embeddedness_weight_override_by_indicator(
+        session, current_user.tenant_id, data.indicator_code
+    )
+
+    if existing is not None:
+        # Update in place — one override per tenant per indicator
+        updated = await repository.update_embeddedness_weight_override(
+            session, existing,
+            {"numeric_value": data.numeric_value, "updated_by": current_user.user_id},
+        )
+        return TenantEmbeddednessWeightOverrideRead.model_validate(updated)
+
+    obj = TenantEmbeddednessWeightOverride(
+        tenant_id=current_user.tenant_id,
+        indicator_code=data.indicator_code,
+        numeric_value=data.numeric_value,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    row = await repository.upsert_embeddedness_weight_override(session, obj)
+    return TenantEmbeddednessWeightOverrideRead.model_validate(row)
+
+
+async def update_embeddedness_weight_override(
+    session: AsyncSession,
+    override_id: UUID,
+    data: TenantEmbeddednessWeightOverrideUpdate,
+    current_user: CurrentUser,
+) -> TenantEmbeddednessWeightOverrideRead:
+    _require_procurement_manager(current_user)
+
+    obj = await repository.get_embeddedness_weight_override_by_id(session, override_id)
+    if obj is None or obj.tenant_id != current_user.tenant_id:
+        raise EntityNotFound("TenantEmbeddednessWeightOverride", override_id)
+
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return TenantEmbeddednessWeightOverrideRead.model_validate(obj)
+    updates["updated_by"] = current_user.user_id
+    updated = await repository.update_embeddedness_weight_override(session, obj, updates)
+    return TenantEmbeddednessWeightOverrideRead.model_validate(updated)
+
+
+async def delete_embeddedness_weight_override(
+    session: AsyncSession,
+    override_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    _require_procurement_manager(current_user)
+
+    obj = await repository.get_embeddedness_weight_override_by_id(session, override_id)
+    if obj is None or obj.tenant_id != current_user.tenant_id:
+        raise EntityNotFound("TenantEmbeddednessWeightOverride", override_id)
+
+    await repository.delete_embeddedness_weight_override(session, obj)
+
+
+# ─── Product Embeddedness Ratings (PLATFORM_ADMIN) ───────────────────────────
+
+async def list_product_embeddedness_ratings(
+    session: AsyncSession,
+    product_id: UUID,
+    current_user: CurrentUser,
+) -> list[ProductEmbeddednessRatingRead]:
+    rows = await repository.list_product_embeddedness_ratings(session, product_id)
+    return [ProductEmbeddednessRatingRead.model_validate(r) for r in rows]
+
+
+async def set_product_embeddedness_rating(
+    session: AsyncSession,
+    data: ProductEmbeddednessRatingCreate,
+    current_user: CurrentUser,
+) -> ProductEmbeddednessRatingRead:
+    _require_platform_admin(current_user)
+
+    from app.domains.taxonomy.service import validate_taxonomy_code
+    from app.domains.taxonomy.models import TaxonomyEmbeddedness, TaxonomyRatingLevel
+    await validate_taxonomy_code(session, TaxonomyEmbeddedness, data.indicator_code, "indicator_code")
+    await validate_taxonomy_code(session, TaxonomyRatingLevel, data.rating_code, "rating_code")
+
+    existing = await repository.get_product_embeddedness_rating_by_indicator(
+        session, data.product_id, data.indicator_code
+    )
+
+    if existing is not None:
+        existing.rating_code = data.rating_code
+        existing.updated_by = current_user.user_id
+        row = await repository.upsert_product_embeddedness_rating(session, existing)
+        await _enqueue_recompute_for_product(session, data.product_id)
+        return ProductEmbeddednessRatingRead.model_validate(row)
+
+    obj = ProductEmbeddednessRating(
+        product_id=data.product_id,
+        indicator_code=data.indicator_code,
+        rating_code=data.rating_code,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    row = await repository.upsert_product_embeddedness_rating(session, obj)
+    await _enqueue_recompute_for_product(session, data.product_id)
+    return ProductEmbeddednessRatingRead.model_validate(row)
+
+
+async def delete_product_embeddedness_rating(
+    session: AsyncSession,
+    rating_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    _require_platform_admin(current_user)
+
+    obj = await repository.get_product_embeddedness_rating_by_id(session, rating_id)
+    if obj is None:
+        raise EntityNotFound("ProductEmbeddednessRating", rating_id)
+
+    product_id = obj.product_id
+    await repository.delete_product_embeddedness_rating(session, obj)
+    await _enqueue_recompute_for_product(session, product_id)
+
+
+# ─── Tenant Criticality Weight Overrides ──────────────────────────────────────
+
+async def list_criticality_weight_overrides(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> list[TenantCriticalityWeightOverrideRead]:
+    rows = await repository.list_criticality_weight_overrides(
+        session, current_user.tenant_id
+    )
+    return [TenantCriticalityWeightOverrideRead.model_validate(r) for r in rows]
+
+
+async def set_criticality_weight_override(
+    session: AsyncSession,
+    data: TenantCriticalityWeightOverrideCreate,
+    current_user: CurrentUser,
+) -> TenantCriticalityWeightOverrideRead:
+    _require_procurement_manager(current_user)
+
+    from app.domains.taxonomy.service import validate_taxonomy_code
+    from app.domains.taxonomy.models import TaxonomyCriticality
+    await validate_taxonomy_code(
+        session, TaxonomyCriticality, data.criticality_code, "criticality_code"
+    )
+
+    existing = await repository.get_criticality_weight_override_by_criticality(
+        session, current_user.tenant_id, data.criticality_code
+    )
+
+    if existing is not None:
+        updated = await repository.update_criticality_weight_override(
+            session, existing,
+            {"numeric_value": data.numeric_value, "updated_by": current_user.user_id},
+        )
+        return TenantCriticalityWeightOverrideRead.model_validate(updated)
+
+    obj = TenantCriticalityWeightOverride(
+        tenant_id=current_user.tenant_id,
+        criticality_code=data.criticality_code,
+        numeric_value=data.numeric_value,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    row = await repository.upsert_criticality_weight_override(session, obj)
+    return TenantCriticalityWeightOverrideRead.model_validate(row)
+
+
+async def update_criticality_weight_override(
+    session: AsyncSession,
+    override_id: UUID,
+    data: TenantCriticalityWeightOverrideUpdate,
+    current_user: CurrentUser,
+) -> TenantCriticalityWeightOverrideRead:
+    _require_procurement_manager(current_user)
+
+    obj = await repository.get_criticality_weight_override_by_id(session, override_id)
+    if obj is None or obj.tenant_id != current_user.tenant_id:
+        raise EntityNotFound("TenantCriticalityWeightOverride", override_id)
+
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return TenantCriticalityWeightOverrideRead.model_validate(obj)
+    updates["updated_by"] = current_user.user_id
+    updated = await repository.update_criticality_weight_override(session, obj, updates)
+    return TenantCriticalityWeightOverrideRead.model_validate(updated)
+
+
+async def delete_criticality_weight_override(
+    session: AsyncSession,
+    override_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    _require_procurement_manager(current_user)
+
+    obj = await repository.get_criticality_weight_override_by_id(session, override_id)
+    if obj is None or obj.tenant_id != current_user.tenant_id:
+        raise EntityNotFound("TenantCriticalityWeightOverride", override_id)
+
+    await repository.delete_criticality_weight_override(session, obj)
+
+
+# ─── Subscription Embeddedness Overrides (PROCUREMENT_MANAGER) ───────────────
+
+async def list_subscription_embeddedness_overrides(
+    session: AsyncSession,
+    subscription_id: UUID,
+    current_user: CurrentUser,
+) -> list[SubscriptionEmbeddednessOverrideRead]:
+    _require_procurement_manager(current_user)
+    rows = await repository.list_subscription_embeddedness_overrides(
+        session, current_user.tenant_id, subscription_id
+    )
+    return [SubscriptionEmbeddednessOverrideRead.model_validate(r) for r in rows]
+
+
+async def set_subscription_embeddedness_override(
+    session: AsyncSession,
+    subscription_id: UUID,
+    data: SubscriptionEmbeddednessOverrideCreate,
+    current_user: CurrentUser,
+) -> SubscriptionEmbeddednessOverrideRead:
+    _require_procurement_manager(current_user)
+
+    from app.domains.taxonomy.service import validate_taxonomy_code
+    from app.domains.taxonomy.models import TaxonomyEmbeddedness, TaxonomyRatingLevel
+    await validate_taxonomy_code(session, TaxonomyEmbeddedness, data.indicator_code, "indicator_code")
+    await validate_taxonomy_code(session, TaxonomyRatingLevel, data.rating_override, "rating_override")
+
+    existing = await repository.get_subscription_embeddedness_override_by_indicator(
+        session, current_user.tenant_id, subscription_id, data.indicator_code
+    )
+
+    if existing is not None:
+        existing.rating_override = data.rating_override
+        existing.updated_by = current_user.user_id
+        row = await repository.upsert_subscription_embeddedness_override(session, existing)
+        return SubscriptionEmbeddednessOverrideRead.model_validate(row)
+
+    obj = TenantEmbeddednessSubscriptionOverride(
+        tenant_id=current_user.tenant_id,
+        subscription_id=subscription_id,
+        indicator_code=data.indicator_code,
+        rating_override=data.rating_override,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
+    )
+    row = await repository.upsert_subscription_embeddedness_override(session, obj)
+    return SubscriptionEmbeddednessOverrideRead.model_validate(row)
+
+
+async def delete_subscription_embeddedness_override(
+    session: AsyncSession,
+    override_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    _require_procurement_manager(current_user)
+
+    obj = await repository.get_subscription_embeddedness_override_by_id(session, override_id)
+    if obj is None or obj.tenant_id != current_user.tenant_id:
+        raise EntityNotFound("SubscriptionEmbeddednessOverride", override_id)
+
+    await repository.delete_subscription_embeddedness_override(session, obj)

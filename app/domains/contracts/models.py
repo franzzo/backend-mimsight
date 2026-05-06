@@ -27,8 +27,6 @@ from app.shared.enums import (
     CostAllocationMethod,
     CostChangeReason,
     CostComponentType,
-    Criticality,
-    DependencyType,
     EscalationFlag,
     EscalationType,
     OwnershipRole,
@@ -190,6 +188,10 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
+    # p82: manual per-subscription criticality override (nullable FK)
+    criticality_override: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_criticalities.code", ondelete="SET NULL"), nullable=True,
+    )
 
     contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
     cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(
@@ -202,10 +204,10 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         lazy="selectin",
     )
 
-    _CRITICALITY_ORDER = [Criticality.MISSION_CRITICAL, Criticality.IMPORTANT, Criticality.NICE_TO_HAVE]
+    _CRITICALITY_ORDER = ["MISSION_CRITICAL", "IMPORTANT", "NICE_TO_HAVE"]
 
     @hybrid_property
-    def highest_criticality(self) -> Criticality | None:
+    def highest_criticality(self) -> str | None:
         """Highest dependency criticality across all dependencies for this subscription."""
         if not self.dependencies:
             return None
@@ -533,11 +535,11 @@ class SubscriptionDependency(SoftDeleteMixin, TenantScopedMixin, TimestampMixin,
     subscription_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("subscriptions.subscription_id"), nullable=False, index=True,
     )
-    dependency_type: Mapped[DependencyType] = mapped_column(
-        nullable=False,
+    dependency_type: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_dependency_types.code", ondelete="RESTRICT"), nullable=False,
     )
-    criticality: Mapped[Criticality] = mapped_column(
-        nullable=False,
+    criticality: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_criticalities.code", ondelete="RESTRICT"), nullable=False,
     )
     dependent_process: Mapped[str] = mapped_column(
         String(500), nullable=False,

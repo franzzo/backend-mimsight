@@ -16,7 +16,6 @@ import app.domains.ingestion.templates.contract_enrichment         # noqa: F401
 import app.domains.ingestion.templates.subscription_dependencies   # noqa: F401
 import app.domains.ingestion.templates.vendor_catalog              # noqa: F401
 import app.domains.ingestion.templates.product_catalog             # noqa: F401
-import app.domains.ingestion.templates.vendor_switching_conditions  # noqa: F401
 import app.domains.ingestion.templates.product_coverage             # noqa: F401
 import app.domains.ingestion.templates.product_capabilities         # noqa: F401
 import app.domains.ingestion.templates.product_delivery_methods     # noqa: F401

@@ -11,16 +11,16 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.portfolio_insights.models import (
-    ProductEmbeddednessProfile,
+    ProductEmbeddednessRating,
     TenantSubscriptionEmbeddedness,
 )
+from app.domains.contracts.models import Subscription, SubscriptionDependency  # cross-domain reference checks
 from app.domains.vendors.models import (
     ProductCapability,
     ProductDeliveryMethod,
     Vendor,
     VendorProduct,
     VendorSecondarySegment,
-    VendorSwitchingDifficultyCondition,
 )
 from app.shared.reference_data import (
     Commodity,
@@ -55,11 +55,13 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     ],
     "criticalities": [
         (VendorProduct, VendorProduct.product_criticality, "product_criticality"),
+        (SubscriptionDependency, SubscriptionDependency.criticality, "criticality"),
+        (Subscription, Subscription.criticality_override, "criticality_override"),
+    ],
+    "dependency_types": [
+        (SubscriptionDependency, SubscriptionDependency.dependency_type, "dependency_type"),
     ],
     "usage_contexts": [
-        (VendorSwitchingDifficultyCondition, VendorSwitchingDifficultyCondition.usage_context, "usage_context"),
-        # portfolio_insights — §18.8 L3 deactivation guard
-        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.usage_context, "usage_context"),
         (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.usage_context, "usage_context"),
     ],
     "delivery_methods": [
@@ -68,7 +70,9 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     "capabilities": [
         (ProductCapability, ProductCapability.capability_code, "capability_code"),
     ],
-    "embeddedness_indicators": [],
+    "embeddedness_indicators": [
+        (ProductEmbeddednessRating, ProductEmbeddednessRating.indicator_code, "indicator_code"),
+    ],
     "update_frequencies": [
         (VendorProduct, VendorProduct.update_frequency, "update_frequency"),
     ],
@@ -81,14 +85,7 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     ],
     # taxonomy_rating_levels (new in p64) — §18.8 L3 deactivation guard
     "rating_levels": [
-        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.api_integrated, "api_integrated"),
-        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.used_in_model, "used_in_model"),
-        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.benchmark_dependency, "benchmark_dependency"),
-        (ProductEmbeddednessProfile, ProductEmbeddednessProfile.reporting_dependency, "reporting_dependency"),
-        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.api_integrated_override, "api_integrated_override"),
-        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.used_in_model_override, "used_in_model_override"),
-        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.benchmark_dependency_override, "benchmark_dependency_override"),
-        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.reporting_dependency_override, "reporting_dependency_override"),
+        (ProductEmbeddednessRating, ProductEmbeddednessRating.rating_code, "rating_code"),
     ],
 }
 

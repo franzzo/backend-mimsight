@@ -16,7 +16,6 @@ def _build_product_catalog_columns(
     product_categories = valid_taxonomy.get("product_categories", [])
     pricing_models = valid_taxonomy.get("pricing_models", [])
     product_criticalities = valid_taxonomy.get("product_criticalities", [])
-    embeddedness_indicators = valid_taxonomy.get("embeddedness_indicators", [])
     vendor_subsegments = valid_taxonomy.get("vendor_subsegments", [])
     update_frequency_values = valid_taxonomy.get("update_frequencies", [])
 
@@ -86,15 +85,6 @@ def _build_product_catalog_columns(
             enum_values=tuple(product_criticalities),
         ),
         ColumnDef(
-            "embeddedness_indicators", False, "text",
-            (
-                "Comma-separated embeddedness indicators. "
-                f"Valid values: {', '.join(embeddedness_indicators)}. "
-                'Example: "API_INTEGRATED,USED_IN_TRADING_MODEL"'
-            ),
-            label="Embeddedness Indicators",
-        ),
-        ColumnDef(
             "product_subsegment", False, "text",
             (
                 "Taxonomy Layer B — subsegment within the vendor's primary market segment. "
@@ -125,7 +115,6 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "product_description": "Daily crude oil price assessments covering global benchmark grades",
         "target_user_group": "Crude Traders, Procurement, Risk",
         "product_criticality": "CONTRACT_BENCHMARK",
-        "embeddedness_indicators": "API_INTEGRATED,USED_IN_TRADING_MODEL",
         "is_active": "TRUE",
     },
     {
@@ -140,7 +129,6 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "product_description": "All-in-one terminal for financial data, news, analytics and messaging",
         "target_user_group": "Traders, Portfolio Managers, Risk Managers",
         "product_criticality": "OPERATIONAL_SIGNAL",
-        "embeddedness_indicators": "USED_IN_TRADING_MODEL,USED_IN_RISK_REPORTING,USED_IN_BOARD_REPORTING",
         "is_active": "TRUE",
     },
 ]

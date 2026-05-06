@@ -2,10 +2,12 @@
 
 Tables:
   Platform-scope:
-    - ScoringPreset, ProductEmbeddednessProfile
+    - ScoringPreset, ProductEmbeddednessProfile, ProductEmbeddednessRating
   Tenant-scope (RLS):
     - TenantScoringConfig, TenantScoringConfigHistory,
-      TenantSubscriptionEmbeddedness, VendorRiskScore, ActionableInsight
+      TenantSubscriptionEmbeddedness, TenantEmbeddednessSubscriptionOverride,
+      TenantEmbeddednessWeightOverride, TenantCriticalityWeightOverride,
+      VendorRiskScore, ActionableInsight
 """
 
 import uuid
@@ -23,6 +25,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -54,6 +57,26 @@ class ScoringPreset(TimestampMixin, Base):
             "insight_cooldown_days BETWEEN 1 AND 90",
             name="ck_scoring_presets_cooldown",
         ),
+        CheckConstraint(
+            "concentration_overlap_threshold BETWEEN 0 AND 100",
+            name="ck_scoring_presets_overlap_threshold",
+        ),
+        CheckConstraint(
+            "concentration_grey_util_threshold BETWEEN 0 AND 100",
+            name="ck_scoring_presets_grey_util_threshold",
+        ),
+        CheckConstraint(
+            "embed_high_band BETWEEN 0 AND 12",
+            name="ck_scoring_presets_embed_high_band",
+        ),
+        CheckConstraint(
+            "embed_medium_band BETWEEN 0 AND 12",
+            name="ck_scoring_presets_embed_medium_band",
+        ),
+        CheckConstraint(
+            "embed_high_band > embed_medium_band",
+            name="ck_scoring_presets_embed_band_order",
+        ),
     )
 
     preset_code: Mapped[str] = mapped_column(String(50), primary_key=True)
@@ -73,59 +96,12 @@ class ScoringPreset(TimestampMixin, Base):
     ew_seat_count: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
     ew_criticality: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
     insight_cooldown_days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
+    concentration_overlap_threshold: Mapped[Decimal] = mapped_column(Numeric(5, 1), nullable=False, default=Decimal("40.0"))
+    concentration_grey_util_threshold: Mapped[Decimal] = mapped_column(Numeric(5, 1), nullable=False, default=Decimal("30.0"))
+    embed_high_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False, default=Decimal("9.0"))
+    embed_medium_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False, default=Decimal("6.0"))
+    insight_rule_params: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-
-
-# ─── Platform-scope: ProductEmbeddednessProfile ───────────────────────────────
-
-class ProductEmbeddednessProfile(TimestampMixin, SoftDeleteMixin, Base):
-    """Platform analyst-curated embeddedness baseline per (product, usage_context).
-
-    usage_context is nullable — NULL row is the product's default baseline.
-    Resolution priority at tenant rating time: exact (product, context) match,
-    falling back to (product, NULL).
-    """
-    __tablename__ = "product_embeddedness_profiles"
-
-    profile_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
-    product_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("vendor_products.product_id", ondelete="CASCADE"),
-        nullable=False, index=True,
-    )
-    # nullable FK to taxonomy_usage_contexts — NULL = product's default baseline
-    usage_context: Mapped[str | None] = mapped_column(
-        String(100), ForeignKey("taxonomy_usage_contexts.code", ondelete="RESTRICT"),
-        nullable=True,
-    )
-    api_integrated: Mapped[str] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=False,
-    )
-    used_in_model: Mapped[str] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=False,
-    )
-    benchmark_dependency: Mapped[str] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=False,
-    )
-    reporting_dependency: Mapped[str] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=False,
-    )
-    last_reviewed_at: Mapped[date] = mapped_column(Date, nullable=False)
-    last_reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
-    )
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_by: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
-    )
-    updated_by: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
-    )
-
-    product: Mapped["VendorProduct"] = relationship(lazy="selectin")
-
-    @hybrid_property
-    def product_name(self) -> str:
-        return self.product.product_name
 
 
 # ─── Tenant-scope: TenantScoringConfig ────────────────────────────────────────
@@ -144,6 +120,26 @@ class TenantScoringConfig(TenantScopedMixin, TimestampMixin, Base):
         CheckConstraint(
             "insight_cooldown_days BETWEEN 1 AND 90",
             name="ck_tenant_scoring_cooldown",
+        ),
+        CheckConstraint(
+            "concentration_overlap_threshold BETWEEN 0 AND 100",
+            name="ck_tenant_scoring_overlap_threshold",
+        ),
+        CheckConstraint(
+            "concentration_grey_util_threshold BETWEEN 0 AND 100",
+            name="ck_tenant_scoring_grey_util_threshold",
+        ),
+        CheckConstraint(
+            "embed_high_band BETWEEN 0 AND 12",
+            name="ck_tenant_scoring_embed_high_band",
+        ),
+        CheckConstraint(
+            "embed_medium_band BETWEEN 0 AND 12",
+            name="ck_tenant_scoring_embed_medium_band",
+        ),
+        CheckConstraint(
+            "embed_high_band > embed_medium_band",
+            name="ck_tenant_scoring_embed_band_order",
         ),
     )
 
@@ -168,6 +164,11 @@ class TenantScoringConfig(TenantScopedMixin, TimestampMixin, Base):
     ew_seat_count: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
     ew_criticality: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
     insight_cooldown_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    concentration_overlap_threshold: Mapped[Decimal] = mapped_column(Numeric(5, 1), nullable=False)
+    concentration_grey_util_threshold: Mapped[Decimal] = mapped_column(Numeric(5, 1), nullable=False)
+    embed_high_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False)
+    embed_medium_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False)
+    insight_rule_params: Mapped[dict] = mapped_column(JSONB, nullable=False)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
@@ -211,24 +212,6 @@ class TenantSubscriptionEmbeddedness(TenantScopedMixin, TimestampMixin, SoftDele
     usage_context: Mapped[str] = mapped_column(
         String(100), ForeignKey("taxonomy_usage_contexts.code", ondelete="RESTRICT"), nullable=False,
     )
-    # Optional overrides (NULL = inherit from platform baseline)
-    api_integrated_override: Mapped[str | None] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=True,
-    )
-    used_in_model_override: Mapped[str | None] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=True,
-    )
-    benchmark_dependency_override: Mapped[str | None] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=True,
-    )
-    reporting_dependency_override: Mapped[str | None] = mapped_column(
-        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=True,
-    )
-    # Resolved cached values (computed at write time for dashboard read performance)
-    resolved_api_integrated: Mapped[str] = mapped_column(String(20), nullable=False)
-    resolved_used_in_model: Mapped[str] = mapped_column(String(20), nullable=False)
-    resolved_benchmark_dependency: Mapped[str] = mapped_column(String(20), nullable=False)
-    resolved_reporting_dependency: Mapped[str] = mapped_column(String(20), nullable=False)
     embeddedness_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     embeddedness_label: Mapped[str] = mapped_column(String(20), nullable=False)
     last_reviewed_at: Mapped[date] = mapped_column(Date, nullable=False)
@@ -289,6 +272,145 @@ class VendorRiskScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
     @hybrid_property
     def vendor_name(self) -> str:
         return self.vendor.vendor_name
+
+
+# ─── Platform-scope: ProductEmbeddednessRating ────────────────────────────────
+
+class ProductEmbeddednessRating(TimestampMixin, SoftDeleteMixin, Base):
+    """Platform-scope: one H/M/L rating per product per embeddedness indicator.
+    Junction table replacing fixed columns on product_embeddedness_profiles.
+    Old table stays alive during Phase 2 transition.
+    """
+    __tablename__ = "product_embeddedness_ratings"
+    __table_args__ = (
+        UniqueConstraint("product_id", "indicator_code", name="uq_product_embeddedness_rating"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendor_products.product_id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    indicator_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_embeddedness_indicators.code", ondelete="RESTRICT"), nullable=False,
+    )
+    rating_code: Mapped[str] = mapped_column(
+        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=False,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+
+# ─── Tenant-scope: TenantEmbeddednessSubscriptionOverride (Phase 2c) ──────────
+
+class TenantEmbeddednessSubscriptionOverride(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """One tenant-override rating per (subscription, indicator).
+
+    Replaces the 4 fixed override columns on TenantSubscriptionEmbeddedness.
+    Old columns stay alive until Phase 5 drops them.
+    """
+    __tablename__ = "tenant_embeddedness_subscription_overrides"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "subscription_id", "indicator_code",
+            name="uq_teso_subscription_indicator",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    # tenant_id from TenantScopedMixin
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    indicator_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_embeddedness_indicators.code", ondelete="RESTRICT"), nullable=False,
+    )
+    rating_override: Mapped[str] = mapped_column(
+        String(20), ForeignKey("taxonomy_rating_levels.code", ondelete="RESTRICT"), nullable=False,
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+
+# ─── Tenant-scope: TenantEmbeddednessWeightOverride ───────────────────────────
+
+class TenantEmbeddednessWeightOverride(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """Sparse tenant-level overrides for embeddedness indicator scoring weights.
+
+    Only rows that deliberately differ from the platform default
+    (taxonomy_embeddedness_indicators.numeric_value) are stored here.
+    Missing row = use platform default. Same two-tier pattern as criticalities.
+    """
+    __tablename__ = "tenant_embeddedness_weight_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "numeric_value >= 0 AND numeric_value <= 100",
+            name="ck_tenant_embed_weight_range",
+        ),
+        UniqueConstraint(
+            "tenant_id", "indicator_code",
+            name="uq_tenant_embeddedness_weight_active",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    # tenant_id from TenantScopedMixin
+    indicator_code: Mapped[str] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_embeddedness_indicators.code", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    numeric_value: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+
+# ─── Tenant-scope: TenantCriticalityWeightOverride ────────────────────────────
+
+class TenantCriticalityWeightOverride(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """Sparse tenant-level overrides for criticality scoring weights.
+
+    Only rows that deliberately differ from the platform default
+    (taxonomy_criticalities.numeric_value) are stored here.
+    Missing row = use platform default. Same two-tier pattern as embeddedness weights.
+    """
+    __tablename__ = "tenant_criticality_weight_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "numeric_value >= 0 AND numeric_value <= 100",
+            name="ck_tenant_crit_weight_range",
+        ),
+        UniqueConstraint(
+            "tenant_id", "criticality_code",
+            name="uq_tenant_criticality_weight_active",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    # tenant_id from TenantScopedMixin
+    criticality_code: Mapped[str] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_criticalities.code", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    numeric_value: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
 
 
 # ─── Tenant-scope: ActionableInsight ──────────────────────────────────────────

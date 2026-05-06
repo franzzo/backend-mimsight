@@ -29,10 +29,8 @@ from app.domains.overlaps.schemas import (
     AlternativeProduct,
 )
 from app.shared.enums import (
-    Criticality,
     DatatypeCoverageDepth,
     SubscriptionStatus,
-    SwitchingDifficulty,
 )
 from app.core.exceptions import EntityNotFound
 
@@ -271,10 +269,6 @@ async def find_alternative_products(
                         procurement_intel.typical_discount_range_high
                         if procurement_intel else None
                     ),
-                    switching_difficulty=(
-                        procurement_intel.switching_difficulty
-                        if procurement_intel else None
-                    ),
                     relationship_score=(
                         rel_score.overall_score if rel_score else None
                     ),
@@ -307,7 +301,6 @@ async def find_alternative_products(
         key=lambda x: (
             -x.coverage_match_pct,
             0 if x.user_validated else 1,  # user-validated ranks before non-validated
-            _switching_difficulty_order(x.switching_difficulty),
             x.estimated_annual_cost or Decimal("999999"),
         )
     )
@@ -596,12 +589,12 @@ async def _get_mission_critical_dependencies(
         .where(
             SubscriptionDependency.subscription_id == subscription_id,
             SubscriptionDependency.tenant_id == tenant_id,
-            SubscriptionDependency.criticality == Criticality.MISSION_CRITICAL,
+            SubscriptionDependency.criticality == "MISSION_CRITICAL",
         )
     )
     return [
         {
-            "dependency_type": row.dependency_type.value,
+            "dependency_type": row.dependency_type,
             "dependent_process": row.dependent_process,
             "business_unit_name": row.unit_name,
             "regulatory_reference": row.regulatory_reference,
@@ -817,19 +810,3 @@ async def _compare_capabilities(
     }
 
 
-# Phase 2B: Switching difficulty ordering for recommendation ranking
-_SWITCHING_DIFFICULTY_ORDER: dict[str, int] = {
-    SwitchingDifficulty.LOW.value: 1,
-    SwitchingDifficulty.MEDIUM.value: 2,
-    SwitchingDifficulty.HIGH.value: 3,
-    SwitchingDifficulty.VERY_HIGH.value: 4,
-}
-
-
-def _switching_difficulty_order(difficulty: str | None) -> int:
-    """Return numeric order for switching difficulty (lower = easier to switch to).
-
-    Unknown or None values sort last (highest order) so vendors with known
-    switching difficulty are preferred over unknowns.
-    """
-    return _SWITCHING_DIFFICULTY_ORDER.get(difficulty or "", 5)

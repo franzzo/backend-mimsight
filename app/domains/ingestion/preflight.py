@@ -32,8 +32,6 @@ async def run_preflight_check(
         return await _preflight_product_catalog(session, rows)
     if template_type == TemplateType.PRODUCT_COVERAGE:
         return await _preflight_product_coverage(session, rows)
-    if template_type == TemplateType.VENDOR_SWITCHING_CONDITIONS:
-        return await _preflight_vendor_switching(session, rows)
     if template_type == TemplateType.PRODUCT_DELIVERY_METHODS:
         return await _preflight_product_delivery_methods(session, rows)
     return []
@@ -102,14 +100,12 @@ async def _preflight_product_catalog(
     product_categories = _collect_values(rows, "product_category")
     pricing_models = _collect_values(rows, "pricing_model")
     criticalities = _collect_values(rows, "product_criticality")
-    embeddedness = _collect_array_values(rows, "embeddedness_indicators")
     subsegments = _collect_values(rows, "product_subsegment")
 
     checks = [
         (product_categories, taxonomy_repo.list_product_categories, "product_category"),
         (pricing_models, taxonomy_repo.list_pricing_models, "pricing_model"),
         (criticalities, taxonomy_repo.list_criticalities, "product_criticality"),
-        (embeddedness, taxonomy_repo.list_embeddedness_indicators, "embeddedness_indicators"),
         (subsegments, taxonomy_repo.list_subsegments, "product_subsegment"),
     ]
 
@@ -165,21 +161,6 @@ async def _preflight_product_coverage(
         missing = datatype_names - valid
         if missing:
             errors.append(f"Unknown data type names: {', '.join(sorted(missing))}")
-
-    return errors
-
-
-async def _preflight_vendor_switching(
-    session: AsyncSession, rows: list[dict]
-) -> list[str]:
-    errors: list[str] = []
-
-    usage_contexts = _collect_values(rows, "usage_context")
-    if usage_contexts:
-        valid = {r.code for r in await taxonomy_repo.list_usage_contexts(session, include_inactive=False)}
-        missing = usage_contexts - valid
-        if missing:
-            errors.append(f"Unknown usage_context values: {', '.join(sorted(missing))}")
 
     return errors
 

@@ -1,37 +1,39 @@
-"""4-dimension product embeddedness + vendor rollup — pure functions, no DB access.
+"""Weighted product embeddedness scoring + vendor rollup — pure functions, no DB access.
 
-§16 Q2 committed defaults (label banding):
+Score is normalised to the 0–12 range so existing HIGH_BAND / MEDIUM_BAND thresholds
+(9 and 6) remain valid without any migration to scoring_presets or tenant configs.
+
+Formula:
+  raw   = SUM(indicator_weight_i × rating_numeric_value_i)
+  max   = SUM(indicator_weight_i) × max_rating_value
+  score = raw / max × 12       [range: 0–12]
+
+Indicator weights come from taxonomy_embeddedness_indicators.numeric_value, with
+optional per-tenant overrides from tenant_embeddedness_weight_overrides.
+Rating values come from taxonomy_rating_levels.numeric_value (e.g. HIGH=3, MEDIUM=2, LOW=1).
+Both are loaded by the caller (service._load_rating_values / repo.load_indicator_weights)
+and injected — this module stays DB-free per portfolio_insights/CLAUDE.md §Scoring.
+
+§16 Q2 committed defaults:
   HIGH_BAND   = 9   (score >= 9 → HIGH)
   MEDIUM_BAND = 6   (score >= 6 → MEDIUM, else LOW)
-
-RATING_VALUE is the canonical mapping from taxonomy_rating_levels.code to numeric value.
-It is provided here as a default convenience; callers may inject a live dict
-loaded from the DB (via `rating_values` parameter) when taxonomy customisation is needed.
 """
 
 from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
-# ─── §16 Q2 committed defaults ────────────────────────────────────────────────
+# ─── Module constants — stable product semantics, approved per CLAUDE.md ──────
 HIGH_BAND: int = 9
 MEDIUM_BAND: int = 6
 
-# Default mapping — mirrors the taxonomy_rating_levels seed rows in migration p64.
-# Callers that load live values from the DB should inject their own dict.
+# Default rating values — mirrors taxonomy_rating_levels seed rows in migration p64.
+# Callers should inject live DB values via service._load_rating_values().
 RATING_VALUE: dict[str, Decimal] = {
     "HIGH": Decimal("3"),
     "MEDIUM": Decimal("2"),
     "LOW": Decimal("1"),
 }
-
-
-@dataclass(frozen=True)
-class ProductRatingInputs:
-    api_integrated: str           # taxonomy_rating_levels code
-    used_in_model: str
-    benchmark_dependency: str
-    reporting_dependency: str
 
 
 @dataclass(frozen=True)
@@ -51,41 +53,62 @@ class RollupWeights:
     ew_criticality: Decimal
 
 
-def _embed_label(score: Decimal) -> str:
-    if score >= HIGH_BAND:
+def _embed_label(score: Decimal, high_band: int = HIGH_BAND, medium_band: int = MEDIUM_BAND) -> str:
+    if score >= high_band:
         return "HIGH"
-    if score >= MEDIUM_BAND:
+    if score >= medium_band:
         return "MEDIUM"
     return "LOW"
 
 
 def compute_product_embeddedness(
-    inputs: ProductRatingInputs,
+    ratings: dict[str, str],
+    indicator_weights: dict[str, Decimal],
     rating_values: dict[str, Decimal] | None = None,
+    high_band: int = HIGH_BAND,
+    medium_band: int = MEDIUM_BAND,
 ) -> tuple[Decimal, str]:
-    """Sum the four dimension ratings into a 0–12 score and derive a label.
+    """Compute a weighted embeddedness score normalised to 0–12.
 
     Args:
-        inputs: four dimension rating codes (HIGH / MEDIUM / LOW).
-        rating_values: optional live mapping from taxonomy_rating_levels; defaults
-            to the module-level RATING_VALUE dict.
+        ratings: {indicator_code: rating_code} — one entry per active indicator.
+                 Indicators absent from this dict contribute 0 to the score.
+        indicator_weights: {indicator_code: weight} — platform defaults or
+                 tenant-overridden values, loaded from DB by the caller.
+        rating_values: optional {rating_code: numeric_value} — defaults to
+                 module-level RATING_VALUE if not provided.
+        high_band: score >= this → HIGH.
+        medium_band: score >= this → MEDIUM.
 
     Returns:
         (score_0_to_12, label) where label is HIGH / MEDIUM / LOW.
+        Returns (Decimal(0), "LOW") when ratings or indicator_weights is empty.
     """
+    if not ratings or not indicator_weights:
+        return Decimal("0"), "LOW"
+
     rv = rating_values if rating_values is not None else RATING_VALUE
-    score = (
-        rv.get(inputs.api_integrated, Decimal("0"))
-        + rv.get(inputs.used_in_model, Decimal("0"))
-        + rv.get(inputs.benchmark_dependency, Decimal("0"))
-        + rv.get(inputs.reporting_dependency, Decimal("0"))
+    max_rating = max(rv.values()) if rv else Decimal("3")
+
+    total_weight = sum(indicator_weights.get(code, Decimal("0")) for code in ratings)
+    if total_weight <= 0:
+        return Decimal("0"), "LOW"
+
+    raw = sum(
+        indicator_weights.get(code, Decimal("0")) * rv.get(rating_code, Decimal("0"))
+        for code, rating_code in ratings.items()
     )
-    return score, _embed_label(score)
+
+    # Normalise to 0–12 so HIGH_BAND=9, MEDIUM_BAND=6 remain valid
+    score = raw / (total_weight * max_rating) * Decimal("12")
+    return score, _embed_label(score, high_band, medium_band)
 
 
 def rollup_to_vendor(
     subscriptions: list[SubscriptionRollupInput],
     weights: RollupWeights,
+    high_band: int = HIGH_BAND,
+    medium_band: int = MEDIUM_BAND,
 ) -> tuple[Decimal, str]:
     """Weighted average of per-subscription embeddedness scores → vendor rollup.
 
@@ -105,7 +128,6 @@ def rollup_to_vendor(
     total_seats = sum(Decimal(s.licensed_seats or 0) for s in subscriptions)
     total_crit = sum(s.criticality_value for s in subscriptions)
 
-    # When all seats are zero, absorb ew_seat_count into ew_cost
     if total_seats == 0:
         effective_cost_w = weights.ew_cost + weights.ew_seat_count
         effective_seat_w = Decimal("0")
@@ -120,4 +142,4 @@ def rollup_to_vendor(
         return effective_cost_w * cost_share + effective_seat_w * seat_share + weights.ew_criticality * crit_share
 
     vendor_score = sum(_sub_weight(s) * s.score_0_to_12 for s in subscriptions)
-    return vendor_score, _embed_label(vendor_score)
+    return vendor_score, _embed_label(vendor_score, high_band, medium_band)

@@ -34,10 +34,9 @@ from app.domains.negotiation.schemas import (
     NegotiationPlaybookUpdate,
     RenewalDecisionPackRead,
     VendorNegotiationSummary,
-    VendorSwitchingConditionRef,
 )
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import BatnaStrength, ClauseType, Criticality, OutcomeAssessment, PlaybookInstanceStatus
+from app.shared.enums import BatnaStrength, ClauseType, OutcomeAssessment, PlaybookInstanceStatus
 
 
 # ─── System Playbook Template Definitions ────────────────────────────────────
@@ -337,7 +336,6 @@ async def get_playbook_detail(
             detail_data["typical_annual_uplift_low"] = procurement_intel.typical_annual_uplift_low
             detail_data["typical_annual_uplift_high"] = procurement_intel.typical_annual_uplift_high
             detail_data["procurement_negotiation_leverage_notes"] = procurement_intel.procurement_negotiation_leverage_notes
-            detail_data["switching_difficulty"] = procurement_intel.switching_difficulty
 
         market_intel = await vendor_service.get_vendor_market_intel(
             session, playbook.vendor_id
@@ -346,19 +344,6 @@ async def get_playbook_detail(
             detail_data["key_strengths"] = market_intel.key_strengths
             detail_data["key_limitations"] = market_intel.key_limitations
             detail_data["market_positioning"] = market_intel.market_positioning
-
-        switching_conditions = await vendor_service.get_vendor_switching_conditions(
-            session, playbook.vendor_id
-        )
-        detail_data["switching_difficulty_conditions"] = [
-            VendorSwitchingConditionRef(
-                id=c.id,
-                usage_context=c.usage_context,
-                switching_difficulty=c.switching_difficulty,
-                context_notes=c.context_notes,
-            )
-            for c in switching_conditions
-        ]
 
     return NegotiationPlaybookDetailRead(**detail_data)
 
@@ -999,7 +984,7 @@ async def compute_batna_score(
             if costs:
                 total_switching_cost = sum(costs)
             has_high_dependency = any(
-                d.criticality == Criticality.MISSION_CRITICAL for d in dependencies
+                d.criticality == "MISSION_CRITICAL" for d in dependencies
             )
 
             # Usage dependency level: query avg utilisation_pct across subscriptions.
@@ -1024,6 +1009,21 @@ async def compute_batna_score(
     utilisation_high_threshold = float(getattr(config, 'batna_utilisation_high_pct', None) or 70.0)
     strength_strong_threshold = float(getattr(config, 'batna_strength_strong', None) or 55)
     strength_moderate_threshold = float(getattr(config, 'batna_strength_moderate', None) or 25)
+
+    # Phase 4: Load vendor risk score for quadrant-aware BATNA adjustment
+    vendor_risk = None
+    from app.domains.portfolio_insights import repository as pi_repo
+    # Get vendor_id from contract
+    from sqlalchemy import text as _text
+    vendor_row = await session.execute(
+        _text("SELECT vendor_id FROM contracts WHERE contract_id = CAST(:cid AS uuid)")
+        .bindparams(cid=str(contract_id))
+    )
+    vr = vendor_row.mappings().first()
+    if vr is not None:
+        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+            session, current_user.tenant_id, vr["vendor_id"]
+        )
 
     # Score computation (0–100, higher = stronger BATNA)
     score = 0.0
@@ -1060,6 +1060,19 @@ async def compute_batna_score(
         elif avg_utilisation_pct > utilisation_high_threshold:
             score -= 10.0
 
+    # Phase 4: Quadrant-aware BATNA adjustments
+    vendor_quadrant = vendor_risk.quadrant if vendor_risk else None
+    if vendor_quadrant == "STRATEGIC_LOCKIN":
+        # Hardest to exit — maximum penalty
+        score -= 15.0
+    elif vendor_quadrant == "REPLACEABLE_CRITICAL":
+        # Critical but has alternatives — moderate penalty
+        score -= 5.0
+    elif vendor_quadrant == "LOW_PRIORITY":
+        # Low criticality, high switching cost — easier walk-away on value grounds
+        score += 10.0
+    # NON_CRITICAL: neutral, no adjustment
+
     # Normalize to 0–100
     score = max(0.0, min(score, 100.0))
 
@@ -1093,6 +1106,12 @@ async def compute_batna_score(
         rationale_parts.append(
             f"Average utilisation: {avg_utilisation_pct:.0f}% ({util_label})."
         )
+    if vendor_quadrant == "STRATEGIC_LOCKIN":
+        rationale_parts.append("Vendor classified as Strategic Lock-in — walk-away leverage is minimal.")
+    elif vendor_quadrant == "REPLACEABLE_CRITICAL":
+        rationale_parts.append("Vendor is critical but alternatives exist — negotiate from position of informed pressure.")
+    elif vendor_quadrant == "LOW_PRIORITY":
+        rationale_parts.append("Vendor is low priority — exit is feasible if terms are unfavourable.")
 
     return BatnaScoreRead(
         contract_id=contract_id,
@@ -1105,6 +1124,9 @@ async def compute_batna_score(
         has_high_dependency=has_high_dependency,
         avg_utilisation_pct=avg_utilisation_pct,
         rationale=" ".join(rationale_parts),
+        vendor_quadrant=vendor_quadrant,
+        vendor_business_criticality=vendor_risk.business_criticality if vendor_risk else None,
+        vendor_final_risk_score=vendor_risk.final_score if vendor_risk else None,
     )
 
 

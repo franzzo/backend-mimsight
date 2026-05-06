@@ -14,11 +14,6 @@ from app.domains.ingestion.row_models.vendor_catalog import ValidatedVendorCatal
 from app.domains.ingestion.validators.base import _add_error, _parse_bool, _parse_decimal, _parse_int
 from app.domains.vendors.models import Vendor
 from app.domains.taxonomy import repository as taxonomy_repo
-from app.shared.enums import SwitchingDifficulty
-
-_VALID_SWITCHING_DIFFICULTY = frozenset(e.value for e in SwitchingDifficulty)
-
-
 async def _build_vendor_name_cache(
     session: AsyncSession,
 ) -> tuple[dict[str, UUID], frozenset[str]]:
@@ -280,22 +275,7 @@ def _validate_vendor_catalog_row(
         else:
             validated[pricing_field] = None
 
-    # ── Optional: switching_difficulty ───────────────────────────────────────
-    sd_raw = row.get("switching_difficulty", "").strip().upper()
-    if sd_raw:
-        if sd_raw not in _VALID_SWITCHING_DIFFICULTY:
-            _add_error(
-                errors, row_number, "switching_difficulty", "VALIDATION",
-                f"One of: {', '.join(sorted(_VALID_SWITCHING_DIFFICULTY))}", sd_raw,
-                f"Invalid switching_difficulty: '{sd_raw}'",
-            )
-        else:
-            validated["switching_difficulty"] = sd_raw
-    else:
-        validated["switching_difficulty"] = None
-
     # ── Optional: free-text Procurement fields ────────────────────────────────
-    validated["switching_difficulty_notes"] = row.get("switching_difficulty_notes", "").strip() or None
     validated["procurement_negotiation_leverage_notes"] = row.get("procurement_negotiation_leverage_notes", "").strip() or None
     validated["typical_annual_uplift_notes"] = row.get("typical_annual_uplift_notes", "").strip() or None
 

@@ -16,7 +16,6 @@ from app.shared.enums import (
     DatatypeCoverageDepth,
     GeographyCoverageDepth,
     StrategicImportance,
-    SwitchingDifficulty,
     VendorNoteType,
 )
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
@@ -117,12 +116,6 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     typical_annual_uplift_high: Mapped[Decimal | None] = mapped_column(
         Numeric(5, 2), nullable=True,
     )
-    switching_difficulty: Mapped[SwitchingDifficulty | None] = mapped_column(
-        nullable=True,
-    )
-    switching_difficulty_notes: Mapped[str | None] = mapped_column(
-        Text, nullable=True,
-    )
     procurement_negotiation_leverage_notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
@@ -147,9 +140,6 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     )
 
     products: Mapped[list["VendorProduct"]] = relationship(
-        back_populates="vendor", lazy="selectin",
-    )
-    switching_difficulty_conditions: Mapped[list["VendorSwitchingDifficultyCondition"]] = relationship(
         back_populates="vendor", lazy="selectin",
     )
 
@@ -589,51 +579,6 @@ class VendorRelationshipScore(SoftDeleteMixin, TenantScopedMixin, TimestampMixin
     )
 
     vendor: Mapped["Vendor"] = relationship(lazy="selectin")
-
-
-# ─── VendorSwitchingDifficultyCondition (Gap 5) ───────────────────────────────
-
-
-class VendorSwitchingDifficultyCondition(TimestampMixin, SoftDeleteMixin, Base):
-    """Context-dependent switching difficulty for a vendor.
-
-    Addresses the limitation of a single SwitchingDifficulty value on Vendor.
-    Multiple vendors have conditional difficulty (e.g., IIR: 'Very High if
-    embedded in system, otherwise Medium'). This table stores one row per
-    usage context, making switching risk machine-queryable by context.
-
-    Not tenant-scoped — this is shared vendor intelligence, same as Vendor itself.
-    """
-    __tablename__ = "vendor_switching_difficulty_conditions"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, primary_key=True, default=new_uuid,
-    )
-    vendor_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("vendors.vendor_id"), nullable=False, index=True,
-    )
-    usage_context: Mapped[str] = mapped_column(
-        String(100), nullable=False,
-    )
-    switching_difficulty: Mapped[SwitchingDifficulty] = mapped_column(
-        nullable=False,
-    )
-    context_notes: Mapped[str | None] = mapped_column(
-        Text, nullable=True,
-    )
-    created_by: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
-    )
-    updated_by: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
-    )
-
-    vendor: Mapped["Vendor"] = relationship(back_populates="switching_difficulty_conditions", lazy="selectin")
-
-    @hybrid_property
-    def vendor_name(self) -> str | None:
-        """Denormalized vendor name."""
-        return self.vendor.vendor_name if self.vendor else None
 
 
 # ─── VendorSecondarySegment (Fix 1 — junction table) ─────────────────────────

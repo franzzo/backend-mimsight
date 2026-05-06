@@ -104,6 +104,14 @@ async def create_tenant_admin(
     # Local import avoids a circular dependency at module level.
     from app.domains.negotiation.service import seed_system_playbooks_for_tenant
     await seed_system_playbooks_for_tenant(session, tenant.tenant_id)
+
+    # Initialise scoring config from the GENERIC preset so Portfolio Insights
+    # works immediately after onboarding without a manual configuration step.
+    # Local import avoids circular dependency: portfolio_insights.service
+    # imports tenants.service.get_tenant at module level.
+    from app.domains.portfolio_insights.service import initialise_tenant_scoring_config
+    await initialise_tenant_scoring_config(session, tenant.tenant_id)
+
     return tenant
 
 

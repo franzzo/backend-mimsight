@@ -1,6 +1,7 @@
 """Pydantic v2 schemas for all taxonomy dimensions."""
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -182,6 +183,7 @@ class TaxonomyCriticalityRead(ReadBaseModel):
     description: str | None
     is_active: bool
     display_order: int
+    numeric_value: Decimal | None
     created_at: datetime
     updated_at: datetime
 
@@ -191,6 +193,7 @@ class TaxonomyCriticalityCreate(BaseModel):
     label: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     display_order: int = 0
+    numeric_value: Decimal | None = None
 
 
 class TaxonomyCriticalityUpdate(BaseModel):
@@ -198,6 +201,7 @@ class TaxonomyCriticalityUpdate(BaseModel):
     description: str | None = None
     display_order: int | None = None
     is_active: bool | None = None
+    numeric_value: Decimal | None = None
 
 
 # ─── Embeddedness ─────────────────────────────────────────────────────────────
@@ -209,6 +213,7 @@ class TaxonomyEmbeddednessRead(ReadBaseModel):
     description: str | None
     is_active: bool
     display_order: int
+    numeric_value: Decimal
     created_at: datetime
     updated_at: datetime
 
@@ -218,11 +223,40 @@ class TaxonomyEmbeddednessCreate(BaseModel):
     label: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     display_order: int = 0
+    numeric_value: Decimal = Field(Decimal("0"), ge=0, le=100)
 
 
 class TaxonomyEmbeddednessUpdate(BaseModel):
     label: str | None = Field(None, max_length=255)
     description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+    numeric_value: Decimal | None = Field(None, ge=0, le=100)
+
+
+# ─── Rating Level ─────────────────────────────────────────────────────────────
+
+class TaxonomyRatingLevelRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    numeric_value: Decimal
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyRatingLevelCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=20)
+    label: str = Field(..., min_length=1, max_length=50)
+    numeric_value: Decimal = Field(..., ge=0, le=100)
+    display_order: int = 0
+
+
+class TaxonomyRatingLevelUpdate(BaseModel):
+    label: str | None = Field(None, max_length=50)
+    numeric_value: Decimal | None = Field(None, ge=0, le=100)
     display_order: int | None = None
     is_active: bool | None = None
 
@@ -295,7 +329,7 @@ class TaxonomyDataTypeRead(ReadBaseModel):
 
 
 class TaxonomyDataTypeCreate(BaseModel):
-    code: str = Field(..., min_length=1, max_length=50)
+    code: str = Field(..., min_length=1, max_length=100)
     label: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     display_order: int = 0
@@ -356,6 +390,33 @@ class TaxonomyRegionCreate(BaseModel):
 
 
 class TaxonomyRegionUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy DependencyType ──────────────────────────────────────────────────
+
+class TaxonomyDependencyTypeRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyDependencyTypeCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyDependencyTypeUpdate(BaseModel):
     label: str | None = Field(None, max_length=255)
     description: str | None = None
     display_order: int | None = None

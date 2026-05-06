@@ -24,7 +24,6 @@ from app.domains.contracts.schemas import (
     ContractDetailRead,
     ContractOwnerUpdate,
     ContractRead,
-    ContractSwitchingConditionRef,
     ContractUpdate,
     CostComponentCreate,
     CostComponentRead,
@@ -198,7 +197,6 @@ async def get_contract(
 
     # Vendor procurement enrichment (cross-domain service calls)
     intel = await vendor_service.get_vendor_procurement_intel(session, contract.vendor_id)
-    conditions = await vendor_service.get_vendor_switching_conditions(session, contract.vendor_id)
 
     # Compute advisory warnings for discount / escalation bands
     def _pct(v: "Decimal") -> str:
@@ -251,15 +249,6 @@ async def get_contract(
                     )
 
     # Set enrichment attributes for Pydantic serialisation
-    contract.switching_difficulty = intel.switching_difficulty if intel else None
-    contract.switching_difficulty_conditions = [
-        ContractSwitchingConditionRef(
-            usage_context=c.usage_context,
-            switching_difficulty=c.switching_difficulty,
-            context_notes=c.context_notes,
-        )
-        for c in conditions
-    ]
     contract.procurement_negotiation_leverage_notes = intel.procurement_negotiation_leverage_notes if intel else None
     contract.typical_discount_range_low = intel.typical_discount_range_low if intel else None
     contract.typical_discount_range_high = intel.typical_discount_range_high if intel else None

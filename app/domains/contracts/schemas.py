@@ -15,14 +15,11 @@ from app.shared.enums import (
     CostAllocationMethod,
     CostChangeReason,
     CostComponentType,
-    Criticality,
-    DependencyType,
     EscalationType,
     OwnershipRole,
     PaymentFrequency,
     RenewalRelevance,
     SubscriptionStatus,
-    SwitchingDifficulty,
 )
 
 
@@ -237,6 +234,7 @@ class SubscriptionUpdate(BaseModel):
     internal_owner_id: UUID | None = None
     business_justification: str | None = None
     notes: str | None = None
+    criticality_override: str | None = None
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -268,7 +266,8 @@ class SubscriptionRead(ReadBaseModel):
     internal_owner_id: UUID | None
     business_justification: str | None
     notes: str | None
-    highest_criticality: Criticality | None = None
+    criticality_override: str | None = None
+    highest_criticality: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -318,13 +317,6 @@ class SubscriptionDetailRead(SubscriptionRead):
     cost_history: list[CostHistoryRead] = []
 
 
-class ContractSwitchingConditionRef(ApiResponseModel):
-    """Switching difficulty condition embedded in ContractDetailRead."""
-    usage_context: str
-    switching_difficulty: SwitchingDifficulty
-    context_notes: str | None
-
-
 class ContractDetailRead(ContractRead):
     """Contract with embedded subscriptions and vendor procurement intel."""
 
@@ -334,8 +326,6 @@ class ContractDetailRead(ContractRead):
     # Included so the frontend can format the projected cost correctly without a separate tenant fetch.
     reporting_currency: str | None = None
     # Vendor procurement enrichment (populated via vendor_service)
-    switching_difficulty: str | None = None
-    switching_difficulty_conditions: list[ContractSwitchingConditionRef] = []
     procurement_negotiation_leverage_notes: str | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
@@ -591,8 +581,8 @@ class SubscriptionDependencyCreate(BaseModel):
     """Create a new subscription dependency."""
 
     subscription_id: UUID
-    dependency_type: DependencyType
-    criticality: Criticality
+    dependency_type: str = Field(..., min_length=1, max_length=100)
+    criticality: str = Field(..., min_length=1, max_length=100)
     dependent_process: str = Field(..., min_length=1, max_length=500)
     dependent_business_unit_id: UUID | None = None
     switchover_time_days: int | None = Field(None, ge=0)
@@ -607,8 +597,8 @@ class SubscriptionDependencyCreate(BaseModel):
 class SubscriptionDependencyUpdate(BaseModel):
     """Update an existing subscription dependency."""
 
-    dependency_type: DependencyType | None = None
-    criticality: Criticality | None = None
+    dependency_type: str | None = Field(None, max_length=100)
+    criticality: str | None = Field(None, max_length=100)
     dependent_process: str | None = Field(None, min_length=1, max_length=500)
     dependent_business_unit_id: UUID | None = None
     switchover_time_days: int | None = Field(None, ge=0)
@@ -627,8 +617,8 @@ class SubscriptionDependencyRead(ReadBaseModel):
     tenant_id: UUID
     subscription_id: UUID
     subscription_name: str | None
-    dependency_type: DependencyType
-    criticality: Criticality
+    dependency_type: str
+    criticality: str
     dependent_process: str
     dependent_business_unit_id: UUID | None
     business_unit_name: str | None

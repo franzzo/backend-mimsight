@@ -21,7 +21,6 @@ class ValidatedProductCatalogRow(BaseModel):
     indicative_price_range: str | None = None
     product_url: str | None = None
     product_criticality: str | None = None
-    embeddedness_indicators: list[str] | None = None
     product_subsegment: str | None = None      # Taxonomy Layer B (Gap 1)
     is_active: bool | None = None
     existing_product_id: UUID | None = None    # resolved during validation for upsert

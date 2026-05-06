@@ -3,14 +3,15 @@
 from datetime import date, datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select, text
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.contracts.models import Subscription, SubscriptionDependency
 from app.domains.ingestion.models import DataIngestionBatch
 from app.domains.ingestion.row_models.subscription_dependencies import ValidatedSubscriptionDependencyRow
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import Criticality, DependencyType, IngestionMode
+from app.shared.enums import IngestionMode
 
 
 async def _load_subscription_dependencies(
@@ -46,6 +47,8 @@ async def _load_subscription_dependencies(
 
     # FULL_REPLACE: track which subscriptions have already been cleared
     cleared_subscriptions: set[UUID] = set()
+    # Track subscriptions touched by any write so we can cascade vendor risk recompute
+    affected_sub_ids: set[UUID] = set()
 
     for row in rows:
         sub_id = row.subscription_id
@@ -81,12 +84,13 @@ async def _load_subscription_dependencies(
                 )
             await session.flush()
             cleared_subscriptions.add(sub_id)
+            affected_sub_ids.add(sub_id)
 
         # Step 3 — Check for existing dependency by composite natural key
         existing_result = await session.execute(
             select(SubscriptionDependency).where(
                 SubscriptionDependency.subscription_id == sub_id,
-                SubscriptionDependency.dependency_type == DependencyType(row.dependency_type),
+                SubscriptionDependency.dependency_type == row.dependency_type,
                 SubscriptionDependency.dependent_process == row.dependent_process,
                 SubscriptionDependency.deleted_at.is_(None),
             )
@@ -102,7 +106,7 @@ async def _load_subscription_dependencies(
             elif mode == IngestionMode.INCREMENTAL_UPDATE:
                 # INCREMENTAL_UPDATE: update mutable fields on existing record
                 old = model_to_dict(existing)
-                existing.criticality = Criticality(row.criticality)
+                existing.criticality = row.criticality
                 if row.switchover_time_days is not None:
                     existing.switchover_time_days = row.switchover_time_days
                 if row.switchover_cost_estimate is not None:
@@ -125,6 +129,7 @@ async def _load_subscription_dependencies(
                     old_values=old,
                     new_values=model_to_dict(existing),
                 )
+                affected_sub_ids.add(sub_id)
                 dependencies_updated += 1
                 continue
 
@@ -135,8 +140,8 @@ async def _load_subscription_dependencies(
         dependency = SubscriptionDependency(
             tenant_id=tenant_id,
             subscription_id=sub_id,
-            dependency_type=DependencyType(row.dependency_type),
-            criticality=Criticality(row.criticality),
+            dependency_type=row.dependency_type,
+            criticality=row.criticality,
             dependent_process=row.dependent_process,
             dependent_business_unit_id=row.dependent_business_unit_id,
             switchover_time_days=row.switchover_time_days,
@@ -162,7 +167,11 @@ async def _load_subscription_dependencies(
             entity_id=dependency.dependency_id,
             new_values=model_to_dict(dependency),
         )
+        affected_sub_ids.add(sub_id)
         dependencies_created += 1
+
+    if affected_sub_ids:
+        await _enqueue_recompute_for_affected_subscriptions(session, tenant_id, affected_sub_ids)
 
     return {
         "dependencies_created": dependencies_created,
@@ -170,3 +179,49 @@ async def _load_subscription_dependencies(
         "dependencies_skipped": dependencies_skipped,
         "warnings_count": warnings_count,
     }
+
+
+async def _enqueue_recompute_for_affected_subscriptions(
+    session: AsyncSession,
+    tenant_id: UUID,
+    sub_ids: set[UUID],
+) -> None:
+    """Fire-and-forget: enqueue recompute_vendor_risk_task for vendors linked to affected subscriptions.
+
+    Called after any subscription_dependency create/update/delete because those writes
+    feed directly into compute_switching_difficulty_score (switchover_time_days,
+    switchover_cost_estimate, alternative IS NULL count, regulatory_reference).
+    Errors are swallowed — the nightly 02:00 UTC job covers the change anyway.
+    """
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT c.vendor_id "
+            "FROM contracts c "
+            "JOIN subscriptions s ON s.contract_id = c.contract_id "
+            "WHERE s.subscription_id IN :sub_ids "
+            "  AND c.deleted_at IS NULL "
+            "  AND s.deleted_at IS NULL"
+        ).bindparams(bindparam("sub_ids", expanding=True, type_=PGUUID(as_uuid=True))),
+        {"sub_ids": list(sub_ids)},
+    )
+    vendor_ids = [str(r["vendor_id"]) for r in rows.mappings()]
+    if not vendor_ids:
+        return
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            for vid in vendor_ids:
+                await pool.enqueue_job(
+                    "recompute_vendor_risk_task", str(tenant_id), vid,
+                    _queue_name="default",
+                )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue recompute after subscription_dependency write (tenant=%s): %s",
+            tenant_id, exc,
+        )

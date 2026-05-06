@@ -10,6 +10,10 @@ Cooldown: the cooldown window comes from tenant_scoring_configs.insight_cooldown
 (resolved via weights.py::resolve_tenant_weights()).  It is NOT a module constant
 (§16 Q3 resolution).  Callers are responsible for filtering duplicate active rows
 before calling run_all_rules(); cooldown enforcement lives in the service/worker layer.
+
+Rule thresholds: previously hardcoded class-level constants; now all sourced from
+InsightRuleParams (tenant_scoring_configs.insight_rule_params) so Procurement Managers
+can tune alert sensitivity per-tenant without a code deployment.
 """
 
 from __future__ import annotations
@@ -128,7 +132,11 @@ class Rule(Protocol):
     code: str
     insight_type: str
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]: ...
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]: ...
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -163,18 +171,21 @@ _MIN_CONFIDENCE = Decimal("30")
 # ─── OVERLAP rules ─────────────────────────────────────────────────────────────
 
 class HighOverlapSameSegmentRule:
-    """Fires when two vendors in the same segment exceed a high overlap threshold."""
+    """Fires when two vendors in the same segment exceed the high-overlap threshold."""
     code = "OVERLAP_HIGH_SAME_SEGMENT"
     insight_type = "OVERLAP"
 
-    THRESHOLD = Decimal("60")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.overlap_high_same_segment_threshold
         results = []
         for ov in ctx.overlaps:
             if not ov.segment_match:
                 continue
-            if ov.composite_overlap_score < self.THRESHOLD:
+            if ov.composite_overlap_score < threshold:
                 continue
             confidence = min(Decimal("100"), ov.composite_overlap_score)
             if confidence < _MIN_CONFIDENCE:
@@ -205,13 +216,15 @@ class CrossVendorBenchmarkDuplicationRule:
     code = "OVERLAP_BENCHMARK_DUPLICATION"
     insight_type = "OVERLAP"
 
-    # Overlap score threshold at which benchmark duplication is worth flagging
-    THRESHOLD = Decimal("50")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.overlap_benchmark_duplication_threshold
         results = []
         for ov in ctx.overlaps:
-            if ov.composite_overlap_score < self.THRESHOLD:
+            if ov.composite_overlap_score < threshold:
                 continue
             confidence = min(Decimal("100"), ov.composite_overlap_score * Decimal("0.85"))
             if confidence < _MIN_CONFIDENCE:
@@ -242,13 +255,15 @@ class ConsolidationOpportunityRule:
     code = "OVERLAP_CONSOLIDATION_OPPORTUNITY"
     insight_type = "OVERLAP"
 
-    THRESHOLD = Decimal("40")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
-        # Build a set of vendor IDs that participate in high-overlap pairs
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.overlap_consolidation_threshold
         high_overlap_vendors: set[UUID] = set()
         for ov in ctx.overlaps:
-            if ov.composite_overlap_score >= self.THRESHOLD:
+            if ov.composite_overlap_score >= threshold:
                 high_overlap_vendors.add(ov.vendor_a_id)
                 high_overlap_vendors.add(ov.vendor_b_id)
 
@@ -266,7 +281,7 @@ class ConsolidationOpportunityRule:
             confidence=confidence,
             vendor_ids=list(high_overlap_vendors),
             subscription_ids=[],
-            metric_json={"overlapping_vendor_count": count, "threshold_pct": float(self.THRESHOLD)},
+            metric_json={"overlapping_vendor_count": count, "threshold_pct": float(threshold)},
             message=(
                 f"{_consolidate_verb(confidence)}: {count} vendors have significant "
                 "mutual data overlap — consolidation may reduce cost"
@@ -278,21 +293,23 @@ class ConsolidationOpportunityRule:
 # ─── RENEWAL rules ─────────────────────────────────────────────────────────────
 
 class ImminentRenewalNoOwnerRule:
-    """Fires when a contract is renewing within 45 days with no assigned owner."""
+    """Fires when a contract is renewing within the configured window with no assigned owner."""
     code = "RENEWAL_IMMINENT_NO_OWNER"
     insight_type = "RENEWAL"
 
-    DAYS_THRESHOLD = 45
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        days_threshold = params.renewal_imminent_days
         results = []
         for r in ctx.renewals:
-            if r.days_to_expiry is None or r.days_to_expiry > self.DAYS_THRESHOLD:
+            if r.days_to_expiry is None or r.days_to_expiry > days_threshold:
                 continue
             if r.has_owner:
                 continue
-            # More urgent = higher confidence
-            urgency_bonus = max(Decimal("0"), Decimal("45") - r.days_to_expiry)
+            urgency_bonus = max(Decimal("0"), Decimal(days_threshold) - r.days_to_expiry)
             confidence = min(Decimal("100"), Decimal("55") + urgency_bonus)
             if confidence < _MIN_CONFIDENCE:
                 continue
@@ -320,14 +337,17 @@ class AutoRenewalNoticeMissedRule:
     code = "RENEWAL_AUTO_NOTICE_MISSED"
     insight_type = "RENEWAL"
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
         results = []
         for r in ctx.renewals:
             if not r.auto_renewal:
                 continue
             if r.notice_deadline_days is None or r.notice_deadline_days > 0:
                 continue
-            # Deadline already passed — high urgency
             days_overdue = abs(r.notice_deadline_days)
             confidence = min(Decimal("100"), Decimal("75") + Decimal(days_overdue))
             if confidence < _MIN_CONFIDENCE:
@@ -353,18 +373,22 @@ class AutoRenewalNoticeMissedRule:
 
 
 class CriticalRenewal90DaysRule:
-    """Fires when multiple high-criticality contracts are renewing within 90 days."""
+    """Fires when multiple high-criticality contracts are renewing within the configured window."""
     code = "RENEWAL_CRITICAL_90_DAYS"
     insight_type = "RENEWAL"
 
-    DAYS_THRESHOLD = 90
     MIN_COUNT = 2
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        days_threshold = params.renewal_critical_days
         critical = [
             r for r in ctx.renewals
             if r.days_to_expiry is not None
-            and r.days_to_expiry <= self.DAYS_THRESHOLD
+            and r.days_to_expiry <= days_threshold
             and r.criticality_value >= Decimal("2")
         ]
         if len(critical) < self.MIN_COUNT:
@@ -383,11 +407,11 @@ class CriticalRenewal90DaysRule:
             metric_json={
                 "renewal_count": count,
                 "total_at_risk_cost": float(total_cost),
-                "within_days": self.DAYS_THRESHOLD,
+                "within_days": days_threshold,
             },
             message=(
                 f"{_action_verb(confidence)}: {count} high-criticality contracts "
-                f"renew within {self.DAYS_THRESHOLD} days "
+                f"renew within {days_threshold} days "
                 f"(total: ${total_cost:,.0f})"
             ),
             suggested_action="Prioritise renewal review across all critical contracts",
@@ -397,16 +421,19 @@ class CriticalRenewal90DaysRule:
 # ─── CONCENTRATION rules ───────────────────────────────────────────────────────
 
 class SingleVendorOverexposureRule:
-    """Fires when a single vendor represents >= 30% of total tenant spend."""
+    """Fires when a single vendor represents >= the configured % of total tenant spend."""
     code = "CONCENTRATION_SINGLE_VENDOR"
     insight_type = "CONCENTRATION"
 
-    THRESHOLD_PCT = Decimal("30")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.concentration_single_vendor_pct
         results = []
         for vs in ctx.risk_scores:
-            if vs.spend_pct < self.THRESHOLD_PCT:
+            if vs.spend_pct < threshold:
                 continue
             confidence = min(Decimal("100"), Decimal("40") + vs.spend_pct)
             if confidence < _MIN_CONFIDENCE:
@@ -419,7 +446,7 @@ class SingleVendorOverexposureRule:
                 subscription_ids=[],
                 metric_json={
                     "spend_pct": float(vs.spend_pct),
-                    "threshold_pct": float(self.THRESHOLD_PCT),
+                    "threshold_pct": float(threshold),
                 },
                 message=(
                     f"{_action_verb(confidence)}: {vs.vendor_name} represents "
@@ -435,16 +462,18 @@ class SegmentConcentrationRule:
     code = "CONCENTRATION_SEGMENT"
     insight_type = "CONCENTRATION"
 
-    SAME_SEGMENT_OVERLAP_THRESHOLD = Decimal("55")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
-        # Find segments with more than one high-overlap pair
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.concentration_segment_threshold
         segment_pairs: dict[str, list[OverlapSnapshot]] = {}
         for ov in ctx.overlaps:
             if (
                 ov.segment_match
                 and ov.market_segment
-                and ov.composite_overlap_score >= self.SAME_SEGMENT_OVERLAP_THRESHOLD
+                and ov.composite_overlap_score >= threshold
             ):
                 segment_pairs.setdefault(ov.market_segment, []).append(ov)
 
@@ -482,12 +511,15 @@ class AboveMarketPricingRule:
     code = "PRICING_ABOVE_MARKET"
     insight_type = "PRICING"
 
-    THRESHOLD_PCT = Decimal("10")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.pricing_above_market_pct
         results = []
         for bm in ctx.benchmarks:
-            if bm.benchmark_delta_pct is None or bm.benchmark_delta_pct < self.THRESHOLD_PCT:
+            if bm.benchmark_delta_pct is None or bm.benchmark_delta_pct < threshold:
                 continue
             confidence = min(Decimal("100"), Decimal("40") + bm.benchmark_delta_pct * Decimal("2"))
             if confidence < _MIN_CONFIDENCE:
@@ -513,15 +545,19 @@ class DiscountBelowTypicalRule:
     code = "PRICING_DISCOUNT_BELOW_TYPICAL"
     insight_type = "PRICING"
 
-    # discount_vs_typical_pct < -10 means getting less discount than typical
-    THRESHOLD_PCT = Decimal("-10")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        # pricing_discount_below_pct is stored as a positive number (e.g. 10)
+        # meaning discount is more than 10% below typical → threshold = -10
+        neg_threshold = Decimal("-1") * params.pricing_discount_below_pct
         results = []
         for bm in ctx.benchmarks:
             if bm.discount_vs_typical_pct is None:
                 continue
-            if bm.discount_vs_typical_pct >= self.THRESHOLD_PCT:
+            if bm.discount_vs_typical_pct >= neg_threshold:
                 continue
             shortfall = abs(bm.discount_vs_typical_pct)
             confidence = min(Decimal("100"), Decimal("40") + shortfall * Decimal("2"))
@@ -550,11 +586,14 @@ class UnderutilizedHighCostRule:
     code = "USAGE_UNDERUTILIZED_HIGH_COST"
     insight_type = "USAGE"
 
-    UTIL_THRESHOLD = Decimal("50")
-    # Relative cost threshold: top 25% by cost among all subscriptions
     COST_QUANTILE_THRESHOLD = Decimal("0.75")
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        util_threshold = params.usage_underutil_threshold
         if not ctx.utilisation:
             return []
         costs = sorted(u.annual_cost for u in ctx.utilisation)
@@ -565,13 +604,13 @@ class UnderutilizedHighCostRule:
         for u in ctx.utilisation:
             if u.avg_utilisation_pct is None:
                 continue
-            if u.avg_utilisation_pct >= self.UTIL_THRESHOLD:
+            if u.avg_utilisation_pct >= util_threshold:
                 continue
             if u.annual_cost < high_cost_floor:
                 continue
             confidence = min(
                 Decimal("100"),
-                (self.UTIL_THRESHOLD - u.avg_utilisation_pct) * Decimal("2"),
+                (util_threshold - u.avg_utilisation_pct) * Decimal("2"),
             )
             if confidence < _MIN_CONFIDENCE:
                 continue
@@ -605,7 +644,11 @@ class DormantSubscriptionRule:
     code = "USAGE_DORMANT_SUBSCRIPTION"
     insight_type = "USAGE"
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
         results = []
         for u in ctx.utilisation:
             is_dormant = u.avg_utilisation_pct is None or u.avg_utilisation_pct == 0
@@ -640,12 +683,15 @@ class MissingAttestationRule:
     code = "GOVERNANCE_MISSING_ATTESTATION"
     insight_type = "GOVERNANCE"
 
-    FACTOR_THRESHOLD = Decimal("50")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.governance_attestation_threshold
         results = []
         for vs in ctx.risk_scores:
-            if vs.governance_factor < self.FACTOR_THRESHOLD:
+            if vs.governance_factor < threshold:
                 continue
             confidence = min(Decimal("100"), vs.governance_factor)
             if confidence < _MIN_CONFIDENCE:
@@ -671,14 +717,17 @@ class UnownedContractRule:
     code = "GOVERNANCE_UNOWNED_CONTRACT"
     insight_type = "GOVERNANCE"
 
-    DAYS_THRESHOLD = 180
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        days_threshold = params.governance_unowned_days
         results = []
         for r in ctx.renewals:
             if r.has_owner:
                 continue
-            if r.days_to_expiry is not None and r.days_to_expiry > self.DAYS_THRESHOLD:
+            if r.days_to_expiry is not None and r.days_to_expiry > days_threshold:
                 continue
             confidence = Decimal("55")
             if r.days_to_expiry is not None and r.days_to_expiry <= 90:
@@ -711,14 +760,17 @@ class HighEmbedLowSwitchingAvailabilityRule:
     code = "EMBED_HIGH_LOCK_IN"
     insight_type = "EMBEDDEDNESS"
 
-    EMBED_THRESHOLD = Decimal("8")    # score on 0–12 scale
-    SWITCH_THRESHOLD = Decimal("65")  # 0–100 scale
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        embed_threshold = params.embed_lock_in_score
+        switch_threshold = params.embed_lock_in_switch_difficulty
         at_risk = [
             e for e in ctx.embeddedness
-            if e.embed_score >= self.EMBED_THRESHOLD
-            and e.switching_difficulty >= self.SWITCH_THRESHOLD
+            if e.embed_score >= embed_threshold
+            and e.switching_difficulty >= switch_threshold
         ]
         if not at_risk:
             return []
@@ -738,8 +790,8 @@ class HighEmbedLowSwitchingAvailabilityRule:
             subscription_ids=sub_ids,
             metric_json={
                 "at_risk_count": count,
-                "embed_threshold": float(self.EMBED_THRESHOLD),
-                "switch_threshold": float(self.SWITCH_THRESHOLD),
+                "embed_threshold": float(embed_threshold),
+                "switch_threshold": float(switch_threshold),
             },
             message=(
                 f"{_action_verb(confidence)}: {count} vendor subscription(s) are "
@@ -749,14 +801,18 @@ class HighEmbedLowSwitchingAvailabilityRule:
         )]
 
 
-# ─── Additional rules (to reach ~25) ──────────────────────────────────────────
+# ─── Additional rules ──────────────────────────────────────────────────────────
 
 class HighRiskVendorNoMitigationRule:
-    """Fires when a vendor has a HIGH risk score with no improvement since last score."""
+    """Fires when a vendor has a HIGH risk score."""
     code = "RISK_HIGH_UNMITIGATED"
     insight_type = "RISK"
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
         results = []
         for vs in ctx.risk_scores:
             if vs.risk_level != "HIGH":
@@ -790,7 +846,11 @@ class MultipleHighRiskVendorsRule:
 
     MIN_HIGH_VENDORS = 2
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
         high_risk = [vs for vs in ctx.risk_scores if vs.risk_level == "HIGH"]
         if len(high_risk) <= self.MIN_HIGH_VENDORS:
             return []
@@ -820,10 +880,12 @@ class StrategicLockinRenewalRiskRule:
     code = "RENEWAL_STRATEGIC_LOCKIN"
     insight_type = "RENEWAL"
 
-    DAYS_THRESHOLD = 90
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
-        # Cross-reference: find vendors with high risk scores and imminent renewals
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        days_threshold = params.renewal_strategic_lockin_days
         high_risk_ids = {
             vs.vendor_id for vs in ctx.risk_scores
             if vs.concentration_factor >= Decimal("60") and vs.renewal_factor >= Decimal("30")
@@ -832,7 +894,7 @@ class StrategicLockinRenewalRiskRule:
         for r in ctx.renewals:
             if r.vendor_id not in high_risk_ids:
                 continue
-            if r.days_to_expiry is None or r.days_to_expiry > self.DAYS_THRESHOLD:
+            if r.days_to_expiry is None or r.days_to_expiry > days_threshold:
                 continue
             confidence = min(
                 Decimal("100"),
@@ -865,23 +927,26 @@ class LowUsageHighEmbeddednessRule:
     code = "USAGE_LOW_UTILISATION_HIGH_EMBED"
     insight_type = "USAGE"
 
-    UTIL_THRESHOLD = Decimal("40")
-    EMBED_THRESHOLD = Decimal("7")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        util_threshold = params.usage_low_embed_util_threshold
+        embed_threshold = params.usage_low_embed_score_threshold
         embed_by_sub: dict[UUID, EmbeddednessSnapshot] = {
             e.subscription_id: e for e in ctx.embeddedness
         }
         results = []
         for u in ctx.utilisation:
-            if u.avg_utilisation_pct is None or u.avg_utilisation_pct >= self.UTIL_THRESHOLD:
+            if u.avg_utilisation_pct is None or u.avg_utilisation_pct >= util_threshold:
                 continue
             embed = embed_by_sub.get(u.subscription_id)
-            if embed is None or embed.embed_score < self.EMBED_THRESHOLD:
+            if embed is None or embed.embed_score < embed_threshold:
                 continue
             confidence = min(
                 Decimal("100"),
-                (self.UTIL_THRESHOLD - u.avg_utilisation_pct) + embed.embed_score * Decimal("3"),
+                (util_threshold - u.avg_utilisation_pct) + embed.embed_score * Decimal("3"),
             )
             if confidence < _MIN_CONFIDENCE:
                 continue
@@ -910,7 +975,11 @@ class AllPricingBenchmarksUnknownRule:
     code = "PRICING_NO_BENCHMARK_DATA"
     insight_type = "PRICING"
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
         if not ctx.benchmarks:
             return []
         if all(bm.benchmark_delta_pct is None for bm in ctx.benchmarks):
@@ -931,21 +1000,24 @@ class AllPricingBenchmarksUnknownRule:
         return []
 
 
-# ─── Rules 21–25 (Session 3a) ─────────────────────────────────────────────────
+# ─── Rules 21–25 ──────────────────────────────────────────────────────────────
 
 class RenewalClusterBottleneckRule:
-    """Fires when 3+ renewals fall within the same 30-day window — bandwidth risk."""
+    """Fires when 3+ renewals fall within the same window — bandwidth risk."""
     code = "RENEWAL_CLUSTER_BOTTLENECK"
     insight_type = "RENEWAL"
 
-    WINDOW_DAYS = 30
     MIN_COUNT = 3
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
-        # Only look at renewals within the next WINDOW_DAYS
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        window_days = params.renewal_cluster_window_days
         upcoming = [
             r for r in ctx.renewals
-            if r.days_to_expiry is not None and 0 <= r.days_to_expiry <= self.WINDOW_DAYS
+            if r.days_to_expiry is not None and 0 <= r.days_to_expiry <= window_days
         ]
         if len(upcoming) < self.MIN_COUNT:
             return []
@@ -964,26 +1036,30 @@ class RenewalClusterBottleneckRule:
             subscription_ids=[r.subscription_id for r in upcoming],
             metric_json={
                 "renewal_count": count,
-                "window_days": self.WINDOW_DAYS,
+                "window_days": window_days,
                 "total_at_risk_cost": float(total_cost),
             },
             message=(
                 f"{_action_verb(confidence)}: {count} contracts renew within "
-                f"{self.WINDOW_DAYS} days — procurement bandwidth may be insufficient"
+                f"{window_days} days — procurement bandwidth may be insufficient"
             ),
             suggested_action="Stagger renewal timelines or assign dedicated resource for this cluster",
         )]
 
 
 class SeatInflationRule:
-    """Fires when licensed seats exceed 2× active seats — overpaying for unused capacity."""
+    """Fires when licensed seats exceed the configured multiple of active seats."""
     code = "PRICING_SEAT_INFLATION"
     insight_type = "PRICING"
 
-    INFLATION_RATIO = Decimal("2")
-    MIN_SEAT_DIFF = 5   # avoid noise on tiny seat counts
+    MIN_SEAT_DIFF = 5
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        inflation_ratio = params.seat_inflation_ratio
         results = []
         for u in ctx.utilisation:
             if u.licensed_seats is None or u.active_seats is None:
@@ -991,13 +1067,11 @@ class SeatInflationRule:
             if u.licensed_seats < self.MIN_SEAT_DIFF:
                 continue
             if u.active_seats == 0:
-                # Already caught by DormantSubscriptionRule
                 continue
             ratio = Decimal(u.licensed_seats) / Decimal(u.active_seats)
-            if ratio < self.INFLATION_RATIO:
+            if ratio < inflation_ratio:
                 continue
             unused = u.licensed_seats - u.active_seats
-            # Scale confidence by ratio: 2× → ~55, 3× → ~75, 4× → ~95
             confidence = min(Decimal("100"), Decimal("30") + (ratio - 1) * Decimal("20"))
             if confidence < _MIN_CONFIDENCE:
                 continue
@@ -1029,13 +1103,16 @@ class EmbeddedHighRiskDoubleJeopardyRule:
     code = "EMBED_HIGH_RISK_DOUBLE_JEOPARDY"
     insight_type = "EMBEDDEDNESS"
 
-    EMBED_THRESHOLD = Decimal("7")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        embed_threshold = params.embed_double_jeopardy_score
         high_risk_ids = {vs.vendor_id for vs in ctx.risk_scores if vs.risk_level == "HIGH"}
         high_embed_by_vendor: dict[UUID, list[EmbeddednessSnapshot]] = {}
         for e in ctx.embeddedness:
-            if e.embed_score >= self.EMBED_THRESHOLD and e.vendor_id in high_risk_ids:
+            if e.embed_score >= embed_threshold and e.vendor_id in high_risk_ids:
                 high_embed_by_vendor.setdefault(e.vendor_id, []).append(e)
 
         results = []
@@ -1053,7 +1130,7 @@ class EmbeddedHighRiskDoubleJeopardyRule:
                 subscription_ids=[e.subscription_id for e in entries],
                 metric_json={
                     "embed_score": float(max_score),
-                    "embed_threshold": float(self.EMBED_THRESHOLD),
+                    "embed_threshold": float(embed_threshold),
                     "risk_level": "HIGH",
                 },
                 message=(
@@ -1070,13 +1147,17 @@ class MajorityContractsUnownedRule:
     code = "GOVERNANCE_MAJORITY_UNOWNED"
     insight_type = "GOVERNANCE"
 
-    HORIZON_DAYS = 365
     THRESHOLD_FRACTION = Decimal("0.5")
 
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        horizon_days = params.governance_majority_horizon_days
         in_horizon = [
             r for r in ctx.renewals
-            if r.days_to_expiry is None or r.days_to_expiry <= self.HORIZON_DAYS
+            if r.days_to_expiry is None or r.days_to_expiry <= horizon_days
         ]
         if not in_horizon:
             return []
@@ -1110,16 +1191,19 @@ class MajorityContractsUnownedRule:
 
 
 class CrossSegmentOverlapSprawlRule:
-    """Fires when vendors have significant overlap despite being in different segments — sprawl signal."""
+    """Fires when vendors have significant overlap despite being in different segments."""
     code = "OVERLAP_CROSS_SEGMENT_SPRAWL"
     insight_type = "OVERLAP"
 
-    THRESHOLD = Decimal("45")
-
-    def evaluate(self, ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.overlap_cross_segment_threshold
         cross_segment_pairs = [
             ov for ov in ctx.overlaps
-            if not ov.segment_match and ov.composite_overlap_score >= self.THRESHOLD
+            if not ov.segment_match and ov.composite_overlap_score >= threshold
         ]
         if not cross_segment_pairs:
             return []
@@ -1140,7 +1224,7 @@ class CrossSegmentOverlapSprawlRule:
             metric_json={
                 "cross_segment_pair_count": count,
                 "avg_overlap_pct": float(avg_overlap.quantize(Decimal("0.1"))),
-                "threshold_pct": float(self.THRESHOLD),
+                "threshold_pct": float(threshold),
             },
             message=(
                 f"{_consolidate_verb(confidence)}: {count} cross-segment vendor pair(s) have "
@@ -1153,35 +1237,26 @@ class CrossSegmentOverlapSprawlRule:
 # ─── Registry and runner ───────────────────────────────────────────────────────
 
 _ALL_RULES: list[Rule] = [
-    # Overlap (rules 1–3)
     HighOverlapSameSegmentRule(),
     CrossVendorBenchmarkDuplicationRule(),
     ConsolidationOpportunityRule(),
-    # Renewal (rules 4–7)
     ImminentRenewalNoOwnerRule(),
     AutoRenewalNoticeMissedRule(),
     CriticalRenewal90DaysRule(),
     StrategicLockinRenewalRiskRule(),
-    # Concentration (rules 8–9)
     SingleVendorOverexposureRule(),
     SegmentConcentrationRule(),
-    # Pricing (rules 10–12)
     AboveMarketPricingRule(),
     DiscountBelowTypicalRule(),
     AllPricingBenchmarksUnknownRule(),
-    # Usage (rules 13–15)
     UnderutilizedHighCostRule(),
     DormantSubscriptionRule(),
     LowUsageHighEmbeddednessRule(),
-    # Governance (rules 16–17)
     MissingAttestationRule(),
     UnownedContractRule(),
-    # Embeddedness (rule 18, Session 2c)
     HighEmbedLowSwitchingAvailabilityRule(),
-    # Risk (rules 19–20, Session 2c)
     HighRiskVendorNoMitigationRule(),
     MultipleHighRiskVendorsRule(),
-    # Session 3a additions (rules 21–25)
     EmbeddedHighRiskDoubleJeopardyRule(),
     RenewalClusterBottleneckRule(),
     SeatInflationRule(),
@@ -1192,11 +1267,21 @@ _ALL_RULES: list[Rule] = [
 _SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
 
-def run_all_rules(ctx: TenantAnalyticsContext) -> list[RulePrimitiveResult]:
-    """Execute every registered rule and return results ordered by severity then confidence."""
+def run_all_rules(
+    ctx: TenantAnalyticsContext,
+    params: "InsightRuleParams | None" = None,
+) -> list[RulePrimitiveResult]:
+    """Execute every registered rule and return results ordered by severity then confidence.
+
+    params defaults to InsightRuleParams() (all canonical defaults) when not supplied.
+    Callers should pass tenant-resolved params from tenant_scoring_configs.insight_rule_params.
+    """
+    from app.domains.portfolio_insights.schemas import InsightRuleParams as _IRP
+    resolved_params = params if params is not None else _IRP()
+
     results: list[RulePrimitiveResult] = []
     for rule in _ALL_RULES:
-        results.extend(rule.evaluate(ctx))
+        results.extend(rule.evaluate(ctx, resolved_params))
     results.sort(
         key=lambda r: (_SEVERITY_ORDER.get(r.severity, 99), -r.confidence),
     )

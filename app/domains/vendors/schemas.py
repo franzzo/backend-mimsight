@@ -12,7 +12,6 @@ from app.shared.enums import (
     DatatypeCoverageDepth,
     GeographyCoverageDepth,
     StrategicImportance,
-    SwitchingDifficulty,
     VendorNoteType,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
@@ -46,8 +45,6 @@ class VendorCreate(BaseModel):
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
-    switching_difficulty: SwitchingDifficulty | None = None
-    switching_difficulty_notes: str | None = None
     procurement_negotiation_leverage_notes: str | None = None
     typical_annual_uplift_notes: str | None = None
     parent_vendor_id: UUID | None = None
@@ -78,8 +75,6 @@ class VendorUpdate(BaseModel):
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
-    switching_difficulty: SwitchingDifficulty | None = None
-    switching_difficulty_notes: str | None = None
     procurement_negotiation_leverage_notes: str | None = None
     typical_annual_uplift_notes: str | None = None
     parent_vendor_id: UUID | None = None
@@ -113,8 +108,6 @@ class VendorRead(ReadBaseModel):
     typical_discount_range_high: Decimal | None
     typical_annual_uplift_low: Decimal | None
     typical_annual_uplift_high: Decimal | None
-    switching_difficulty: SwitchingDifficulty | None
-    switching_difficulty_notes: str | None
     procurement_negotiation_leverage_notes: str | None
     typical_annual_uplift_notes: str | None
     parent_vendor_id: UUID | None
@@ -264,7 +257,6 @@ class VendorDetailRead(VendorRead):
     tenant_spend: Decimal | None
     tenant_subscription_count: int | None
     products: list[ProductRead] = []
-    switching_difficulty_conditions: list["SwitchingDifficultyConditionRead"] = []
 
 
 # ─── Vendor Coverage Summary ────────────────────────────────────────────────
@@ -531,35 +523,8 @@ class VendorBulkDeleteResponse(BaseModel):
     failed: list[VendorBulkDeleteFailure]
 
 
-# ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
-
-
-class SwitchingDifficultyConditionCreate(BaseModel):
-    usage_context: str
-    switching_difficulty: SwitchingDifficulty
-    context_notes: str | None = None
-
-
-class SwitchingDifficultyConditionUpdate(BaseModel):
-    usage_context: str | None = None
-    switching_difficulty: SwitchingDifficulty | None = None
-    context_notes: str | None = None
-
-
-class SwitchingDifficultyConditionRead(ReadBaseModel):
-    id: UUID
-    vendor_id: UUID
-    vendor_name: str | None
-    usage_context: str
-    switching_difficulty: SwitchingDifficulty
-    context_notes: str | None
-    created_at: datetime
-    updated_at: datetime
-
-
-# Forward reference resolution: VendorDetailRead references SwitchingDifficultyConditionRead,
-# and ProductRead references ProductDeliveryMethodRead — both defined later in this file.
-# model_rebuild() resolves them after all classes exist.
+# Forward reference resolution: ProductRead references ProductDeliveryMethodRead
+# defined later in this file. model_rebuild() resolves them after all classes exist.
 VendorDetailRead.model_rebuild()
 ProductRead.model_rebuild()
 ProductDetailRead.model_rebuild()
@@ -591,8 +556,6 @@ class VendorProcurementIntelRef(ApiResponseModel):
     typical_discount_range_high: Decimal | None
     typical_annual_uplift_low: Decimal | None
     typical_annual_uplift_high: Decimal | None
-    switching_difficulty: str | None
-    switching_difficulty_notes: str | None
     procurement_negotiation_leverage_notes: str | None
     typical_annual_uplift_notes: str | None
     parent_vendor_id: UUID | None

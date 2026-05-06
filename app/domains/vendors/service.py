@@ -1,4 +1,4 @@
-"""Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore, VendorSwitchingDifficultyCondition."""
+"""Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -27,7 +27,6 @@ from app.domains.taxonomy.models import (
     TaxonomyUsageContext,
     TaxonomyCategory,
 )
-from app.shared.enums import SwitchingDifficulty
 from app.domains.vendors.models import (
     ProductCapability,
     ProductCommodityCoverage,
@@ -40,7 +39,6 @@ from app.domains.vendors.models import (
     VendorProduct,
     VendorRelationshipScore,
     VendorSecondarySegment,
-    VendorSwitchingDifficultyCondition,
 )
 from app.domains.vendors.schemas import (
     CommodityCoverageCreate,
@@ -60,9 +58,6 @@ from app.domains.vendors.schemas import (
     RelationshipTrendRead,
     SegmentOverlapMatrix,
     SegmentOverlapRow,
-    SwitchingDifficultyConditionCreate,
-    SwitchingDifficultyConditionUpdate,
-    SwitchingDifficultyConditionRead,
     TenantVendorNoteCreate,
     TenantVendorNoteRead,
     VendorContactCreate,
@@ -128,14 +123,13 @@ async def list_vendors(
     primary_segment: str | None = None,
     primary_region: str | None = None,
     market_sector: str | None = None,
-    switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
 ) -> tuple[list[VendorListItemRead], int]:
     rows, total = await repo.list_vendors(
         session, tenant_id=tenant_id, limit=limit, offset=offset, search=search,
         vendor_type=vendor_type, primary_segment=primary_segment,
         primary_region=primary_region, market_sector=market_sector,
-        switching_difficulty=switching_difficulty, commodity_id=commodity_id,
+        commodity_id=commodity_id,
     )
     items = [
         VendorListItemRead(
@@ -159,7 +153,6 @@ async def list_portfolio_vendors(
     primary_segment: str | None = None,
     primary_region: str | None = None,
     market_sector: str | None = None,
-    switching_difficulty: SwitchingDifficulty | None = None,
     commodity_id: UUID | None = None,
 ) -> tuple[list[VendorPortfolioItemRead], int]:
     """Return vendors the tenant actively subscribes to.
@@ -176,7 +169,6 @@ async def list_portfolio_vendors(
         primary_segment=primary_segment,
         primary_region=primary_region,
         market_sector=market_sector,
-        switching_difficulty=switching_difficulty,
         commodity_id=commodity_id,
     )
     # Compute tenant total spend as sum of all portfolio vendor spends (denominator for share %)
@@ -480,6 +472,7 @@ async def update_product(
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyCriticality, data.product_criticality, "product_criticality"
         )
+    criticality_changed = "product_criticality" in updates
     product = await repo.update_product(session, product, updates)
     await write_audit_log(
         session,
@@ -491,6 +484,9 @@ async def update_product(
         old_values=old,
         new_values=model_to_dict(product),
     )
+    # Criticality is a scoring input — recompute all tenants subscribed to this vendor
+    if criticality_changed:
+        await _enqueue_recompute_for_vendor_all_tenants(session, product.vendor_id)
     return product
 
 
@@ -1199,116 +1195,6 @@ async def get_relationship_summary(
     )
 
 
-# ─── VendorSwitchingDifficultyCondition (Gap 5) ──────────────────────────────
-
-
-async def list_switching_conditions(
-    session: AsyncSession,
-    vendor_id: UUID,
-    current_user: CurrentUser,
-) -> list[VendorSwitchingDifficultyCondition]:
-    await get_vendor(session, vendor_id)
-    return await repo.list_switching_conditions(session, vendor_id)
-
-
-async def get_switching_condition(
-    session: AsyncSession,
-    condition_id: UUID,
-) -> VendorSwitchingDifficultyCondition:
-    condition = await repo.get_switching_condition_by_id(session, condition_id)
-    if not condition:
-        raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
-    return condition
-
-
-async def create_switching_condition(
-    session: AsyncSession,
-    vendor_id: UUID,
-    data: SwitchingDifficultyConditionCreate,
-    current_user: CurrentUser,
-) -> VendorSwitchingDifficultyCondition:
-    # PLATFORM_ADMIN guard — first check, before any DB work
-    if current_user.role_name != "PLATFORM_ADMIN":
-        raise BusinessRuleViolation(
-            "PERMISSION_DENIED",
-            "Creating switching difficulty conditions requires PLATFORM_ADMIN role",
-        )
-    await get_vendor(session, vendor_id)
-    await taxonomy_service.validate_taxonomy_code(
-        session, TaxonomyUsageContext, data.usage_context, "usage_context"
-    )
-    # Application-level uniqueness guard alongside the DB partial index
-    existing = await repo.list_switching_conditions(session, vendor_id)
-    for cond in existing:
-        if cond.usage_context == data.usage_context:
-            raise BusinessRuleViolation(
-                "CONDITION-DUP",
-                f"A condition for usage_context '{data.usage_context}' already exists for this vendor",
-            )
-    condition = VendorSwitchingDifficultyCondition(
-        vendor_id=vendor_id,
-        usage_context=data.usage_context,
-        switching_difficulty=data.switching_difficulty,
-        context_notes=data.context_notes,
-        created_by=current_user.user_id,
-        updated_by=current_user.user_id,
-    )
-    condition = await repo.create_switching_condition(session, condition)
-    # NOTE: write_audit_log omitted — platform-scoped (PLATFORM_ADMIN only).
-    # Deferred to platform_audit_logs (no tenant_id to record here).
-    return condition
-
-
-async def update_switching_condition(
-    session: AsyncSession,
-    vendor_id: UUID,
-    condition_id: UUID,
-    data: SwitchingDifficultyConditionUpdate,
-    current_user: CurrentUser,
-) -> VendorSwitchingDifficultyCondition:
-    # PLATFORM_ADMIN guard — first check, before any DB work
-    if current_user.role_name != "PLATFORM_ADMIN":
-        raise BusinessRuleViolation(
-            "PERMISSION_DENIED",
-            "Updating switching difficulty conditions requires PLATFORM_ADMIN role",
-        )
-    condition = await get_switching_condition(session, condition_id)
-    if condition.vendor_id != vendor_id:
-        raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
-    updates = data.model_dump(exclude_unset=True)
-    if not updates:
-        return condition
-    if data.usage_context is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyUsageContext, data.usage_context, "usage_context"
-        )
-    updates["updated_by"] = current_user.user_id
-    condition = await repo.update_switching_condition(session, condition, updates)
-    # NOTE: write_audit_log omitted — platform-scoped (PLATFORM_ADMIN only).
-    # Deferred to platform_audit_logs (no tenant_id to record here).
-    return condition
-
-
-async def delete_switching_condition(
-    session: AsyncSession,
-    vendor_id: UUID,
-    condition_id: UUID,
-    current_user: CurrentUser,
-) -> None:
-    # PLATFORM_ADMIN guard — first check, before any DB work
-    if current_user.role_name != "PLATFORM_ADMIN":
-        raise BusinessRuleViolation(
-            "PERMISSION_DENIED",
-            "Deleting switching difficulty conditions requires PLATFORM_ADMIN role",
-        )
-    condition = await get_switching_condition(session, condition_id)
-    if condition.vendor_id != vendor_id:
-        raise EntityNotFound("VendorSwitchingDifficultyCondition", condition_id)
-    await repo.soft_delete_switching_condition(session, condition)
-    # NOTE: write_audit_log omitted — platform-scoped (PLATFORM_ADMIN only).
-    # Deferred to platform_audit_logs (no tenant_id to record here).
-
-
 # === Cross-Domain Service API ===
 # These functions are the public API for consumer domains. They return Pydantic
 # DTOs (never ORM model instances). Other domains call these instead of importing
@@ -1346,8 +1232,6 @@ async def get_vendor_procurement_intel(
         typical_discount_range_high=vendor.typical_discount_range_high,
         typical_annual_uplift_low=vendor.typical_annual_uplift_low,
         typical_annual_uplift_high=vendor.typical_annual_uplift_high,
-        switching_difficulty=vendor.switching_difficulty.value if vendor.switching_difficulty else None,
-        switching_difficulty_notes=vendor.switching_difficulty_notes,
         procurement_negotiation_leverage_notes=vendor.procurement_negotiation_leverage_notes,
         typical_annual_uplift_notes=vendor.typical_annual_uplift_notes,
         parent_vendor_id=vendor.parent_vendor_id,
@@ -1410,14 +1294,6 @@ async def get_latest_vendor_relationship_score(
     )
 
 
-async def get_vendor_switching_conditions(
-    session: AsyncSession, vendor_id: UUID
-) -> list[SwitchingDifficultyConditionRead]:
-    """Return switching difficulty conditions for a vendor. Cross-domain API."""
-    conditions = await repo.list_switching_conditions(session, vendor_id)
-    return [SwitchingDifficultyConditionRead.model_validate(c) for c in conditions]
-
-
 async def get_product_criticality(
     session: AsyncSession, product_id: UUID
 ) -> str | None:
@@ -1426,4 +1302,47 @@ async def get_product_criticality(
     if not product:
         return None
     return product.product_criticality
+
+
+async def _enqueue_recompute_for_vendor_all_tenants(
+    session: AsyncSession,
+    vendor_id: UUID,
+) -> None:
+    """Fire-and-forget: enqueue recompute_vendor_risk_task for every tenant subscribed to vendor.
+
+    Called when a scoring-relevant vendor/product field changes (e.g. product_criticality).
+    Errors are swallowed — the nightly 02:00 UTC job covers the change anyway.
+    """
+    from sqlalchemy import text
+    rows = await session.execute(
+        text("""
+            SELECT DISTINCT c.tenant_id
+            FROM contracts c
+            JOIN subscriptions s ON s.contract_id = c.contract_id
+            WHERE c.vendor_id = CAST(:vid AS uuid)
+              AND c.deleted_at IS NULL
+              AND s.deleted_at IS NULL
+        """).bindparams(vid=str(vendor_id))
+    )
+    tenant_ids = [str(r["tenant_id"]) for r in rows.mappings()]
+    if not tenant_ids:
+        return
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            for tid in tenant_ids:
+                await pool.enqueue_job(
+                    "recompute_vendor_risk_task", tid, str(vendor_id),
+                    _queue_name="default",
+                )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue recompute after product update (vendor=%s): %s",
+            vendor_id, exc,
+        )
 

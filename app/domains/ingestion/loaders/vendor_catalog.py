@@ -18,7 +18,7 @@ from app.domains.ingestion.row_models.vendor_catalog import ValidatedVendorCatal
 from sqlalchemy import delete
 
 from app.domains.vendors.models import Vendor, VendorSecondarySegment
-from app.shared.enums import IngestionMode, SwitchingDifficulty
+from app.shared.enums import IngestionMode
 
 
 async def load_vendor_catalog(
@@ -91,11 +91,6 @@ async def load_vendor_catalog(
                 typical_discount_range_high=row.typical_discount_range_high,
                 typical_annual_uplift_low=row.typical_annual_uplift_low,
                 typical_annual_uplift_high=row.typical_annual_uplift_high,
-                switching_difficulty=(
-                    SwitchingDifficulty(row.switching_difficulty)
-                    if row.switching_difficulty else None
-                ),
-                switching_difficulty_notes=row.switching_difficulty_notes,
                 procurement_negotiation_leverage_notes=row.procurement_negotiation_leverage_notes,
                 typical_annual_uplift_notes=row.typical_annual_uplift_notes,
                 parent_vendor_id=row.parent_vendor_id,
@@ -177,10 +172,6 @@ async def load_vendor_catalog(
                 update["typical_annual_uplift_low"] = row.typical_annual_uplift_low
             if row.typical_annual_uplift_high is not None:
                 update["typical_annual_uplift_high"] = row.typical_annual_uplift_high
-            if row.switching_difficulty is not None:
-                update["switching_difficulty"] = SwitchingDifficulty(row.switching_difficulty)
-            if row.switching_difficulty_notes is not None:
-                update["switching_difficulty_notes"] = row.switching_difficulty_notes
             if row.procurement_negotiation_leverage_notes is not None:
                 update["procurement_negotiation_leverage_notes"] = row.procurement_negotiation_leverage_notes
             if row.typical_annual_uplift_notes is not None:

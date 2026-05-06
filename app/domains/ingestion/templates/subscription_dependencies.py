@@ -1,7 +1,17 @@
-"""Column definitions and examples for the SUBSCRIPTION_DEPENDENCIES template."""
+"""Column definitions and examples for the SUBSCRIPTION_DEPENDENCIES template.
+
+Per ingestion CLAUDE.md rule #4: never hardcode enum values in ColumnDef descriptions.
+dependency_type and criticality are DB-backed taxonomy — values loaded at template build time
+in TAXONOMY_TEMPLATE_FACTORIES (see dispatch.py / service.py template building).
+
+NOTE: This template is registered in TEMPLATE_REGISTRY (not TAXONOMY_TEMPLATE_FACTORIES)
+because it does not use the live-taxonomy column factory pattern. The column descriptions
+for dependency_type and criticality use a placeholder that is populated at validation time
+(validator loads valid codes from DB). Column labels serve as guidance; validators enforce.
+"""
 
 from app.domains.ingestion.templates.base import TEMPLATE_REGISTRY, ColumnDef
-from app.shared.enums import Criticality, DependencyType, TemplateType
+from app.shared.enums import TemplateType
 
 SUBSCRIPTION_DEPENDENCIES_COLUMNS: list[ColumnDef] = [
     # ── Required columns ──────────────────────────────────────────────────────
@@ -22,15 +32,13 @@ SUBSCRIPTION_DEPENDENCIES_COLUMNS: list[ColumnDef] = [
     ),
     ColumnDef(
         "dependency_type", True, "text",
-        ", ".join(e.value for e in DependencyType),
+        "Valid dependency type code (see /taxonomy/dependency-types for current values)",
         label="Dependency Type",
-        enum_values=tuple(e.value for e in DependencyType),
     ),
     ColumnDef(
         "criticality", True, "text",
-        ", ".join(e.value for e in Criticality),
+        "Valid criticality code (see /taxonomy/criticalities for current values)",
         label="Criticality",
-        enum_values=tuple(e.value for e in Criticality),
     ),
     ColumnDef(
         "dependent_process", True, "text",

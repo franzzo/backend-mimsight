@@ -14,7 +14,6 @@ from app.shared.enums import (
     PlaybookInstanceStatus,
     PlaybookScenarioType,
     StepOutcomeRating,
-    SwitchingDifficulty,
 )
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
@@ -65,14 +64,6 @@ class NegotiationPlaybookRead(ReadBaseModel):
     updated_at: datetime
 
 
-class VendorSwitchingConditionRef(ApiResponseModel):
-    """Switching difficulty condition reference for playbook detail."""
-    id: UUID
-    usage_context: str
-    switching_difficulty: SwitchingDifficulty
-    context_notes: str | None
-
-
 class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
     """Playbook with embedded vendor procurement and market intelligence."""
     # Procurement intel
@@ -85,9 +76,6 @@ class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
     key_strengths: str | None = None
     key_limitations: str | None = None
     market_positioning: str | None = None
-    # Switching intel
-    switching_difficulty: SwitchingDifficulty | None = None
-    switching_difficulty_conditions: list[VendorSwitchingConditionRef] = []
 
 
 # ─── NegotiationEvent ────────────────────────────────────────────────────────
@@ -215,6 +203,10 @@ class BatnaScoreRead(ApiResponseModel):
     has_high_dependency: bool
     avg_utilisation_pct: float | None
     rationale: str
+    # Vendor risk score context (Phase 4)
+    vendor_quadrant: str | None = None
+    vendor_business_criticality: Decimal | None = None
+    vendor_final_risk_score: Decimal | None = None
 
 
 class LeverageTacticStat(ApiResponseModel):

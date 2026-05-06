@@ -6,7 +6,7 @@ shared table. Loading requires PLATFORM_ADMIN role.
 """
 
 from app.domains.ingestion.templates.base import TAXONOMY_TEMPLATE_FACTORIES, ColumnDef
-from app.shared.enums import SwitchingDifficulty, TemplateType
+from app.shared.enums import TemplateType
 
 
 def _build_vendor_catalog_columns(
@@ -18,8 +18,6 @@ def _build_vendor_catalog_columns(
     market_sectors = valid_taxonomy.get("market_sectors", [])
     regions = valid_taxonomy.get("regions", [])
     pricing_models = valid_taxonomy.get("pricing_models", [])
-    switching_difficulty_values = [e.value for e in SwitchingDifficulty]
-
     return [
         # ── Identity & Classification ────────────────────────────────────────────
         ColumnDef(
@@ -175,17 +173,6 @@ def _build_vendor_catalog_columns(
             label="Typical Annual Uplift High (%)",
         ),
         ColumnDef(
-            "switching_difficulty", False, "text",
-            ", ".join(switching_difficulty_values),
-            label="Switching Difficulty",
-            enum_values=tuple(switching_difficulty_values),
-        ),
-        ColumnDef(
-            "switching_difficulty_notes", False, "text",
-            "Explanation of what drives switching difficulty for this vendor",
-            label="Switching Difficulty Notes",
-        ),
-        ColumnDef(
             "procurement_negotiation_leverage_notes", False, "text",
             "Negotiation and procurement leverage notes (e.g. alternatives, multi-year commitment, bundling tactics)",
             label="Procurement & Negotiation Leverage Notes",
@@ -223,8 +210,6 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "typical_discount_range_high": "15.00",
         "typical_annual_uplift_low": "3.00",
         "typical_annual_uplift_high": "7.00",
-        "switching_difficulty": "HIGH",
-        "switching_difficulty_notes": "Prices embedded in physical contracts; switching requires renegotiating counterparty agreements",
         "procurement_negotiation_leverage_notes": "Alternative: ICIS for petrochemicals; Platts overlap in crude. Multi-year deal with bundled datasets reduces per-dataset cost by ~12%",
         "typical_annual_uplift_notes": "",
         "parent_vendor_name": "",
@@ -249,8 +234,6 @@ VENDOR_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "typical_discount_range_high": "10.00",
         "typical_annual_uplift_low": "4.00",
         "typical_annual_uplift_high": "8.00",
-        "switching_difficulty": "VERY_HIGH",
-        "switching_difficulty_notes": "Terminal deeply embedded in trading workflows and risk systems",
         "procurement_negotiation_leverage_notes": "Seat reduction and API substitution are primary levers. Enterprise licensing available for >50 seats; negotiate at group level",
         "typical_annual_uplift_notes": "",
         "parent_vendor_name": "",

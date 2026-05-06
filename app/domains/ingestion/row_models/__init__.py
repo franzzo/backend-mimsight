@@ -12,7 +12,6 @@ from app.domains.ingestion.row_models.contract_enrichment import ValidatedContra
 from app.domains.ingestion.row_models.subscription_dependencies import ValidatedSubscriptionDependencyRow
 from app.domains.ingestion.row_models.vendor_catalog import ValidatedVendorCatalogRow
 from app.domains.ingestion.row_models.product_catalog import ValidatedProductCatalogRow
-from app.domains.ingestion.row_models.vendor_switching_conditions import ValidatedVendorSwitchingConditionRow
 from app.domains.ingestion.row_models.product_coverage import ValidatedProductCoverageRow
 from app.domains.ingestion.row_models.product_capabilities import ValidatedProductCapabilityRow
 from app.domains.ingestion.row_models.product_delivery_methods import ValidatedProductDeliveryMethodRow
@@ -30,7 +29,6 @@ __all__ = [
     "ValidatedSubscriptionDependencyRow",
     "ValidatedVendorCatalogRow",
     "ValidatedProductCatalogRow",
-    "ValidatedVendorSwitchingConditionRow",
     "ValidatedProductCoverageRow",
     "ValidatedProductCapabilityRow",
     "ValidatedProductDeliveryMethodRow",

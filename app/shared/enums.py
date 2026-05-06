@@ -29,17 +29,6 @@ class BusinessUnitType(str, enum.Enum):
     DESK = "DESK"
 
 
-# ─── Vendor ──────────────────────────────────────────────────────────────────
-
-class SwitchingDifficulty(str, enum.Enum):
-    LOW = "LOW"
-    LOW_MEDIUM = "LOW_MEDIUM"
-    MEDIUM = "MEDIUM"
-    MEDIUM_HIGH = "MEDIUM_HIGH"
-    HIGH = "HIGH"
-    VERY_HIGH = "VERY_HIGH"
-
-
 # ─── Product Coverage ────────────────────────────────────────────────────────
 
 class CommodityCoverageDepth(str, enum.Enum):
@@ -503,25 +492,6 @@ class DepthComparison(str, enum.Enum):
     NOT_COMPARABLE = "NOT_COMPARABLE"
 
 
-# ─── Subscription Dependency (Phase 4) ──────────────────────────────────────
-
-class DependencyType(str, enum.Enum):
-    """Subscription dependency type."""
-    PRICING_BENCHMARK = "PRICING_BENCHMARK"
-    REGULATORY_REQUIREMENT = "REGULATORY_REQUIREMENT"
-    TRADING_WORKFLOW = "TRADING_WORKFLOW"
-    RISK_MODEL_INPUT = "RISK_MODEL_INPUT"
-    REPORTING_REQUIREMENT = "REPORTING_REQUIREMENT"
-    CLIENT_DELIVERABLE = "CLIENT_DELIVERABLE"
-    VALUATION_SOURCE = "VALUATION_SOURCE"
-    AUDIT_REQUIREMENT = "AUDIT_REQUIREMENT"
-
-
-class Criticality(str, enum.Enum):
-    """Dependency criticality level."""
-    MISSION_CRITICAL = "MISSION_CRITICAL"
-    IMPORTANT = "IMPORTANT"
-    NICE_TO_HAVE = "NICE_TO_HAVE"
 
 
 # ─── Budget & Forecast (Phase 6) ─────────────────────────────────────────────
