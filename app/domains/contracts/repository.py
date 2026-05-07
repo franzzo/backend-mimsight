@@ -25,6 +25,7 @@ from app.domains.contracts.models import (
 from app.domains.contracts.schemas import BUAllocationMatrixRead
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
+from app.domains.taxonomy.models import TaxonomyCriticality  # cross-domain JOIN dependency
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCommodityCoverage,
     Vendor,
@@ -293,13 +294,39 @@ async def get_subscription_cross_domain_names(
     """Return cross-domain name fields for a subscription via explicit JOINs.
 
     vendor_id is now a real column on Subscription — not fetched here.
-    Returns: vendor_name, product_name, business_unit_name.
+    Returns: vendor_name, product_name, business_unit_name, highest_criticality.
+
+    highest_criticality uses a two-tier resolution:
+      Tier 1 (tenant override): subscription.criticality_override if explicitly set.
+      Tier 2 (platform default): the dependency criticality with the lowest
+        display_order in taxonomy_criticalities — fully taxonomy-driven, never hardcoded.
+    COALESCE(criticality_override, platform_default) ensures tenant always wins.
     """
+    platform_criticality_subq = (
+        select(SubscriptionDependency.criticality)
+        .join(
+            TaxonomyCriticality,
+            TaxonomyCriticality.code == SubscriptionDependency.criticality,
+        )
+        .where(
+            SubscriptionDependency.subscription_id == subscription_id,
+            SubscriptionDependency.deleted_at.is_(None),
+            TaxonomyCriticality.deleted_at.is_(None),
+        )
+        .order_by(TaxonomyCriticality.display_order.asc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
     result = await session.execute(
         select(
             Vendor.vendor_name,
             VendorProduct.product_name,
             BusinessUnit.unit_name,
+            func.coalesce(
+                Subscription.criticality_override,
+                platform_criticality_subq,
+            ).label("highest_criticality"),
         )
         .select_from(Subscription)
         .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
@@ -309,11 +336,17 @@ async def get_subscription_cross_domain_names(
     )
     row = result.one_or_none()
     if row is None:
-        return {"vendor_name": None, "product_name": None, "business_unit_name": None}
+        return {
+            "vendor_name": None,
+            "product_name": None,
+            "business_unit_name": None,
+            "highest_criticality": None,
+        }
     return {
         "vendor_name": row[0],
         "product_name": row[1],
         "business_unit_name": row[2],
+        "highest_criticality": row[3],
     }
 
 

@@ -78,7 +78,8 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
     """Build SubscriptionRead from ORM Subscription with cross-domain JOIN data.
 
     vendor_id is a real column on Subscription — taken directly from the ORM object.
-    vendor_name, product_name, business_unit_name come from explicit JOINs.
+    vendor_name, product_name, business_unit_name, highest_criticality all come
+    from explicit JOINs in get_subscription_cross_domain_names.
     """
     cross = await repo.get_subscription_cross_domain_names(session, sub.subscription_id)
     return SubscriptionRead.model_validate(
@@ -87,6 +88,7 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
             "vendor_name": cross["vendor_name"],
             "product_name": cross["product_name"],
             "business_unit_name": cross["business_unit_name"],
+            "highest_criticality": cross["highest_criticality"],
         }
     )
 

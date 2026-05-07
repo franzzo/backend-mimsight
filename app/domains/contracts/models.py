@@ -204,19 +204,6 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
         lazy="selectin",
     )
 
-    _CRITICALITY_ORDER = ["MISSION_CRITICAL", "IMPORTANT", "NICE_TO_HAVE"]
-
-    @hybrid_property
-    def highest_criticality(self) -> str | None:
-        """Highest dependency criticality across all dependencies for this subscription."""
-        if not self.dependencies:
-            return None
-        dep_levels = {d.criticality for d in self.dependencies}
-        for level in self._CRITICALITY_ORDER:
-            if level in dep_levels:
-                return level
-        return None
-
     @hybrid_property
     def contract_reference(self) -> str | None:
         """Denormalized contract reference via contract relationship (same-domain)."""
