@@ -66,7 +66,7 @@ async def startup(ctx: dict) -> None:
 
     # Shared engine — pool_size=20, max_overflow=40 → up to 60 concurrent DB connections per worker
     ctx["db_engine"] = create_async_engine(
-        settings.database_url,
+        settings.async_database_url,
         pool_size=20,
         max_overflow=40,
         pool_pre_ping=True,      # drop stale connections silently
