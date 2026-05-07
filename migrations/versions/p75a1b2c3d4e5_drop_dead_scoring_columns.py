@@ -26,8 +26,10 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.drop_column("taxonomy_criticalities", "bc_score")
-    op.drop_column("taxonomy_embeddedness_indicators", "additive_score")
+    # bc_score and additive_score were legacy columns not captured in any prior migration;
+    # if_exists=True makes this safe on both fresh installs and existing DBs that have them.
+    op.drop_column("taxonomy_criticalities", "bc_score", if_exists=True)
+    op.drop_column("taxonomy_embeddedness_indicators", "additive_score", if_exists=True)
     op.drop_column("taxonomy_embeddedness_indicators", "numeric_value")
 
 

@@ -115,6 +115,7 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "product_description": "Daily crude oil price assessments covering global benchmark grades",
         "target_user_group": "Crude Traders, Procurement, Risk",
         "product_criticality": "CONTRACT_BENCHMARK",
+        "product_subsegment": "CRUDE_OIL",
         "is_active": "TRUE",
     },
     {
@@ -129,6 +130,7 @@ PRODUCT_CATALOG_EXAMPLES: list[dict[str, str]] = [
         "product_description": "All-in-one terminal for financial data, news, analytics and messaging",
         "target_user_group": "Traders, Portfolio Managers, Risk Managers",
         "product_criticality": "OPERATIONAL_SIGNAL",
+        "product_subsegment": "CROSS_ASSET",
         "is_active": "TRUE",
     },
 ]
