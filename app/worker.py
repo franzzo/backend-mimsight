@@ -28,7 +28,8 @@ from uuid import UUID
 
 from arq import cron
 from arq.connections import RedisSettings
-from sqlalchemy import select, text, update
+from sqlalchemy import bindparam, select, text, update
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
@@ -456,7 +457,7 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
         async with AsyncSession(ctx["db_engine"]) as session:
             row = await session.execute(
                 text("SELECT tenant_id FROM data_ingestion_batches WHERE batch_id = :bid")
-                .bindparams(bid=str(batch_uuid))
+                .bindparams(bindparam("bid", value=batch_uuid, type_=PGUUID(as_uuid=True)))
             )
             r = row.fetchone()
             if not r:
@@ -524,8 +525,10 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
                     SET status = 'FAILED', completed_at = now(),
                         job_error = :msg
                     WHERE batch_id = :bid
-                """),
-                {"msg": f"Validation failed: {type(e).__name__}", "bid": str(batch_id)},
+                """).bindparams(
+                    bindparam("bid", value=UUID(batch_id), type_=PGUUID(as_uuid=True)),
+                    bindparam("msg", value=f"Validation failed: {type(e).__name__}"),
+                ),
             )
             await err_session.commit()
         logger.exception("run_ingestion_validation failed", extra={"batch_id": batch_id})
@@ -654,8 +657,10 @@ async def run_ingestion_load(
                     UPDATE data_ingestion_batches
                     SET status = 'FAILED', completed_at = now(), job_error = :msg
                     WHERE batch_id = :bid
-                """),
-                {"msg": f"Load failed: {type(e).__name__}", "bid": str(batch_id)},
+                """).bindparams(
+                    bindparam("bid", value=UUID(batch_id), type_=PGUUID(as_uuid=True)),
+                    bindparam("msg", value=f"Load failed: {type(e).__name__}"),
+                ),
             )
             await err_session.commit()
         logger.exception("run_ingestion_load failed", extra={"batch_id": batch_id})
