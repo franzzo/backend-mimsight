@@ -135,7 +135,7 @@ async def dispatch_tenant_jobs(ctx: dict) -> dict:
     engine = ctx["db_engine"]
     now = datetime.now(timezone.utc)
 
-    async with AsyncSession(engine) as session:
+    async with ctx["db_session"]() as session:
         result = await session.execute(
             text("""
                 SELECT job_id, task_name, tenant_id, priority_queue, cron_expression

@@ -23,7 +23,7 @@ Fan-out fix (Pattern 1):
 
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession  # noqa: F401 — type hint on _tenant_session return
 
 from app.core.job_utils import (
     compute_retry_delay,
@@ -40,7 +40,7 @@ logger = get_logger(__name__)
 
 async def _tenant_session(ctx: dict, tenant_id: UUID) -> AsyncSession:
     from app.core.database import get_tenant_session
-    session = AsyncSession(ctx["db_engine"])
+    session = ctx["db_session"]()
     await get_tenant_session(tenant_id, session)
     return session
 

@@ -421,7 +421,7 @@ async def list_overlaps_read(
 ) -> "tuple[list[OverlapRead], int]":
     """Return enriched OverlapRead objects — ORM must not cross the service boundary."""
     from sqlalchemy import select as _select
-    from app.domains.vendors.models import VendorProduct, Vendor
+    from app.domains.vendors.models import VendorProduct, Vendor  # cross-domain JOIN dependency
 
     items, total = await list_overlaps(session, **kwargs)
     if not items:
@@ -602,7 +602,7 @@ async def exclude_overlap(
     R-OVL-04: PROCUREMENT_MANAGER+ can exclude pairs with mandatory justification.
     """
     from sqlalchemy import select as _select
-    from app.domains.vendors.models import VendorProduct, Vendor
+    from app.domains.vendors.models import VendorProduct, Vendor  # cross-domain JOIN dependency
 
     overlap = await get_overlap(session, overlap_id)
     old = model_to_dict(overlap)

@@ -324,4 +324,5 @@ class InstantiatedPlaybookStep(TimestampMixin, Base):
 
     instantiated_playbook: Mapped["InstantiatedPlaybook"] = relationship(
         back_populates="steps",
+        lazy="selectin",
     )

@@ -16,7 +16,14 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+
+def _make_session(engine: AsyncEngine) -> AsyncSession:
+    """Create a session with expire_on_commit=False — matches the main app's
+    async_session_factory (database.py). Bare AsyncSession(engine) defaults to
+    expire_on_commit=True which causes MissingGreenlet after any commit."""
+    return async_sessionmaker(engine, expire_on_commit=False)()
 
 
 # ─── Pattern 2: Priority queue routing ────────────────────────────────────────
@@ -36,7 +43,7 @@ def queue_for_tier(subscription_tier: str) -> str:
 
 async def get_tenant_queue(engine: AsyncEngine, tenant_id: UUID) -> str:
     """Lookup a tenant's priority queue from the DB."""
-    async with AsyncSession(engine) as session:
+    async with _make_session(engine) as session:
         row = await session.execute(
             text(
                 "SELECT subscription_tier FROM tenants "
@@ -141,7 +148,7 @@ async def start_job_run(
     Concurrent duplicate starts are safe: the second caller finds status=RUNNING
     on the existing row and proceeds — only SUCCESS blocks re-execution.
     """
-    async with AsyncSession(engine) as session:
+    async with _make_session(engine) as session:
         already_ok = await session.scalar(
             text(
                 "SELECT 1 FROM job_runs "
@@ -178,7 +185,7 @@ async def finish_job_run(
     """Update the RUNNING job_run row to SUCCESS or ERROR with outcome data."""
     status = "SUCCESS" if success else "ERROR"
     result_json = json.dumps(result) if result else None
-    async with AsyncSession(engine) as session:
+    async with _make_session(engine) as session:
         await session.execute(
             text("""
                 UPDATE job_runs
@@ -205,7 +212,7 @@ async def get_job_runs_for_tenant(
     limit: int = 50,
 ) -> list[dict]:
     """Return recent job runs for a tenant — used by the admin observability endpoint."""
-    async with AsyncSession(engine) as session:
+    async with _make_session(engine) as session:
         rows = await session.execute(
             text("""
                 SELECT run_id, job_key, task_name, status, attempt,
@@ -221,7 +228,7 @@ async def get_job_runs_for_tenant(
 
 async def get_all_active_tenant_ids(engine: AsyncEngine) -> list[UUID]:
     """Fetch all ACTIVE non-deleted tenant IDs — used by nightly dispatchers."""
-    async with AsyncSession(engine) as session:
+    async with _make_session(engine) as session:
         result = await session.execute(
             text(
                 "SELECT tenant_id FROM tenants "
