@@ -16,9 +16,11 @@ Behaviour:
   - APP_ENV guard prevents accidental execution in production.
 """
 
+import hashlib
 import json
 import os
 import sys
+import uuid
 
 from sqlalchemy import create_engine, text
 
@@ -35,9 +37,18 @@ if not DATABASE_URL:
 
 
 # ── Deterministic UUID helper ─────────────────────────────────────────────────
+# Private namespace for this application's seed data — fixed, never changed.
+_SEED_NS = uuid.UUID("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+
+
 def _uid(domain: int, seq: int) -> str:
-    """Deterministic seed UUID — 'ce' prefix guarantees no collision with ingestion UUIDs."""
-    return f"ce{domain:06d}-0000-0000-0000-{seq:012d}"
+    """Deterministic, RFC 4122-compliant seed UUID via UUID v5 (namespace + name → SHA-1).
+
+    UUID v5 is the RFC 4122 standard mechanism for deterministic UUIDs.  Same
+    inputs always produce the same output; the private namespace guarantees no
+    collision with ingestion-generated (uuid4) or platform-bootstrap UUIDs.
+    """
+    return str(uuid.uuid5(_SEED_NS, f"{domain}:{seq}"))
 
 
 # ── GETC tenant ───────────────────────────────────────────────────────────────
@@ -226,14 +237,24 @@ def _wipe(conn, products: dict[str, str]) -> None:
     Delete all GETC transactional data in FK-safe order (leaf tables first).
     Includes the GETC tenant entity itself, users, and business units.
     Does NOT touch Alembic bootstrap rows or the ingestion catalogue.
+
+    Resolves the live GETC tenant UUID dynamically (by tenant_name) so that
+    re-seeding is safe even when the _uid() helper produces a different UUID
+    than what was previously stored (e.g. after a UUID generation algorithm change).
     """
+    # Resolve the live UUID for the GETC tenant — may differ from the module-level
+    # T constant if the seed UUID algorithm has changed since the last seed run.
+    row = conn.execute(
+        text("SELECT tenant_id FROM tenants WHERE tenant_name = 'GETC'")
+    ).fetchone()
+    live_tid = str(row[0]) if row else T
 
     # Step A — tables without tenant_id (scoped by FK to GETC-owned parent rows)
     conn.execute(text(f"""
         DELETE FROM overlap_coverage_details
         WHERE overlap_id IN (
             SELECT overlap_id FROM overlap_analyses
-            WHERE tenant_id = '{T}'
+            WHERE tenant_id = '{live_tid}'
         )
     """))
 
@@ -295,7 +316,7 @@ def _wipe(conn, products: dict[str, str]) -> None:
         "subscriptions",
         "contracts",
     ]:
-        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{T}'"))
+        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{live_tid}'"))
 
     # Step C — operational tables
     for table in [
@@ -307,20 +328,20 @@ def _wipe(conn, products: dict[str, str]) -> None:
         "report_exports",
         "data_ingestion_batches",
     ]:
-        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{T}'"))
+        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{live_tid}'"))
 
     # Step D — tenant configuration (PK = tenant_id)
-    conn.execute(text(f"DELETE FROM tenant_configurations WHERE tenant_id = '{T}'"))
+    conn.execute(text(f"DELETE FROM tenant_configurations WHERE tenant_id = '{live_tid}'"))
 
     # Step E — business units: children first (FK parent_unit_id would block root delete)
-    conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{T}' AND parent_unit_id IS NOT NULL"))
-    conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{T}'"))
+    conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{live_tid}' AND parent_unit_id IS NOT NULL"))
+    conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{live_tid}'"))
 
     # Step F — users
-    conn.execute(text(f"DELETE FROM user_accounts WHERE tenant_id = '{T}'"))
+    conn.execute(text(f"DELETE FROM user_accounts WHERE tenant_id = '{live_tid}'"))
 
     # Step G — GETC tenant row itself
-    conn.execute(text(f"DELETE FROM tenants WHERE tenant_id = '{T}'"))
+    conn.execute(text(f"DELETE FROM tenants WHERE tenant_id = '{live_tid}'"))
 
 
 # ── Seed functions ────────────────────────────────────────────────────────────
@@ -528,16 +549,16 @@ def _seed_contracts(conn, vendors: dict) -> None:
          450000, 1350000, "USD", "ANNUAL",    False, None, 90, None,       DAVID),
         (CTR_SPG,    "S&P Global",     "GETC-SPG-2024",   "ACTIVE",    "2024-01-01", "2026-12-31",
          280000, 560000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
-        (CTR_PLATTS, "Platts",         "GETC-PLT-2023",   "EXPIRING",  "2023-06-01", "2026-09-30",
-         180000, 540000,  "USD", "ANNUAL",    True,  12,   60, "2026-08-01", EMILY),
+        (CTR_PLATTS, "Platts",         "GETC-PLT-2023",   "EXPIRING",  "2023-06-01", "2026-08-01",
+         180000, 540000,  "USD", "ANNUAL",    True,  12,   60, "2026-06-02", EMILY),
         (CTR_WMAC,   "Wood Mackenzie", "GETC-WMAC-2024",  "ACTIVE",    "2024-03-01", "2027-02-28",
          220000, 660000,  "USD", "ANNUAL",    False, None, 90, None,       DAVID),
         (CTR_KPLER,  "Kpler",          "GETC-KPL-2025",   "ACTIVE",    "2025-01-01", "2027-12-31",
          95000,  190000,  "USD", "SEMI_ANNUAL", False, None, 60, None,    EMILY),
-        (CTR_ICIS,   "ICIS",           "GETC-ICIS-2023",  "ACTIVE",    "2023-09-01", "2026-08-31",
-         75000,  225000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
-        (CTR_ARGUS,  "Argus Media",    "GETC-ARG-2024",   "EXPIRING",  "2024-06-01", "2026-09-30",
-         85000,  170000,  "USD", "ANNUAL",    True,  12,   60, "2026-08-01", EMILY),
+        (CTR_ICIS,   "ICIS",           "GETC-ICIS-2023",  "EXPIRING",  "2023-09-01", "2026-07-15",
+         75000,  225000,  "USD", "ANNUAL",    False, None, 60, "2026-05-16", EMILY),
+        (CTR_ARGUS,  "Argus Media",    "GETC-ARG-2024",   "EXPIRING",  "2024-06-01", "2026-06-30",
+         85000,  170000,  "USD", "ANNUAL",    True,  12,   60, "2026-04-30", EMILY),
         # Historical contracts — status coverage (no active subscriptions)
         (CTR_SPG_OLD,  "S&P Global",  "GETC-SPG-2022",   "EXPIRED",   "2022-01-01", "2023-12-31",
          260000, 520000,  "USD", "ANNUAL",    False, None, 60, None,         EMILY),
@@ -655,17 +676,17 @@ def _seed_subscriptions(conn, products: dict) -> None:
         (SUB_SPG,        CTR_SPG,    "S&P Global/S&P Global Market Intelligence",
          BU_COMMODITIES, "ACTIVE",   20, 17, 280000, "USD", "DIRECT",  14000.00,       "2024-01-01", "2026-12-31"),
         (SUB_PLATTS_OIL, CTR_PLATTS, "Platts/Platts Oil Price Assessment",
-         BU_ENERGY,   "PENDING_RENEWAL", 10, 7,  120000, "USD", "DIRECT", 12000.00,   "2024-01-01", "2026-09-30"),
+         BU_ENERGY,   "PENDING_RENEWAL", 10, 7,  120000, "USD", "DIRECT", 12000.00,   "2024-01-01", "2026-08-01"),
         (SUB_PLATTS_GAS, CTR_PLATTS, "Platts/Platts Gas Assessment",
-         BU_METALS,   "PENDING_RENEWAL", 5, 4,   60000, "USD", "DIRECT", 12000.00,    "2024-01-01", "2026-09-30"),
+         BU_METALS,   "PENDING_RENEWAL", 5, 4,   60000, "USD", "DIRECT", 12000.00,    "2024-01-01", "2026-08-01"),
         (SUB_WMAC,       CTR_WMAC,   "Wood Mackenzie/Wood Mackenzie Lens",
          BU_COMMODITIES, "ACTIVE",   10, 9,  220000, "USD", "DIRECT",  22000.00,       "2024-03-01", "2026-12-31"),
         (SUB_KPLER,      CTR_KPLER,  "Kpler/Kpler Commodities Tracker",
          BU_ENERGY,   "ACTIVE",         None, None, 95000, "USD", "ENTERPRISE", None, "2025-01-01", "2026-12-31"),
         (SUB_ICIS,       CTR_ICIS,   "ICIS/ICIS Chemical Business",
-         BU_METALS,   "ACTIVE",         5, 3,   75000, "EUR", "DIRECT", 15000.00,      "2024-01-01", "2026-08-31"),
+         BU_METALS,   "PENDING_RENEWAL", 5, 3,   75000, "EUR", "DIRECT", 15000.00,    "2024-01-01", "2026-07-15"),
         (SUB_ARGUS,      CTR_ARGUS,  "Argus Media/Argus Crude Report",
-         BU_RISK,     "ACTIVE",         None, None, 85000, "USD", "ENTERPRISE", None, "2024-06-01", "2026-09-30"),
+         BU_RISK,     "ACTIVE",         None, None, 85000, "USD", "ENTERPRISE", None, "2024-06-01", "2026-06-30"),
     ]
     for (sid, cid, prod_key, bu_id, status,
          seats, actual, acv, currency, method, per_seat, sdate, edate) in rows:
@@ -713,7 +734,7 @@ def _seed_cost_histories(conn) -> None:
         (_uid(5, 14), SUB_ICIS,       "2023-09-01", "2024-08-31",  70000, "EUR", "NEW",        None,  None),
         (_uid(5, 15), SUB_ICIS,       "2024-09-01", "2025-08-31",  75000, "EUR", "RENEWAL",    7.14,  "ABOVE_MARKET"),
         (_uid(5, 16), SUB_ARGUS,      "2024-06-01", "2025-05-31",  82000, "USD", "NEW",        None,  None),
-        (_uid(5, 17), SUB_ARGUS,      "2025-06-01", "2026-09-30",  85000, "USD", "ESCALATION", 3.66,  "NONE"),
+        (_uid(5, 17), SUB_ARGUS,      "2025-06-01", "2026-06-30",  85000, "USD", "ESCALATION", 3.66,  "NONE"),
     ]
     for (chid, sid, pstart, pend, acost, curr, reason, pct, flag) in rows:
         pct_sql  = str(pct)  if pct  is not None else "NULL"
@@ -942,16 +963,17 @@ def _seed_renewal_milestones(conn) -> None:
         (_uid(13, 1), CTR_BBG, "RENEWAL_WINDOW", "2026-10-02", 90,  "PENDING",     DAVID, "MEDIUM"),
         (_uid(13, 2), CTR_BBG, "RENEWAL_WINDOW", "2026-11-01", 60,  "PENDING",     DAVID, "HIGH"),
         (_uid(13, 3), CTR_BBG, "CONTRACT_EXPIRY","2026-12-31", None,"PENDING",     DAVID, "HIGH"),
-        # Platts — EXPIRING, notice deadline 1 Aug 2026 (85 days away), contract pushed to Sep 2026
-        (_uid(13, 4), CTR_PLATTS,"NOTICE_DEADLINE","2026-08-01",None,"PENDING",    EMILY, "CRITICAL"),
-        (_uid(13, 5), CTR_PLATTS,"RENEWAL_WINDOW","2026-07-02", 90,  "ACKNOWLEDGED",EMILY,"CRITICAL"),
-        (_uid(13, 6), CTR_PLATTS,"CONTRACT_EXPIRY","2026-09-30",None,"PENDING",    EMILY, "CRITICAL"),
-        # Argus — also EXPIRING, notice deadline 1 Aug 2026, contract pushed to Sep 2026
-        (_uid(13, 7), CTR_ARGUS, "NOTICE_DEADLINE","2026-08-01",None,"PENDING",    EMILY, "HIGH"),
-        (_uid(13, 8), CTR_ARGUS, "CONTRACT_EXPIRY","2026-09-30",None,"PENDING",    EMILY, "HIGH"),
-        # ICIS — expires Aug 2026
-        (_uid(13, 9), CTR_ICIS, "RENEWAL_WINDOW",  "2026-05-31", 90,  "PENDING",   EMILY, "MEDIUM"),
-        (_uid(13,10), CTR_ICIS, "CONTRACT_EXPIRY", "2026-08-31", None,"PENDING",   EMILY, "MEDIUM"),
+        # Platts — EXPIRING, end 2026-08-01 (86 days), notice deadline 2026-06-02 (26 days)
+        (_uid(13, 4), CTR_PLATTS,"NOTICE_DEADLINE","2026-06-02",None,"PENDING",    EMILY, "CRITICAL"),
+        (_uid(13, 5), CTR_PLATTS,"RENEWAL_WINDOW","2026-05-03", 90,  "ACKNOWLEDGED",EMILY,"CRITICAL"),
+        (_uid(13, 6), CTR_PLATTS,"CONTRACT_EXPIRY","2026-08-01",None,"PENDING",    EMILY, "CRITICAL"),
+        # Argus — EXPIRING, end 2026-06-30 (54 days), notice deadline 2026-04-30 (already past)
+        (_uid(13, 7), CTR_ARGUS, "NOTICE_DEADLINE","2026-04-30",None,"PENDING",    EMILY, "CRITICAL"),
+        (_uid(13, 8), CTR_ARGUS, "CONTRACT_EXPIRY","2026-06-30",None,"PENDING",    EMILY, "CRITICAL"),
+        # ICIS — EXPIRING, end 2026-07-15 (69 days), notice deadline 2026-05-16 (9 days)
+        (_uid(13, 9), CTR_ICIS, "RENEWAL_WINDOW",  "2026-04-16", 90,  "ACKNOWLEDGED", EMILY, "HIGH"),
+        (_uid(13,10), CTR_ICIS, "CONTRACT_EXPIRY", "2026-07-15", None,"PENDING",       EMILY, "HIGH"),
+        (_uid(13,14), CTR_ICIS, "NOTICE_DEADLINE", "2026-05-16", None,"PENDING",       EMILY, "HIGH"),
         # S&P Global — expires Dec 2026
         (_uid(13,11), CTR_SPG,  "RENEWAL_WINDOW",  "2026-10-02", 90,  "PENDING",   DAVID, "MEDIUM"),
         (_uid(13,12), CTR_SPG,  "CONTRACT_EXPIRY", "2026-12-31", None,"PENDING",   DAVID, "LOW"),
@@ -2551,7 +2573,7 @@ async def _async_compute_portfolio_insights(tenant_id) -> None:
     from app.domains.portfolio_insights import repository
 
     GETC_PM = CurrentUser(
-        user_id=uuid.UUID("ce000001-0000-0000-0000-000000000002"),
+        user_id=uuid.UUID(DAVID),
         tenant_id=tenant_id,
         role_name="PROCUREMENT_MANAGER",
         email="david.chen@getc.internal",
@@ -2559,15 +2581,15 @@ async def _async_compute_portfolio_insights(tenant_id) -> None:
 
     # (subscription_id, usage_context) — grounded in GETC product usage patterns
     SUBSCRIPTION_EMBEDDEDNESS = [
-        ("ce000004-0000-0000-0000-000000000001", "TRADING_MODEL_INPUT"),
-        ("ce000004-0000-0000-0000-000000000002", "EMBEDDED_IN_SYSTEM"),
-        ("ce000004-0000-0000-0000-000000000003", "STRATEGIC_PLANNING"),
-        ("ce000004-0000-0000-0000-000000000004", "CONTRACT_BENCHMARK_USE"),
-        ("ce000004-0000-0000-0000-000000000005", "CONTRACT_BENCHMARK_USE"),
-        ("ce000004-0000-0000-0000-000000000006", "STRATEGIC_PLANNING"),
-        ("ce000004-0000-0000-0000-000000000007", "OPERATIONAL_WORKFLOW"),
-        ("ce000004-0000-0000-0000-000000000008", "PRICING_VALUATION"),
-        ("ce000004-0000-0000-0000-000000000009", "PRICING_VALUATION"),
+        (SUB_BBG_TERM,   "TRADING_MODEL_INPUT"),
+        (SUB_BBG_DATA,   "EMBEDDED_IN_SYSTEM"),
+        (SUB_SPG,        "STRATEGIC_PLANNING"),
+        (SUB_PLATTS_OIL, "CONTRACT_BENCHMARK_USE"),
+        (SUB_PLATTS_GAS, "CONTRACT_BENCHMARK_USE"),
+        (SUB_WMAC,       "STRATEGIC_PLANNING"),
+        (SUB_KPLER,      "OPERATIONAL_WORKFLOW"),
+        (SUB_ICIS,       "PRICING_VALUATION"),
+        (SUB_ARGUS,      "PRICING_VALUATION"),
     ]
 
     from datetime import date as _date
@@ -2576,7 +2598,7 @@ async def _async_compute_portfolio_insights(tenant_id) -> None:
     created = 0
     updated = 0
     for sub_id_str, usage_ctx in SUBSCRIPTION_EMBEDDEDNESS:
-        sub_id = uuid.UUID(sub_id_str)
+        sub_id = uuid.UUID(sub_id_str)  # sub_id_str is a v5 UUID string from module constants
         async with async_session_factory() as session:
             try:
                 await create_subscription_embeddedness(
