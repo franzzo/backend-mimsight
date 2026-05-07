@@ -90,6 +90,37 @@ grep -A2 "await session.flush()" app/domains/*/repository.py | grep "return " | 
 ```
 Any hit means a `create_*` function is returning a never-loaded object.
 
+## Async SQLAlchemy — Worker Session Rule
+
+**All worker jobs and worker utilities must use `ctx["db_session"]()`** — never bare `AsyncSession(engine)`.
+
+`ctx["db_session"]` is an `async_sessionmaker(engine, expire_on_commit=False)` created in `startup()`.
+Bare `AsyncSession(engine)` defaults to `expire_on_commit=True`, which expires all ORM objects after
+every `session.commit()`. Any subsequent attribute access triggers `await_only()` outside a
+`greenlet_spawn` context → `MissingGreenlet` crash. This affects every job that commits mid-execution
+and then reads from any ORM object — not just ingestion.
+
+```python
+# WRONG — expire_on_commit=True by default; MissingGreenlet after any commit
+async with AsyncSession(ctx["db_engine"]) as session:
+    ...
+
+# RIGHT — uses factory with expire_on_commit=False, matching the main app
+async with ctx["db_session"]() as session:
+    ...
+```
+
+**Worker database URL:** Always use `settings.async_database_url` (not `settings.database_url`) when
+creating the engine in `startup()`. Railway injects `DATABASE_URL` as `postgresql://` (psycopg2 format).
+`async_database_url` rewrites the driver to `postgresql+asyncpg://`. Using `database_url` directly
+causes `ModuleNotFoundError: No module named 'psycopg2'` on Railway even though psycopg2 is not installed.
+
+**Acceptance grep** — scan for bare AsyncSession in worker code before every PR:
+```bash
+grep -rn "AsyncSession(" app --include="*.py" | grep -v "database.py\|# noqa\|AsyncSession\["
+```
+Only `database.py` (factory definition) and comments should appear. Any other hit is a violation.
+
 ---
 
 ## Raw SQL (`text()`) Rules
@@ -424,9 +455,10 @@ Before writing any code: find the model definition → read actual column names 
 alembic revision --autogenerate -m "description"  # create migration
 alembic upgrade heads                              # run (always plural)
 alembic downgrade -1                              # rollback one
-alembic current && alembic history               # inspect state
-uvicorn app.main:app --reload                    # start backend
-pytest                                           # run tests
+alembic current && alembic history                # inspect state
+uv run honcho start                               # start web + all 3 worker tiers (use this, not uvicorn directly)
+uv run arq app.worker.CriticalWorkerSettings      # start critical worker only (ENTERPRISE tenant queue)
+pytest                                            # run tests
 ```
 
 ---
