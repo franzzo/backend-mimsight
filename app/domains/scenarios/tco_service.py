@@ -22,6 +22,7 @@ from app.domains.scenarios.schemas import (
 )
 from app.domains.contracts.models import Subscription, SubscriptionDependency
 from app.shared.enums import ScenarioActionType
+from app.shared.fx import get_fx_rate_map
 from app.core.exceptions import EntityNotFound
 
 
@@ -105,7 +106,6 @@ async def compute_scenario_tco(
         )
 
     # FX map for converting target subscription costs to reporting currency
-    from app.domains.contracts.repository import get_fx_rate_map
     fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
     # Step 2: Compute yearly costs and savings

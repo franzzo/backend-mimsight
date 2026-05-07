@@ -20,6 +20,7 @@ from app.domains.budget.schemas import (
     SpendForecastRead,
 )
 from app.shared.enums import ConfidenceLevel, ForecastBasis
+from app.shared.fx import get_fx_rate_map
 
 
 # ─── BudgetAllocation CRUD ───────────────────────────────────────────────────
@@ -87,7 +88,7 @@ async def get_budget_vs_actual(
     )
 
     # FX-convert allocation budgets to reporting_currency
-    from app.domains.contracts.repository import get_fx_rate_map
+
 
     fx_map: dict[str, Decimal] = {}
     if tenant_id:
@@ -137,7 +138,7 @@ async def get_budget_variance_by_bu(
     )
 
     # FX-convert allocation budgets to reporting_currency
-    from app.domains.contracts.repository import get_fx_rate_map
+
 
     fx_map: dict[str, Decimal] = {}
     if tenant_id:
@@ -532,7 +533,7 @@ async def get_forecast_with_scenario(
     """
     from sqlalchemy import select
     from app.domains.scenarios.models import OptimisationScenario
-    from app.domains.contracts.repository import get_fx_rate_map
+
 
     tenant_id = current_user.tenant_id if current_user else None
     fx_map: dict[str, Decimal] = {}

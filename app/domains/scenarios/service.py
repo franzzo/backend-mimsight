@@ -21,6 +21,7 @@ from app.core.security import CurrentUser
 from app.domains.approvals import service as approval_service
 from app.domains.approvals.schemas import SubmitForApprovalRequest
 from app.domains.scenarios import repository as repo
+from app.shared.fx import get_fx_rate_map
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.scenarios.schemas import (
     ScenarioActionCreate,
@@ -271,7 +272,7 @@ async def get_scenario_detail(
 
         tenant = await get_tenant(session, scenario.tenant_id)
         reporting_currency = tenant.reporting_currency
-        fx_map = await repo.get_fx_rate_map(session, reporting_currency, scenario.tenant_id)
+        fx_map = await get_fx_rate_map(session, reporting_currency, scenario.tenant_id)
 
         current_cost = sum(
             (a.current_cost * fx_map.get(a.currency_code or reporting_currency, Decimal("1"))

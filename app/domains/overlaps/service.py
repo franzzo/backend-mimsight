@@ -31,6 +31,7 @@ from app.domains.tenants.service import get_configuration
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import OverlapDimension
+from app.shared.fx import get_fx_rate_map
 
 if TYPE_CHECKING:
     from app.domains.overlaps.engine import OverlapResult
@@ -178,7 +179,6 @@ async def compute_overlaps(
 
     # 3. Fetch FX rates so costs are normalised to reporting_currency before the engine
     #    sees them (Monetary Rule 2 — no cross-currency aggregation).
-    from app.domains.contracts.repository import get_fx_rate_map
     from app.domains.tenants.service import get_tenant
     from app.domains.overlaps.engine import CoverageSet as _CS
     tenant = await get_tenant(session, current_user.tenant_id)
@@ -824,7 +824,6 @@ async def compute_overlap_clusters(
 
     # Fetch FX rates so cluster cost arithmetic uses reporting currency throughout
     # (Monetary Rule 2 — no cross-currency aggregation).
-    from app.domains.contracts.repository import get_fx_rate_map
     from app.domains.tenants.service import get_tenant, get_configuration
     tenant = await get_tenant(session, tenant_id)
     reporting_currency = tenant.reporting_currency

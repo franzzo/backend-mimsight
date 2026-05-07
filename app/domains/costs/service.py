@@ -33,6 +33,7 @@ from app.domains.tenants.models import TenantConfiguration
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import FxRateSource
+from app.shared.fx import get_fx_rate_map
 
 # ---------------------------------------------------------------------------
 # R-CST-01  Cost Normalisation (Phase 3: temporal range lookups, no hardcoded fallbacks)
@@ -957,7 +958,6 @@ async def forecast_tenant_spend(
     reporting_currency = tenant.reporting_currency
 
     # FX map for normalising contract costs to reporting currency
-    from app.domains.contracts.repository import get_fx_rate_map
     fx_map = await get_fx_rate_map(session, reporting_currency, current_user.tenant_id)
 
     contracts, _ = await contract_repo.list_contracts(session, limit=500, offset=0)

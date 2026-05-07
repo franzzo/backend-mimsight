@@ -90,6 +90,8 @@ grep -A2 "await session.flush()" app/domains/*/repository.py | grep "return " | 
 ```
 Any hit means a `create_*` function is returning a never-loaded object.
 
+---
+
 ## Async SQLAlchemy — Worker Session Rule
 
 **All worker jobs and worker utilities must use `ctx["db_session"]()`** — never bare `AsyncSession(engine)`.
@@ -209,6 +211,41 @@ No inline imports, no ORM traversal beyond join keys (`vendor_id`, `vendor_name`
 Replace with explicit JOINs in repository or `vendor_service` calls in service.
 
 **Model layer:** Domain models that reference other domains via `relationship()` must use `TYPE_CHECKING` imports to resolve forward-reference string annotations for mypy without creating runtime circular imports. No `# noqa: F821` suppressors — resolve the name properly or remove the relationship. Cross-domain `hybrid_property` traversals that chain through cross-domain relationships are banned; those fields must come from explicit repository JOINs returning typed schema objects.
+
+---
+
+## Shared Utilities — FX Normalisation
+
+**Single implementation rule:** `get_fx_rate_map` lives in `app/shared/fx.py`. No domain may define its own copy. `TenantFxRate` belongs to the costs domain — a utility querying it has no legitimate home in any other domain's repository. `app/shared/` is the correct location for cross-cutting infrastructure that multiple domains consume.
+
+**Usage pattern — always bulk pre-fetch, never per-row lookup:**
+
+```python
+from app.shared.fx import get_fx_rate_map
+
+fx_map = await get_fx_rate_map(session, tenant.reporting_currency, tenant_id)
+normalised = amount * fx_map.get(currency_code, Decimal("1"))
+```
+
+The `.get(currency_code, Decimal("1"))` fallback is correct only when `currency_code == reporting_currency` (no conversion needed). For any other currency not in the map, the amount cannot be normalised.
+
+**R-CST-01 — exclusion rule (mandatory):** When a subscription's currency has no FX rate in the map, exclude it from aggregates entirely. Never mix unconverted amounts with normalised ones. Track the failure explicitly:
+
+```python
+fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+unconverted: list[str] = []
+
+for row in rows:
+    rate = fx_map.get(row.currency_code)
+    if rate is None and row.currency_code != reporting_currency:
+        unconverted.append(row.currency_code)
+        continue  # exclude — do not use Decimal("1") as a silent fallback
+    normalised_cost = row.annual_cost * (rate or Decimal("1"))
+```
+
+**What not to do:**
+- Do not define `get_fx_rate_map` in any domain `repository.py`
+- Do not silently fall back to `Decimal("1")` for currencies with no rate — that silently treats unconvertible amounts as already in reporting currency
 
 ---
 
@@ -362,41 +399,14 @@ Each tool does exactly one job.  Nothing overlaps.
 
 **Why taxonomy lives in Alembic (not ingestion):** Taxonomy is reference/configuration data — small, infrequently changed, and managed by PLATFORM_ADMIN via the `/taxonomy/` CRUD API. A flat CSV ingestion template would add significant complexity for no real benefit. Taxonomy rows in migrations are recoverable via `alembic upgrade heads` and are treated the same as bootstrap rows.
 
-**Bootstrap + taxonomy migrations (complete — do not add to this list unless a new taxonomy value is needed):**
-
-| Migration | What it seeds | Table(s) |
-|---|---|---|
-| `p31a1b2c3d4e5` | 7 system roles | `roles` |
-| `p32a1b2c3d4e5` | platform tenant + config + admin user | `tenants`, `tenant_configurations`, `user_accounts` |
-| `p33a1b2c3d4e5` | platform admin password hash fix | `user_accounts` |
-| `p34a1b2c3d4e5` | DATA_USER role (8th role) | `roles` |
-| `p0a1b2c3d4e5` | **NO-OP** — vendor data moved to Tier 2 ingestion pipeline | *(nothing)* |
-| `p25a1b2c3d4e5` | taxonomy gap fixes: subsegments (vendorsubsegment enum, 34 values), pricing model enum extensions (MODULE_BASED, BENCHMARK_LICENSING, DATA_FEED_LICENSING, REGIONAL_BASED), usagecontext enum (8 values), vendor pricing dimension columns | `taxonomy_subsegments`, `vendors`, `vendor_products` |
-| `p30a1b2c3d4e5` | taxonomy gap fixes: METALS_MINING segment, METALS_COST_CURVES + CARBON_MARKETS subsegment parent fix, 5 product categories (FORWARD_CURVES, SATELLITE_DERIVED_METRICS, COST_CURVES, TRANSACTION_DATA, AI_ANALYTICS), USAGE_BASED pricing model | `taxonomy_segments`, `taxonomy_subsegments`, `taxonomy_product_categories`, `taxonomy_pricing_models` |
-| `p45a1b2c3d4e5` | MISSION_CRITICAL + IMPORTANT criticality levels (required by PRODUCT_CATALOG ingestion validation) | `taxonomy_criticalities` |
-| `p49a1b2c3d4e5` | taxonomy_market_sectors table + 19 values (Layer C); taxonomy_regions table + 5 values (Layer D); BROKERS_AND_ANALYTICS vendor type (renames ANALYTICS_PLATFORM); drops orphaned vendortype PG enum | `taxonomy_market_sectors` *(new)*, `taxonomy_regions` *(new)*, `taxonomy_vendor_types` *(renamed to `taxonomy_categories` in p52)*, `vendors` |
-| `p50a1b2c3d4e5` | UPSTREAM segment; TEXT_MESSAGE delivery method; RISK_MANAGEMENT criticality; COUNTERPARTY_CONTRACT embeddedness indicator; BIWEEKLY + YEARLY updatefrequency enum values; FK constraints on vendor_products.pricing_model + taxonomy_subsegments.segment_code; varchar(50→100) expansion on FK-referencing columns; geography_regions taxonomy bridge column | `taxonomy_segments`, `taxonomy_delivery_methods`, `taxonomy_criticalities`, `taxonomy_embeddedness_indicators`, `vendor_products`, `vendors`, `geography_regions` |
-| `p51a1b2c3d4e5` | ALL_COMMODITIES + ALL_FINANCIALS market sectors; 8 subsegments (FREIGHT_RATES, OIL_FLOWS, LNG_FLOWS, BIOREFINERY_MONITORING, ENERGY_TRANSITION, SHIPPING_NEWS, MACROECONOMICS, COMMODITY_RESEARCH); HISTORICAL_ARCHIVES delivery method; ONE_YEAR_FORWARD + TWO_YEAR_FORWARD updatefrequency enum values | `taxonomy_market_sectors`, `taxonomy_subsegments`, `taxonomy_delivery_methods` |
-| `p55a1b2c3d4e5` | CSV label alignment (CSV = master source of truth): 4 new data_types (FORWARD_CURVES, SATELLITE_DERIVED_METRICS, COST_CURVES, TRANSACTION_DATA); label fixes on 3 data_types (PRICE_MARKET_FORECASTS→"Forecast Models", ANALYTICS_TOOLS→"AI Analytics", HISTORICAL_DATA→"Historical Archives"); CRUDE_PRODUCTS market_sector label → "Oil"; REFINERY_MONITORING subsegment reclassified to FLOWS_PHYSICAL_INTELLIGENCE; 5 segment label fixes (Price Reporting, Cross-Asset Terminal, Chemicals & Downstream, Power & Gas, Shipping & Freight); 4 delivery_method label fixes (UI Platform, PDF Research, Excel Plug-in, Email); 2 pricing_model label fixes (Seat-Based, Data Feed License) | `taxonomy_data_types`, `taxonomy_market_sectors`, `taxonomy_subsegments`, `taxonomy_segments`, `taxonomy_delivery_methods`, `taxonomy_pricing_models` |
-| `p56a1b2c3d4e5` | RESEARCH_REPORTS data_type label → "Research Reports" (CSV master source fix) | `taxonomy_data_types` |
-| `p77a1b2c3d4e5` | Embeddedness scoring weights: adds `numeric_value` (0–100) to `taxonomy_embeddedness_indicators`; seeds platform default weights for all 8 stakeholder codes; soft-retires STANDALONE; inserts USED_IN_DAILY_OPERATIONS + USED_AS_REFERENCE; creates `tenant_embeddedness_weight_overrides` (tenant-scope, RLS) for two-tier weight override pattern | `taxonomy_embeddedness_indicators`, `tenant_embeddedness_weight_overrides` *(new)* |
-| `p78a1b2c3d4e5` | Adds FK constraints on `created_by`/`updated_by` → `user_accounts(user_id)` for `tenant_embeddedness_weight_overrides` — omitted from p77, inconsistent with all other tenant-scoped tables | `tenant_embeddedness_weight_overrides` |
-| `p79a1b2c3d4e5` | Phase 1b: `product_embeddedness_ratings` junction table (platform-scope) — one H/M/L rating per product per embeddedness indicator; old `product_embeddedness_profiles` table stays alive during transition | `product_embeddedness_ratings` *(new)* |
-| `p80a1b2c3d4e5` | Phase 1c: `taxonomy_dependency_types` table + 8 seed codes; migrates `subscription_dependencies.dependency_type` and `criticality` from PG ENUM to VARCHAR FK | `taxonomy_dependency_types` *(new)*, `subscription_dependencies` |
-| `p81a1b2c3d4e5` | Phase 1d: `tenant_criticality_weight_overrides` table (tenant-scope, RLS) — sparse tenant overrides for criticality scoring weights | `tenant_criticality_weight_overrides` *(new)* |
-| `p82a1b2c3d4e5` | Phase 1e: adds nullable `criticality_override` VARCHAR FK → `taxonomy_criticalities` column to `subscriptions` | `subscriptions` |
-| `p86a1b2c3d4e5` | Captures 8 taxonomy labels changed via /taxonomy/ API but missing from migration chain: 5 segment labels (FUNDAMENTAL_ENERGY→"Fundamental Data", FLOWS_PHYSICAL_INTELLIGENCE→"Physical Flows", ALTERNATIVE_SATELLITE→"Satellite Analytics", DERIVATIVES_RISK_ANALYTICS→"Derivatives & Risk", NICHE_REGIONAL→"Specialised/Alternative"); 3 vendor category labels (PURE_PLAY_COMMODITY→"Pure Commodity Play", NICHE_SPECIALIST→"Niche/Specialized", EXCHANGE→"Exchanges (Direct Data)") | `taxonomy_segments`, `taxonomy_categories` |
-
-`p34a1b2c3d4e5` is the **last bootstrap DML migration** for `roles`, `tenants`, and `user_accounts`.  No future migration may INSERT into those tables.  New taxonomy values (new segment, delivery method, etc.) go into a new migration following the p51 pattern with `ON CONFLICT (code) DO NOTHING`.
-
-**Current taxonomy totals (as of p86):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=14, data_types=15, usage_contexts=8, update_frequencies=11, dependency_types=8.
-
 **What is forever banned from Alembic migrations:**
 - Vendor / product rows (those go through the VENDOR_CATALOG / PRODUCT_CATALOG ingestion pipeline)
 - Tenant test/demo data (that goes in `scripts/seed_test_data.py`)
 - Any wipe-and-reseed of existing rows (p43 was the last — never again)
 
 **`app/seeds/` is dead.** The directory contains only a tombstone `__init__.py`.  Do not create new files there.  Do not resurrect old scripts.
+
+**Before adding a taxonomy migration — read `app/domains/taxonomy/CLAUDE.md` first.** It contains the full migration history, current totals per dimension, and the p51 pattern to follow. Current totals (as of p86): vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8, product_categories=14, data_types=15, usage_contexts=8, update_frequencies=11, dependency_types=8.
 
 ---
 
@@ -443,7 +453,7 @@ Workflow for test/demo data re-seed:
 
 Loaded automatically when working in these directories:
 - **`app/domains/ingestion/CLAUDE.md`** — 12 standing requirements for the ingestion domain.
-- **`app/domains/taxonomy/CLAUDE.md`** — taxonomy architecture rules (9 DB-managed dimensions).
+- **`app/domains/taxonomy/CLAUDE.md`** — taxonomy architecture rules, full migration history, and current dimension totals. **Read this before adding any taxonomy migration.**
 
 ---
 
@@ -462,4 +472,4 @@ pytest                                            # run tests
 ```
 
 ---
-**Last Updated:** 2026-04-26 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)
+**Last Updated:** 2026-05-08 · **Architecture:** Hybrid Properties + DB Taxonomy + Three-Tier Data (Production)

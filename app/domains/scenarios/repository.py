@@ -118,24 +118,6 @@ async def get_scenario_normalised_totals(
     return Decimal(str(row.current_annual_cost)), Decimal(str(row.projected_annual_cost))
 
 
-async def get_fx_rate_map(
-    session: AsyncSession,
-    reporting_currency: str,
-    tenant_id: UUID,
-) -> dict[str, Decimal]:
-    """Return a dict mapping from_currency -> rate for in-memory FX normalisation.
-
-    Used when scenario actions are already loaded as ORM objects and a SQL join
-    is impractical (e.g. BU-filtered detail view).
-    COALESCE is not applied here; callers must use .get(currency, Decimal("1")).
-    """
-    fx_rates = _latest_fx_rate_subquery(reporting_currency, tenant_id)
-    result = await session.execute(
-        select(fx_rates.c.from_currency, fx_rates.c.rate)
-    )
-    return {row.from_currency: Decimal(str(row.rate)) for row in result}
-
-
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────
 
 

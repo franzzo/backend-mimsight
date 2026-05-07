@@ -103,22 +103,18 @@ on vendor/product rows — those rows store only the `code`, never the label.
 
 ---
 
-## The One Discipline That Keeps Aggregation Queries Safe
+## Aggregation Query Rules
 
 Because taxonomy values are managed by platform admins at runtime (not in code), there are no
-Python enum types to catch mistakes at compile time. The type safety of aggregation queries
-rests on one rule:
+Python enum types to catch mistakes at compile time. Two rules enforce type safety:
 
-**Every aggregation query that touches a taxonomy field MUST return a typed `ApiResponseModel`
-subclass — never `list[dict]`.**
+**Rule 1 — Always return `ApiResponseModel`, never `list[dict]`.**
+`list[dict]` makes mypy treat all SQLAlchemy `Row` attributes as `Any` — field-type bugs pass
+static analysis silently and only surface when a real user hits the endpoint with real data.
 
-When a platform admin adds a new `product_category` value, Pydantic validates it flows through
-correctly at construction time. When an engineer writes a new aggregation, the typed schema makes
-field-type mistakes loud immediately — not silently in production.
-
-`list[dict]` breaks this guarantee completely: mypy treats raw SQLAlchemy `Row` attributes as
-`Any`, so any field access (including stale `.value` calls) passes static analysis without error.
-The bug is only caught when a real user hits the endpoint with real data.
+**Rule 2 — Never call `.value` on taxonomy fields.**
+Taxonomy fields are `Mapped[str]` — already plain strings from the DB. Calling `.value` raises
+`AttributeError: 'str' object has no attribute 'value'` at runtime, invisible to mypy.
 
 **Pattern for every aggregation touching taxonomy fields:**
 ```python
@@ -135,11 +131,36 @@ return [MyAggregationRead(product_category=row.product_category, ...) for row in
 
 ---
 
-## Aggregation Queries — Never Call `.value` on Taxonomy Fields
+## Migration History
 
-Taxonomy fields are `Mapped[str]` — already plain strings from the DB.
-Calling `.value` raises `AttributeError: 'str' object has no attribute 'value'` at runtime,
-and is invisible to mypy because raw aggregation `Row` attributes are typed as `Any`.
+When adding a new taxonomy value, follow the p51 pattern with `ON CONFLICT (code) DO NOTHING` and append a row to this table.
+
+`p34a1b2c3d4e5` is the **last bootstrap DML migration** for `roles`, `tenants`, and `user_accounts` — no future migration may INSERT into those tables.
+
+| Migration | What it seeds | Table(s) |
+|---|---|---|
+| `p31a1b2c3d4e5` | 7 system roles | `roles` |
+| `p32a1b2c3d4e5` | platform tenant + config + admin user | `tenants`, `tenant_configurations`, `user_accounts` |
+| `p33a1b2c3d4e5` | platform admin password hash fix | `user_accounts` |
+| `p34a1b2c3d4e5` | DATA_USER role (8th role) | `roles` |
+| `p0a1b2c3d4e5` | **NO-OP** — vendor data moved to Tier 2 ingestion pipeline | *(nothing)* |
+| `p25a1b2c3d4e5` | taxonomy gap fixes: subsegments (vendorsubsegment enum, 34 values), pricing model enum extensions (MODULE_BASED, BENCHMARK_LICENSING, DATA_FEED_LICENSING, REGIONAL_BASED), usagecontext enum (8 values), vendor pricing dimension columns | `taxonomy_subsegments`, `vendors`, `vendor_products` |
+| `p30a1b2c3d4e5` | taxonomy gap fixes: METALS_MINING segment, METALS_COST_CURVES + CARBON_MARKETS subsegment parent fix, 5 product categories (FORWARD_CURVES, SATELLITE_DERIVED_METRICS, COST_CURVES, TRANSACTION_DATA, AI_ANALYTICS), USAGE_BASED pricing model | `taxonomy_segments`, `taxonomy_subsegments`, `taxonomy_product_categories`, `taxonomy_pricing_models` |
+| `p45a1b2c3d4e5` | MISSION_CRITICAL + IMPORTANT criticality levels (required by PRODUCT_CATALOG ingestion validation) | `taxonomy_criticalities` |
+| `p49a1b2c3d4e5` | taxonomy_market_sectors table + 19 values (Layer C); taxonomy_regions table + 5 values (Layer D); BROKERS_AND_ANALYTICS vendor type (renames ANALYTICS_PLATFORM); drops orphaned vendortype PG enum | `taxonomy_market_sectors` *(new)*, `taxonomy_regions` *(new)*, `taxonomy_vendor_types` *(renamed to `taxonomy_categories` in p52)*, `vendors` |
+| `p50a1b2c3d4e5` | UPSTREAM segment; TEXT_MESSAGE delivery method; RISK_MANAGEMENT criticality; COUNTERPARTY_CONTRACT embeddedness indicator; BIWEEKLY + YEARLY updatefrequency enum values; FK constraints on vendor_products.pricing_model + taxonomy_subsegments.segment_code; varchar(50→100) expansion on FK-referencing columns; geography_regions taxonomy bridge column | `taxonomy_segments`, `taxonomy_delivery_methods`, `taxonomy_criticalities`, `taxonomy_embeddedness_indicators`, `vendor_products`, `vendors`, `geography_regions` |
+| `p51a1b2c3d4e5` | ALL_COMMODITIES + ALL_FINANCIALS market sectors; 8 subsegments (FREIGHT_RATES, OIL_FLOWS, LNG_FLOWS, BIOREFINERY_MONITORING, ENERGY_TRANSITION, SHIPPING_NEWS, MACROECONOMICS, COMMODITY_RESEARCH); HISTORICAL_ARCHIVES delivery method; ONE_YEAR_FORWARD + TWO_YEAR_FORWARD updatefrequency enum values | `taxonomy_market_sectors`, `taxonomy_subsegments`, `taxonomy_delivery_methods` |
+| `p55a1b2c3d4e5` | CSV label alignment (CSV = master source of truth): 4 new data_types (FORWARD_CURVES, SATELLITE_DERIVED_METRICS, COST_CURVES, TRANSACTION_DATA); label fixes on 3 data_types (PRICE_MARKET_FORECASTS→"Forecast Models", ANALYTICS_TOOLS→"AI Analytics", HISTORICAL_DATA→"Historical Archives"); CRUDE_PRODUCTS market_sector label → "Oil"; REFINERY_MONITORING subsegment reclassified to FLOWS_PHYSICAL_INTELLIGENCE; 5 segment label fixes (Price Reporting, Cross-Asset Terminal, Chemicals & Downstream, Power & Gas, Shipping & Freight); 4 delivery_method label fixes (UI Platform, PDF Research, Excel Plug-in, Email); 2 pricing_model label fixes (Seat-Based, Data Feed License) | `taxonomy_data_types`, `taxonomy_market_sectors`, `taxonomy_subsegments`, `taxonomy_segments`, `taxonomy_delivery_methods`, `taxonomy_pricing_models` |
+| `p56a1b2c3d4e5` | RESEARCH_REPORTS data_type label → "Research Reports" (CSV master source fix) | `taxonomy_data_types` |
+| `p77a1b2c3d4e5` | Embeddedness scoring weights: adds `numeric_value` (0–100) to `taxonomy_embeddedness_indicators`; seeds platform default weights for all 8 stakeholder codes; soft-retires STANDALONE; inserts USED_IN_DAILY_OPERATIONS + USED_AS_REFERENCE; creates `tenant_embeddedness_weight_overrides` (tenant-scope, RLS) for two-tier weight override pattern | `taxonomy_embeddedness_indicators`, `tenant_embeddedness_weight_overrides` *(new)* |
+| `p78a1b2c3d4e5` | Adds FK constraints on `created_by`/`updated_by` → `user_accounts(user_id)` for `tenant_embeddedness_weight_overrides` — omitted from p77, inconsistent with all other tenant-scoped tables | `tenant_embeddedness_weight_overrides` |
+| `p79a1b2c3d4e5` | Phase 1b: `product_embeddedness_ratings` junction table (platform-scope) — one H/M/L rating per product per embeddedness indicator; old `product_embeddedness_profiles` table stays alive during transition | `product_embeddedness_ratings` *(new)* |
+| `p80a1b2c3d4e5` | Phase 1c: `taxonomy_dependency_types` table + 8 seed codes; migrates `subscription_dependencies.dependency_type` and `criticality` from PG ENUM to VARCHAR FK | `taxonomy_dependency_types` *(new)*, `subscription_dependencies` |
+| `p81a1b2c3d4e5` | Phase 1d: `tenant_criticality_weight_overrides` table (tenant-scope, RLS) — sparse tenant overrides for criticality scoring weights | `tenant_criticality_weight_overrides` *(new)* |
+| `p82a1b2c3d4e5` | Phase 1e: adds nullable `criticality_override` VARCHAR FK → `taxonomy_criticalities` column to `subscriptions` | `subscriptions` |
+| `p86a1b2c3d4e5` | Captures 8 taxonomy labels changed via /taxonomy/ API but missing from migration chain: 5 segment labels (FUNDAMENTAL_ENERGY→"Fundamental Data", FLOWS_PHYSICAL_INTELLIGENCE→"Physical Flows", ALTERNATIVE_SATELLITE→"Satellite Analytics", DERIVATIVES_RISK_ANALYTICS→"Derivatives & Risk", NICHE_REGIONAL→"Specialised/Alternative"); 3 vendor category labels (PURE_PLAY_COMMODITY→"Pure Commodity Play", NICHE_SPECIALIST→"Niche/Specialized", EXCHANGE→"Exchanges (Direct Data)") | `taxonomy_segments`, `taxonomy_categories` |
+
+**Current totals (as of p86):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=14, data_types=15, usage_contexts=8, update_frequencies=11, dependency_types=8.
 
 ---
 

@@ -23,6 +23,7 @@ from app.domains.costs.schemas import (
     UncappedEscalationRead,
 )
 from app.domains.tenants import repository as tenant_repo
+from app.shared.fx import get_fx_rate_map
 
 router = APIRouter(prefix="/costs", tags=["costs"])
 
@@ -162,7 +163,7 @@ async def get_subscription_forecast(
 ):
     """Per-subscription cost forecast."""
     from app.domains.tenants.service import get_tenant, get_configuration
-    from app.domains.contracts.repository import get_fx_rate_map
+
 
     tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)
@@ -186,7 +187,7 @@ async def get_contract_forecast(
 ):
     """Contract-level cost forecast aggregated across subscriptions."""
     from app.domains.tenants.service import get_tenant, get_configuration
-    from app.domains.contracts.repository import get_fx_rate_map
+
 
     tenant = await get_tenant(session, current_user.tenant_id)
     config = await get_configuration(session, current_user.tenant_id)

@@ -35,6 +35,7 @@ from app.domains.vendors import service as vendor_service
 from app.domains.vendors.schemas import VendorIdentityRef
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
+from app.shared.fx import get_fx_rate_map
 from app.shared.enums import (
     ConfidenceLevel,
     DataSource,
@@ -263,7 +264,6 @@ async def get_utilisation_summary(
     )
 
     # FX-normalise annual_cost to reporting_currency (Bug 6 fix)
-    from app.domains.contracts.repository import get_fx_rate_map
     from app.domains.tenants.service import get_tenant
     tenant = await get_tenant(session, current_user.tenant_id)
     fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
@@ -389,7 +389,6 @@ async def get_under_utilised(
     )
 
     # FX-normalise costs to reporting_currency (Bug 6 fix)
-    from app.domains.contracts.repository import get_fx_rate_map
     from app.domains.tenants.service import get_tenant
     tenant = await get_tenant(session, current_user.tenant_id)
     fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
@@ -473,7 +472,6 @@ async def get_dormant_subscriptions(
     )
 
     # FX-normalise costs to reporting_currency (Bug 7 fix)
-    from app.domains.contracts.repository import get_fx_rate_map
     from app.domains.tenants.service import get_tenant
     tenant = await get_tenant(session, current_user.tenant_id)
     fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
