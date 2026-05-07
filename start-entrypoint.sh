@@ -2,9 +2,19 @@
 set -e
 
 echo "SERVICE_TYPE='${SERVICE_TYPE}'"
-if [ "$SERVICE_TYPE" = "worker" ]; then
-    echo "Starting arq worker..."
-    exec arq app.worker.WorkerSettings
+if [ "$SERVICE_TYPE" = "worker_critical" ]; then
+    echo "Starting arq critical worker..."
+    exec arq app.worker.CriticalWorkerSettings
+elif [ "$SERVICE_TYPE" = "worker_default" ]; then
+    echo "Starting arq default worker..."
+    exec arq app.worker.DefaultWorkerSettings
+elif [ "$SERVICE_TYPE" = "worker_low" ]; then
+    echo "Starting arq low worker..."
+    exec arq app.worker.LowWorkerSettings
+elif [ "$SERVICE_TYPE" = "worker" ]; then
+    # Legacy alias — routes to critical for ENTERPRISE tenants
+    echo "Starting arq critical worker (legacy SERVICE_TYPE=worker)..."
+    exec arq app.worker.CriticalWorkerSettings
 else
     echo "Running database migrations..."
     alembic upgrade heads
