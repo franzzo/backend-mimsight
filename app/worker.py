@@ -30,7 +30,7 @@ from arq import cron
 from arq.connections import RedisSettings
 from sqlalchemy import bindparam, select, text, update
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 from app.core.job_utils import (
@@ -64,8 +64,7 @@ async def startup(ctx: dict) -> None:
     """Worker startup: create shared AsyncEngine + configure mappers."""
     setup_logging()
 
-    # Shared engine — all jobs use ctx["db_engine"] via AsyncSession(ctx["db_engine"])
-    # pool_size=20, max_overflow=40 → up to 60 concurrent DB connections per worker
+    # Shared engine — pool_size=20, max_overflow=40 → up to 60 concurrent DB connections per worker
     ctx["db_engine"] = create_async_engine(
         settings.database_url,
         pool_size=20,
@@ -73,6 +72,12 @@ async def startup(ctx: dict) -> None:
         pool_pre_ping=True,      # drop stale connections silently
         pool_recycle=1800,       # recycle connections every 30 min
     )
+    # Session factory — expire_on_commit=False matches the main app's async_session_factory
+    # (database.py). Without this, every session.commit() expires all ORM objects, and any
+    # subsequent attribute access triggers await_only() outside a greenlet_spawn context →
+    # MissingGreenlet. All worker jobs must use ctx["db_session"]() instead of bare
+    # AsyncSession(ctx["db_engine"]).
+    ctx["db_session"] = async_sessionmaker(ctx["db_engine"], expire_on_commit=False)
 
     # Eagerly import all domain models so SQLAlchemy configures mappers before
     # any task runs — prevents "failed to locate a name" mapper errors.
@@ -113,7 +118,7 @@ async def shutdown(ctx: dict) -> None:
 async def _tenant_session(ctx: dict, tenant_id: UUID) -> AsyncSession:
     """Open a tenant-scoped session from the shared engine."""
     from app.core.database import get_tenant_session
-    session = AsyncSession(ctx["db_engine"])
+    session = ctx["db_session"]()
     await get_tenant_session(tenant_id, session)
     return session
 
@@ -454,7 +459,7 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
         batch_uuid = UUID(batch_id)
 
         # Resolve tenant_id without RLS (worker has BYPASSRLS privilege)
-        async with AsyncSession(ctx["db_engine"]) as session:
+        async with ctx["db_session"]() as session:
             row = await session.execute(
                 text("SELECT tenant_id FROM data_ingestion_batches WHERE batch_id = :bid")
                 .bindparams(bindparam("bid", value=batch_uuid, type_=PGUUID(as_uuid=True)))
@@ -468,7 +473,7 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
             tenant_id = UUID(str(r[0]))
 
         validated_tid = str(UUID(str(tenant_id)))
-        async with AsyncSession(ctx["db_engine"]) as session:
+        async with ctx["db_session"]() as session:
             await session.begin()
             await session.execute(
                 text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
@@ -517,7 +522,7 @@ async def run_ingestion_validation(ctx: dict, batch_id: str) -> None:
             error_msg=f"Validation failed: {type(e).__name__}",
         )
         # Guaranteed FAILED write on the batch
-        async with AsyncSession(ctx["db_engine"]) as err_session:
+        async with ctx["db_session"]() as err_session:
             await err_session.begin()
             await err_session.execute(
                 text("""
@@ -558,7 +563,7 @@ async def run_ingestion_load(
         validated_tid = str(UUID(str(tenant_uuid)))
         CHUNK_SIZE = 50
 
-        async with AsyncSession(ctx["db_engine"]) as session:
+        async with ctx["db_session"]() as session:
             await session.begin()
             await session.execute(
                 text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
@@ -650,7 +655,7 @@ async def run_ingestion_load(
             ctx["db_engine"], key, success=False,
             error_msg=f"Load failed: {type(e).__name__}",
         )
-        async with AsyncSession(ctx["db_engine"]) as err_session:
+        async with ctx["db_session"]() as err_session:
             await err_session.begin()
             await err_session.execute(
                 text("""
