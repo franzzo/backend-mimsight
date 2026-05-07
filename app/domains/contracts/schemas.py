@@ -649,6 +649,12 @@ class BUAllocationMatrixRead(ApiResponseModel):
     row emitted for subscriptions that have no BU-assigned users — this row
     exists solely to keep the subscription visible in the matrix with its annual
     cost shown, even when no seat allocation has been recorded.
+
+    annual_cost / currency_code — raw subscription values, kept for tooltip display.
+    normalised_cost / reporting_currency — FX-converted to tenant reporting currency.
+    normalised_cost is None when no FX rate exists for the subscription's currency
+    (R-CST-01: unconvertible amounts are excluded from aggregates, never silently
+    treated as already in reporting currency).
     """
 
     subscription_id: str
@@ -656,6 +662,8 @@ class BUAllocationMatrixRead(ApiResponseModel):
     vendor_name: str
     annual_cost: float
     currency_code: str
+    normalised_cost: float | None
+    reporting_currency: str
     business_unit_id: str | None
     business_unit_name: str | None
     user_count: int

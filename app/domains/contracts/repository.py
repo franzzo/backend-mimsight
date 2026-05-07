@@ -719,6 +719,8 @@ async def get_bu_allocation_matrix(
     session: AsyncSession,
     tenant_id: UUID,
     *,
+    fx_map: dict[str, Decimal],
+    reporting_currency: str,
     commodity_category: str | None = None,
     vendor_name: str | None = None,
     product_category: str | None = None,
@@ -870,6 +872,14 @@ async def get_bu_allocation_matrix(
     result = await session.execute(combined)
     rows = result.all()
 
+    def _normalise(annual_cost: float, currency_code: str) -> float | None:
+        if currency_code == reporting_currency:
+            return annual_cost
+        rate = fx_map.get(currency_code)
+        if rate is None:
+            return None  # R-CST-01: no FX rate — exclude from aggregates
+        return float(Decimal(str(annual_cost)) * rate)
+
     return [
         BUAllocationMatrixRead(
             subscription_id=str(row.subscription_id),
@@ -877,6 +887,8 @@ async def get_bu_allocation_matrix(
             vendor_name=row.vendor_name,
             annual_cost=float(row.annual_cost),
             currency_code=row.currency_code,
+            normalised_cost=_normalise(float(row.annual_cost), row.currency_code),
+            reporting_currency=reporting_currency,
             business_unit_id=str(row.business_unit_id) if row.business_unit_id is not None else None,
             business_unit_name=row.business_unit_name,
             user_count=row.user_count,
@@ -1378,43 +1390,3 @@ async def get_total_subscription_cost_normalised(
     )
     result = await session.execute(q)
     return result.scalar_one()
-
-
-async def get_fx_rate_map(
-    session: AsyncSession,
-    reporting_currency: str,
-    tenant_id: UUID,
-) -> dict[str, Decimal]:
-    """Return from_currency -> rate map for in-memory FX normalisation.
-
-    Callers must use .get(currency_code, Decimal("1")) so that amounts already
-    in reporting_currency (no FX row) are treated as rate 1.
-    """
-    latest_date = (
-        select(
-            TenantFxRate.from_currency,
-            func.max(TenantFxRate.effective_date).label("max_date"),
-        )
-        .where(
-            TenantFxRate.to_currency == reporting_currency,
-            TenantFxRate.tenant_id == tenant_id,
-        )
-        .group_by(TenantFxRate.from_currency)
-        .subquery("latest_fx_date")
-    )
-    fx = (
-        select(TenantFxRate.from_currency, TenantFxRate.rate)
-        .join(
-            latest_date,
-            and_(
-                TenantFxRate.from_currency == latest_date.c.from_currency,
-                TenantFxRate.effective_date == latest_date.c.max_date,
-            ),
-        )
-        .where(
-            TenantFxRate.to_currency == reporting_currency,
-            TenantFxRate.tenant_id == tenant_id,
-        )
-    )
-    result = await session.execute(fx)
-    return {row.from_currency: Decimal(str(row.rate)) for row in result}

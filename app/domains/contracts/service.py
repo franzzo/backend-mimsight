@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser
 from app.domains.contracts import repository as repo
+from app.shared.fx import get_fx_rate_map
 from app.domains.contracts.models import (
     Contract,
     ContractClause,
@@ -803,9 +804,16 @@ async def get_bu_allocation_matrix(
     """Get the subscription × business unit allocation matrix.
 
     Shows which BUs are paying for the same subscriptions/products.
+    Costs are FX-normalised to the tenant's reporting currency (R-CST-01).
     """
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, tenant_id)
+    reporting_currency = tenant.reporting_currency
+    fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
     return await repo.get_bu_allocation_matrix(
         session, tenant_id,
+        fx_map=fx_map,
+        reporting_currency=reporting_currency,
         commodity_category=commodity_category,
         vendor_name=vendor_name,
         product_category=product_category,
@@ -1730,7 +1738,7 @@ async def get_ownership_directory(
     # tenant_repo already imported above for user resolution.
     tenant = await tenant_repo.get_tenant_by_id(session, tenant_id)
     reporting_currency: str = tenant.reporting_currency if tenant else "USD"
-    fx_map = await repo.get_fx_rate_map(session, reporting_currency, tenant_id)
+    fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
     for c in active_contracts:
         entry = _build_entry(c)
