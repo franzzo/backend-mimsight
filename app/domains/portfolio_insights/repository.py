@@ -102,9 +102,6 @@ class VendorRiskRecomputeData:
     # Dependency-matrix axes
     max_criticality_score: Decimal       # 0–100 from taxonomy_criticalities.numeric_value
 
-    # Embeddedness rollup
-    embeddedness_rollup_score: Decimal   # 0–12 from TenantSubscriptionEmbeddedness
-
 
 # ─── Embeddedness data loaders (Phase 2a) ────────────────────────────────────
 
@@ -253,27 +250,47 @@ async def compute_switching_difficulty_score(
     """
     rows = await session.execute(
         text("""
+            WITH sub_spend AS (
+                SELECT
+                    s.product_id,
+                    SUM(s.annual_cost)                              AS product_spend,
+                    COALESCE(MAX(tse.embeddedness_score), 0)        AS embed_score
+                FROM subscriptions s
+                LEFT JOIN tenant_subscription_embeddedness tse
+                    ON tse.subscription_id = s.subscription_id
+                   AND tse.tenant_id = CAST(:tid AS uuid)
+                   AND tse.deleted_at IS NULL
+                WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
+                GROUP BY s.product_id
+            ),
+            sub_deps AS (
+                SELECT
+                    s.product_id,
+                    COALESCE(MAX(sd.switchover_time_days), 0)       AS max_days,
+                    COALESCE(SUM(sd.switchover_cost_estimate), 0)   AS total_cost,
+                    COUNT(sd.dependency_id)
+                        FILTER (WHERE sd.alternative_subscription_id IS NULL)
+                                                                    AS no_alt_count,
+                    COUNT(sd.dependency_id)                         AS total_deps,
+                    BOOL_OR(sd.regulatory_reference IS NOT NULL)    AS has_regulatory
+                FROM subscriptions s
+                LEFT JOIN subscription_dependencies sd
+                    ON sd.subscription_id = s.subscription_id
+                   AND sd.tenant_id = CAST(:tid AS uuid)
+                   AND sd.deleted_at IS NULL
+                WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
+                GROUP BY s.product_id
+            )
             SELECT
-                COALESCE(MAX(tse.embeddedness_score), 0)              AS embed_score,
-                COALESCE(SUM(s.annual_cost), 0)                       AS product_spend,
-                COALESCE(MAX(sd.switchover_time_days), 0)             AS max_days,
-                COALESCE(SUM(sd.switchover_cost_estimate), 0)         AS total_cost,
-                COUNT(sd.dependency_id)
-                    FILTER (WHERE sd.alternative_subscription_id IS NULL)
-                                                                      AS no_alt_count,
-                COUNT(sd.dependency_id)                               AS total_deps,
-                BOOL_OR(sd.regulatory_reference IS NOT NULL)          AS has_regulatory
-            FROM subscriptions s
-            LEFT JOIN tenant_subscription_embeddedness tse
-                ON tse.subscription_id = s.subscription_id
-               AND tse.tenant_id = CAST(:tid AS uuid)
-               AND tse.deleted_at IS NULL
-            LEFT JOIN subscription_dependencies sd
-                ON sd.subscription_id = s.subscription_id
-               AND sd.tenant_id = CAST(:tid AS uuid)
-               AND sd.deleted_at IS NULL
-            WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
-            GROUP BY s.product_id
+                ss.embed_score,
+                ss.product_spend,
+                sd.max_days,
+                sd.total_cost,
+                sd.no_alt_count,
+                sd.total_deps,
+                sd.has_regulatory
+            FROM sub_spend ss
+            JOIN sub_deps sd ON sd.product_id = ss.product_id
         """).bindparams(sub_ids=sub_ids_pg, tid=str(tenant_id))
     )
     products = rows.mappings().all()
@@ -316,6 +333,7 @@ async def upsert_vendor_risk_score(
 
     if existing is not None:
         # Update in place — preserves score_id and created_at
+        existing.vendor_name = score.vendor_name
         existing.computed_at = score.computed_at
         existing.renewal_factor = score.renewal_factor
         existing.concentration_factor = score.concentration_factor
@@ -1256,32 +1274,44 @@ async def get_vendor_risk_recompute_data(
     )
     overlap_segment_match = bool(seg_match_row.scalar_one())
 
-    # ── Benchmark delta (compare vendor spend vs median for products) ────────
-    # Simple approach: for most recent benchmark_aggregates row for vendor's products,
-    # compute (vendor per-seat cost / benchmark median per-seat cost - 1) * 100.
+    # ── Benchmark delta (per-subscription: each sub vs its own product benchmark) ──
+    # Uses MAX delta across rated subscriptions so the worst-priced product drives
+    # the pricing factor — consistent with the conservative "vendor is as hard to
+    # justify as its single most overpriced product" framing.
+    # Subscriptions whose product has no benchmark (contributor_count < 3) are skipped.
     benchmark_row = await session.execute(
         text("""
             SELECT
-                ba.median_annual_cost,
-                ba.avg_discount_from_list
-            FROM benchmark_aggregates ba
-            JOIN vendor_products vp ON vp.product_id = ba.product_id
-            WHERE vp.vendor_id = CAST(:vid AS uuid)
-              AND ba.deleted_at IS NULL
-              AND ba.contributor_count >= 3
-            ORDER BY ba.computed_at DESC
-            LIMIT 1
-        """).bindparams(vid=str(vendor_id))
+                MAX(
+                    CASE WHEN ba.median_annual_cost > 0
+                         THEN ((s.annual_cost / ba.median_annual_cost) - 1) * 100
+                         ELSE NULL
+                    END
+                )::numeric                          AS max_benchmark_delta_pct,
+                MIN(ba.avg_discount_from_list)::numeric AS min_discount_pct
+            FROM subscriptions s
+            JOIN vendor_products vp ON vp.product_id = s.product_id
+            LEFT JOIN LATERAL (
+                SELECT median_annual_cost, avg_discount_from_list
+                FROM benchmark_aggregates
+                WHERE product_id = vp.product_id
+                  AND deleted_at IS NULL
+                  AND contributor_count >= 3
+                ORDER BY computed_at DESC
+                LIMIT 1
+            ) ba ON true
+            WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
+              AND vp.deleted_at IS NULL
+              AND ba.median_annual_cost IS NOT NULL
+        """).bindparams(sub_ids=sub_ids_pg)
     )
     bm = benchmark_row.mappings().first()
     benchmark_delta_pct: Decimal | None = None
     discount_vs_typical_pct: Decimal | None = None
-    if bm and bm["median_annual_cost"] and bm["median_annual_cost"] > 0:
-        # Compare vendor's actual spend vs benchmark median
-        delta = ((vendor_spend / Decimal(str(bm["median_annual_cost"]))) - 1) * 100
-        benchmark_delta_pct = delta
-    if bm and bm["avg_discount_from_list"] is not None:
-        discount_vs_typical_pct = Decimal(str(bm["avg_discount_from_list"]))
+    if bm and bm["max_benchmark_delta_pct"] is not None:
+        benchmark_delta_pct = Decimal(str(bm["max_benchmark_delta_pct"]))
+    if bm and bm["min_discount_pct"] is not None:
+        discount_vs_typical_pct = Decimal(str(bm["min_discount_pct"]))
 
     # ── Usage / utilisation ───────────────────────────────────────────────────
     util_row = await session.execute(
@@ -1331,19 +1361,6 @@ async def get_vendor_risk_recompute_data(
     max_crit = crit_row.scalar_one()
     max_criticality_score = Decimal(str(max_crit)) if max_crit is not None else Decimal("50")
 
-    # ── Embeddedness rollup ───────────────────────────────────────────────────
-    embed_row = await session.execute(
-        text("""
-            SELECT COALESCE(AVG(tse.embeddedness_score), 0) AS rollup
-            FROM tenant_subscription_embeddedness tse
-            WHERE tse.tenant_id = CAST(:tid AS uuid)
-              AND tse.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
-              AND tse.deleted_at IS NULL
-        """).bindparams(tid=str(tenant_id), sub_ids=sub_ids_pg)
-    )
-    embed_score = embed_row.scalar_one()
-    embeddedness_rollup = Decimal(str(embed_score)) if embed_score is not None else Decimal("0")
-
     # ── Switching difficulty — computed from real operational data (Phase 2b) ──
     switching_score = await compute_switching_difficulty_score(
         session,
@@ -1370,7 +1387,6 @@ async def get_vendor_risk_recompute_data(
         avg_utilisation_pct=avg_utilisation_pct,
         missing_attestations_count=missing_attestations_count,
         max_criticality_score=max_criticality_score,
-        embeddedness_rollup_score=embeddedness_rollup,
     )
 
 
@@ -1402,6 +1418,7 @@ async def get_portfolio_overview_rows(
                 ON c.vendor_id = vrs.vendor_id
                AND c.tenant_id = CAST(:tid AS uuid)
                AND c.deleted_at IS NULL
+               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
             WHERE vrs.tenant_id = CAST(:tid AS uuid)
               AND vrs.deleted_at IS NULL
             GROUP BY

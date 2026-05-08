@@ -29,14 +29,13 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin, new_uuid, utcnow
 
 if TYPE_CHECKING:
-    from app.domains.vendors.models import Vendor, VendorProduct
+    from app.domains.vendors.models import VendorProduct
     from app.domains.contracts.models import Subscription
 
 
@@ -277,6 +276,7 @@ class VendorRiskScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
     vendor_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vendors.vendor_id", ondelete="CASCADE"), nullable=False, index=True,
     )
+    vendor_name: Mapped[str] = mapped_column(String(255), nullable=False)
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
@@ -297,11 +297,6 @@ class VendorRiskScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
     spend_share_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     rationale_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
 
-    vendor: Mapped["Vendor"] = relationship(lazy="selectin")
-
-    @hybrid_property
-    def vendor_name(self) -> str:
-        return self.vendor.vendor_name
 
 
 # ─── Platform-scope: ProductEmbeddednessRating ────────────────────────────────

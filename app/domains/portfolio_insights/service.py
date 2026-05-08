@@ -323,6 +323,22 @@ async def recompute_vendor_risk(
     )
     previous_quadrant = previous_score.quadrant if previous_score else None
 
+    # Embeddedness rollup — use the weighted formula (cost + seat + criticality),
+    # not a plain SQL AVG.  get_subscription_rollup_inputs() returns only subscriptions
+    # that have an active tenant_subscription_embeddedness row, which is correct:
+    # unrated subscriptions must not silently drag the score toward zero.
+    rollup_inputs = await repository.get_subscription_rollup_inputs(session, tenant_id, vendor_id)
+    embeddedness_rollup_score, _ = rollup_to_vendor(
+        rollup_inputs,
+        RollupWeights(
+            ew_cost=weights_cfg.embedded_rollup_weights.ew_cost,
+            ew_seat_count=weights_cfg.embedded_rollup_weights.ew_seat_count,
+            ew_criticality=weights_cfg.embedded_rollup_weights.ew_criticality,
+        ),
+        high_band=weights_cfg.embed_high_band,
+        medium_band=weights_cfg.embed_medium_band,
+    )
+
     risk_inputs = RiskInputs(
         days_to_expiry=data.days_to_expiry,
         has_owner=data.has_owner,
@@ -361,6 +377,7 @@ async def recompute_vendor_risk(
     score_row = VendorRiskScore(
         tenant_id=tenant_id,
         vendor_id=data.vendor_id,
+        vendor_name=data.vendor_name,
         computed_at=utcnow(),
         renewal_factor=result.renewal_factor,
         concentration_factor=result.concentration_factor,
@@ -372,7 +389,7 @@ async def recompute_vendor_risk(
         risk_level=result.risk_level,
         business_criticality=data.max_criticality_score,
         switching_difficulty=data.switching_difficulty_score,
-        embeddedness_rollup=data.embeddedness_rollup_score,
+        embeddedness_rollup=embeddedness_rollup_score,
         quadrant=quadrant,
         tenant_spend=data.vendor_total_spend,
         currency_code=tenant.reporting_currency,
