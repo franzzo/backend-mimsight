@@ -111,12 +111,12 @@ def _require_procurement_manager(current_user: CurrentUser) -> None:
 async def get_top_concentration(
     session: AsyncSession,
     current_user: CurrentUser,
-    limit: int = 10,
 ) -> ConcentrationResponse:
-    """Compute Blue/Yellow/Grey spend split per vendor; filter to strategic vendors.
+    """Compute Blue/Yellow/Grey spend split per vendor; filter to Strategic Lock-In vendors.
 
-    Reads live subscriptions+overlaps for the Blue/Yellow/Grey classification,
-    then joins in vendor_risk_scores for quadrant classification.
+    Returns all STRATEGIC_LOCKIN vendors sorted by total_spend descending.
+    The STRATEGIC_LOCKIN quadrant filter is the natural bound on result size —
+    no artificial limit is applied.
     """
     tenant_id = current_user.tenant_id
     tenant = await get_tenant(session, tenant_id)
@@ -178,9 +178,8 @@ async def get_top_concentration(
             quadrant=score.quadrant,
         ))
 
-    # Sort by total_spend descending, return top-N
+    # Sort by total_spend descending — all Strategic Lock-In vendors returned
     items.sort(key=lambda x: x.total_spend, reverse=True)
-    items = items[:limit]
 
     return ConcentrationResponse(
         items=items,

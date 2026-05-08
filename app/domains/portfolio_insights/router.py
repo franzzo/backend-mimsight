@@ -67,12 +67,11 @@ router = APIRouter(prefix="/portfolio-insights", tags=["portfolio-insights"])
 
 @router.get("/concentration", response_model=ConcentrationResponse)
 async def concentration(
-    limit: int = Query(10, ge=1, le=50),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ) -> ConcentrationResponse:
-    """Top-N vendor concentration with Blue/Yellow/Grey spend segmentation."""
-    return await service.get_top_concentration(session, current_user, limit=limit)
+    """All Strategic Lock-In vendors with Blue/Yellow/Grey spend segmentation, sorted by spend descending."""
+    return await service.get_top_concentration(session, current_user)
 
 
 @router.get("/risk-distribution", response_model=RiskDistributionResponse)
