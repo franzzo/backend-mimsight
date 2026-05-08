@@ -159,9 +159,10 @@ async def get_top_concentration(
             continue
 
         total_pct = (vc.total_spend / tenant_total * 100) if tenant_total > 0 else Decimal("0")
-        core_pct = (vc.core_spend / vc.total_spend * 100) if vc.total_spend > 0 else Decimal("0")
-        overlap_pct = (vc.overlap_spend / vc.total_spend * 100) if vc.total_spend > 0 else Decimal("0")
-        grey_pct = (vc.grey_spend / vc.total_spend * 100) if vc.total_spend > 0 else Decimal("0")
+        core_pct = (vc.core_spend / vc.total_spend * 100).quantize(Decimal("0.01")) if vc.total_spend > 0 else Decimal("0")
+        overlap_pct = (vc.overlap_spend / vc.total_spend * 100).quantize(Decimal("0.01")) if vc.total_spend > 0 else Decimal("0")
+        # grey_pct is computed as remainder so core + overlap + grey = exactly 100.00
+        grey_pct = (Decimal("100") - core_pct - overlap_pct) if vc.total_spend > 0 else Decimal("0")
 
         items.append(VendorConcentrationItem(
             vendor_id=vc.vendor_id,
@@ -169,11 +170,11 @@ async def get_top_concentration(
             total_spend=vc.total_spend,
             total_pct=total_pct.quantize(Decimal("0.01")),
             core_spend=vc.core_spend,
-            core_pct=core_pct.quantize(Decimal("0.01")),
+            core_pct=core_pct,
             overlap_spend=vc.overlap_spend,
-            overlap_pct=overlap_pct.quantize(Decimal("0.01")),
+            overlap_pct=overlap_pct,
             grey_spend=vc.grey_spend,
-            grey_pct=grey_pct.quantize(Decimal("0.01")),
+            grey_pct=grey_pct,
             quadrant=score.quadrant,
         ))
 

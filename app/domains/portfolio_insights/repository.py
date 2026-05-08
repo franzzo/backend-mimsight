@@ -710,7 +710,7 @@ async def get_subscription_rollup_inputs(
                 s.annual_cost,
                 s.licensed_seats,
                 tse.embeddedness_score,
-                COALESCE(tc.numeric_value, 50) AS criticality_value
+                COALESCE(tcwo.numeric_value, tc.numeric_value, 50) AS criticality_value
             FROM subscriptions s
             JOIN contracts c ON c.contract_id = s.contract_id
             JOIN tenant_subscription_embeddedness tse
@@ -720,6 +720,10 @@ async def get_subscription_rollup_inputs(
             JOIN vendor_products vp ON vp.product_id = s.product_id
             LEFT JOIN taxonomy_criticalities tc
                 ON tc.code = COALESCE(s.criticality_override, vp.product_criticality)
+            LEFT JOIN tenant_criticality_weight_overrides tcwo
+                ON tcwo.criticality_code = COALESCE(s.criticality_override, vp.product_criticality)
+               AND tcwo.tenant_id = CAST(:tid AS uuid)
+               AND tcwo.deleted_at IS NULL
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND c.vendor_id = CAST(:vid AS uuid)
               AND s.deleted_at IS NULL
@@ -930,7 +934,7 @@ async def load_tenant_analytics_context(
                 c.auto_renewal,
                 (c.internal_owner_id IS NOT NULL OR c.backup_owner_id IS NOT NULL
                  OR s.internal_owner_id IS NOT NULL) AS has_owner,
-                COALESCE(tc.numeric_value, 1) AS criticality_value,
+                COALESCE(tcwo.numeric_value, tc.numeric_value, 1) AS criticality_value,
                 s.annual_cost
             FROM subscriptions s
             JOIN contracts c ON c.contract_id = s.contract_id
@@ -938,6 +942,10 @@ async def load_tenant_analytics_context(
             LEFT JOIN vendor_products vp ON vp.product_id = s.product_id
             LEFT JOIN taxonomy_criticalities tc
                 ON tc.code = COALESCE(s.criticality_override, vp.product_criticality)
+            LEFT JOIN tenant_criticality_weight_overrides tcwo
+                ON tcwo.criticality_code = COALESCE(s.criticality_override, vp.product_criticality)
+               AND tcwo.tenant_id = CAST(:tid AS uuid)
+               AND tcwo.deleted_at IS NULL
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND s.deleted_at IS NULL AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
@@ -1296,12 +1304,16 @@ async def get_vendor_risk_recompute_data(
     # ── Product criticality (max numeric_value for vendor's products) ─────────
     crit_row = await session.execute(
         text("""
-            SELECT COALESCE(MAX(tc.numeric_value), 50) AS max_crit
+            SELECT COALESCE(MAX(COALESCE(tcwo.numeric_value, tc.numeric_value)), 50) AS max_crit
             FROM vendor_products vp
             JOIN taxonomy_criticalities tc ON tc.code = vp.product_criticality
+            LEFT JOIN tenant_criticality_weight_overrides tcwo
+                ON tcwo.criticality_code = vp.product_criticality
+               AND tcwo.tenant_id = CAST(:tid AS uuid)
+               AND tcwo.deleted_at IS NULL
             WHERE vp.vendor_id = CAST(:vid AS uuid)
               AND vp.deleted_at IS NULL
-        """).bindparams(vid=str(vendor_id))
+        """).bindparams(vid=str(vendor_id), tid=str(tenant_id))
     )
     max_crit = crit_row.scalar_one()
     max_criticality_score = Decimal(str(max_crit)) if max_crit is not None else Decimal("50")
