@@ -77,6 +77,15 @@ class ScoringPreset(TimestampMixin, Base):
             "embed_high_band > embed_medium_band",
             name="ck_scoring_presets_embed_band_order",
         ),
+        CheckConstraint(
+            "sw_weight_embed + sw_weight_time + sw_weight_cost "
+            "+ sw_weight_no_alternative + sw_weight_regulatory = 1.000",
+            name="ck_scoring_presets_sw_weights_sum",
+        ),
+        CheckConstraint(
+            "sw_time_normaliser_days BETWEEN 30 AND 730",
+            name="ck_scoring_presets_sw_normaliser",
+        ),
     )
 
     preset_code: Mapped[str] = mapped_column(String(50), primary_key=True)
@@ -101,6 +110,12 @@ class ScoringPreset(TimestampMixin, Base):
     embed_high_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False, default=Decimal("9.0"))
     embed_medium_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False, default=Decimal("6.0"))
     insight_rule_params: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    sw_weight_embed: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False, default=Decimal("0.450"))
+    sw_weight_time: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False, default=Decimal("0.200"))
+    sw_weight_cost: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False, default=Decimal("0.200"))
+    sw_weight_no_alternative: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False, default=Decimal("0.100"))
+    sw_weight_regulatory: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False, default=Decimal("0.050"))
+    sw_time_normaliser_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
@@ -141,6 +156,15 @@ class TenantScoringConfig(TenantScopedMixin, TimestampMixin, Base):
             "embed_high_band > embed_medium_band",
             name="ck_tenant_scoring_embed_band_order",
         ),
+        CheckConstraint(
+            "sw_weight_embed + sw_weight_time + sw_weight_cost "
+            "+ sw_weight_no_alternative + sw_weight_regulatory = 1.000",
+            name="ck_tenant_scoring_sw_weights_sum",
+        ),
+        CheckConstraint(
+            "sw_time_normaliser_days BETWEEN 30 AND 730",
+            name="ck_tenant_scoring_sw_normaliser",
+        ),
     )
 
     # Override mixin: tenant_id is the PK (one config row per tenant)
@@ -169,6 +193,12 @@ class TenantScoringConfig(TenantScopedMixin, TimestampMixin, Base):
     embed_high_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False)
     embed_medium_band: Mapped[Decimal] = mapped_column(Numeric(4, 1), nullable=False)
     insight_rule_params: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    sw_weight_embed: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
+    sw_weight_time: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
+    sw_weight_cost: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
+    sw_weight_no_alternative: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
+    sw_weight_regulatory: Mapped[Decimal] = mapped_column(Numeric(4, 3), nullable=False)
+    sw_time_normaliser_days: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )

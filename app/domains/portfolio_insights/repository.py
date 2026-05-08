@@ -40,6 +40,7 @@ from app.domains.portfolio_insights.models import (
     TenantSubscriptionEmbeddedness,
     VendorRiskScore,
 )
+from app.domains.portfolio_insights.scoring.weights import SwitchingDifficultyWeights
 from app.domains.portfolio_insights.schemas import (
     ClusterRow,
     ScoringPresetRead,
@@ -219,14 +220,19 @@ def _score_one_product(
     no_alt_count: int,
     total_deps: int,
     has_regulatory: bool,
+    sw_weights: SwitchingDifficultyWeights,
 ) -> Decimal:
-    embed_base = (embed_score / Decimal("12")) * Decimal("50")
-    time_pts   = min(Decimal(max_days) / Decimal("90") * Decimal("20"), Decimal("20"))
+    hundred = Decimal("100")
+    normaliser = Decimal(str(sw_weights.time_normaliser_days))
     spend_base = product_spend if product_spend > 0 else Decimal("1")
-    cost_pts   = min(total_cost / spend_base * Decimal("20"), Decimal("20"))
-    alt_pts    = (Decimal(no_alt_count) / Decimal(total_deps) * Decimal("10")) if total_deps > 0 else Decimal("0")
-    reg_pts    = Decimal("5") if has_regulatory else Decimal("0")
-    score      = min(embed_base + time_pts + cost_pts + alt_pts + reg_pts, Decimal("100"))
+
+    embed_pts = sw_weights.w_embed * (embed_score / Decimal("12")) * hundred
+    time_pts  = sw_weights.w_time  * min(Decimal(max_days) / normaliser, Decimal("1")) * hundred
+    cost_pts  = sw_weights.w_cost  * min(total_cost / spend_base, Decimal("1")) * hundred
+    alt_pts   = sw_weights.w_no_alternative * (Decimal(no_alt_count) / Decimal(total_deps)) * hundred if total_deps > 0 else Decimal("0")
+    reg_pts   = sw_weights.w_regulatory * hundred if has_regulatory else Decimal("0")
+
+    score = min(embed_pts + time_pts + cost_pts + alt_pts + reg_pts, hundred)
     return max(score, Decimal("75")) if has_regulatory else score
 
 
@@ -234,15 +240,16 @@ async def compute_switching_difficulty_score(
     session: AsyncSession,
     tenant_id: UUID,
     sub_ids_pg: str,
+    sw_weights: SwitchingDifficultyWeights,
 ) -> Decimal:
     """Compute switching difficulty score (0–100) at product level, MAX-rolled to vendor.
 
     For each product the tenant subscribes to through this vendor:
       - embed_score  from tenant_subscription_embeddedness (0–12)
       - dependency aggregates from subscription_dependencies
-    Apply the additive formula via _score_one_product, then return the vendor MAX.
-    The vendor is as hard to exit as its single hardest-to-exit product.
-    Falls back to 50 when no product data exists (neutral default).
+    Apply the additive formula via _score_one_product using tenant-resolved sw_weights,
+    then return the vendor MAX.  The vendor is as hard to exit as its single
+    hardest-to-exit product.  Falls back to 50 when no product data exists.
     """
     rows = await session.execute(
         text("""
@@ -281,6 +288,7 @@ async def compute_switching_difficulty_score(
             no_alt_count=int(p["no_alt_count"] or 0),
             total_deps=int(p["total_deps"] or 0),
             has_regulatory=bool(p["has_regulatory"]),
+            sw_weights=sw_weights,
         )
         for p in products
     )
@@ -1115,13 +1123,18 @@ async def get_active_vendor_ids_for_tenant(
 
 
 async def get_vendor_risk_recompute_data(
-    session: AsyncSession, tenant_id: UUID, vendor_id: UUID,
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_id: UUID,
+    sw_weights: SwitchingDifficultyWeights,
 ) -> VendorRiskRecomputeData | None:
     """Collect all inputs needed to recompute one vendor's risk score.
 
     Returns None if the vendor has no active subscriptions for this tenant.
     Queries are explicit (no RLS reliance) so they work in both tenant-session
     and raw-session contexts (e.g. background worker calls).
+    sw_weights are resolved by the caller (service layer) and passed in so
+    the formula is fully tenant-configurable without a second DB round-trip.
     """
     # ── Vendor meta ──────────────────────────────────────────────────────────
     vendor_row = await session.execute(
@@ -1336,6 +1349,7 @@ async def get_vendor_risk_recompute_data(
         session,
         tenant_id=tenant_id,
         sub_ids_pg=sub_ids_pg,
+        sw_weights=sw_weights,
     )
 
     return VendorRiskRecomputeData(

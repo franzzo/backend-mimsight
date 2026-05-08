@@ -337,6 +337,14 @@ def _wipe(conn, products: dict[str, str]) -> None:
     conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{live_tid}' AND parent_unit_id IS NOT NULL"))
     conn.execute(text(f"DELETE FROM business_units WHERE tenant_id = '{live_tid}'"))
 
+    # Step E2 — catch notifications cross-assigned to this tenant's users from other tenants
+    conn.execute(text(f"""
+        DELETE FROM notifications
+        WHERE assigned_to IN (
+            SELECT user_id FROM user_accounts WHERE tenant_id = '{live_tid}'
+        )
+    """))
+
     # Step F — users
     conn.execute(text(f"DELETE FROM user_accounts WHERE tenant_id = '{live_tid}'"))
 

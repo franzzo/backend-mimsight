@@ -272,6 +272,12 @@ class ScoringPresetRead(ReadBaseModel):
     embed_high_band: Decimal
     embed_medium_band: Decimal
     insight_rule_params: InsightRuleParams
+    sw_weight_embed: Decimal
+    sw_weight_time: Decimal
+    sw_weight_cost: Decimal
+    sw_weight_no_alternative: Decimal
+    sw_weight_regulatory: Decimal
+    sw_time_normaliser_days: int
 
 class TenantScoringConfigUpdate(BaseModel):
     preset_code: str | None = None
@@ -294,6 +300,12 @@ class TenantScoringConfigUpdate(BaseModel):
     embed_high_band: Decimal | None = None
     embed_medium_band: Decimal | None = None
     insight_rule_params: InsightRuleParams | None = None
+    sw_weight_embed: Decimal | None = None
+    sw_weight_time: Decimal | None = None
+    sw_weight_cost: Decimal | None = None
+    sw_weight_no_alternative: Decimal | None = None
+    sw_weight_regulatory: Decimal | None = None
+    sw_time_normaliser_days: int | None = Field(default=None, ge=30, le=730)
     change_reason: str | None = None
 
     @field_validator(
@@ -320,6 +332,16 @@ class TenantScoringConfigUpdate(BaseModel):
             raise ValueError("must be in [0, 12]")
         return v
 
+    @field_validator(
+        "sw_weight_embed", "sw_weight_time", "sw_weight_cost",
+        "sw_weight_no_alternative", "sw_weight_regulatory",
+    )
+    @classmethod
+    def _sw_weight_range(cls, v: Decimal | None) -> Decimal | None:
+        if v is not None and (v < 0 or v > 1):
+            raise ValueError("switching difficulty weight must be in [0.0, 1.0]")
+        return v
+
 class TenantScoringConfigRead(ReadBaseModel):
     tenant_id: UUID
     preset_code: str
@@ -342,6 +364,12 @@ class TenantScoringConfigRead(ReadBaseModel):
     embed_high_band: Decimal
     embed_medium_band: Decimal
     insight_rule_params: InsightRuleParams
+    sw_weight_embed: Decimal
+    sw_weight_time: Decimal
+    sw_weight_cost: Decimal
+    sw_weight_no_alternative: Decimal
+    sw_weight_regulatory: Decimal
+    sw_time_normaliser_days: int
     updated_at: datetime
 
 

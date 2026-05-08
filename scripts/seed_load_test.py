@@ -517,14 +517,25 @@ def _seed_scoring_config(conn) -> None:
             criticality_cutoff, switching_cutoff,
             ew_cost, ew_seat_count, ew_criticality,
             insight_cooldown_days,
+            concentration_overlap_threshold, concentration_grey_util_threshold,
+            embed_high_band, embed_medium_band,
+            insight_rule_params,
+            sw_weight_embed, sw_weight_time, sw_weight_cost,
+            sw_weight_no_alternative, sw_weight_regulatory,
+            sw_time_normaliser_days,
             created_at, updated_at
         ) VALUES (
-            '{LOAD_T}', 'GENERIC',
-            0.250, 0.200, 0.200, 0.150, 0.100, 0.100,
+            '{LOAD_T}', 'PHYSICAL_COMMODITY',
+            0.250, 0.250, 0.150, 0.200, 0.100, 0.050,
             70.0, 40.0,
             50.0, 50.0,
             0.600, 0.250, 0.150,
             7,
+            40.0, 30.0,
+            9.0, 6.0,
+            '{{}}',
+            0.300, 0.150, 0.100, 0.400, 0.050,
+            270,
             NOW(), NOW()
         ) ON CONFLICT (tenant_id) DO NOTHING
     """))

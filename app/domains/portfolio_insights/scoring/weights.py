@@ -15,6 +15,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.portfolio_insights.scoring.embeddedness import RollupWeights
 from app.domains.portfolio_insights.scoring.risk import RiskWeights
 
+
+@dataclass(frozen=True)
+class SwitchingDifficultyWeights:
+    """Tenant-configurable formula weights for compute_switching_difficulty_score.
+
+    Five components must sum to 1.000 (enforced by DB CHECK constraint).
+    time_normaliser_days defines the switchover duration at which the time
+    component reaches its maximum contribution.
+    """
+    w_embed: Decimal           # embeddedness depth component (API integrations etc.)
+    w_time: Decimal            # switchover time component (migration duration)
+    w_cost: Decimal            # switchover cost component (migration spend)
+    w_no_alternative: Decimal  # no-alternative dependency component
+    w_regulatory: Decimal      # regulatory reference component
+    time_normaliser_days: int  # days at which time component maxes out
+
 # GENERIC preset fallback — mirrors the seed row in migration p65.
 # Used when a tenant has no scoring config row (should not happen after onboarding,
 # but guards against edge cases in tests and data-repair scenarios).
@@ -25,6 +41,7 @@ _GENERIC_PRESET_CODE = "GENERIC"
 class ResolvedTenantWeights:
     risk_weights: RiskWeights
     embedded_rollup_weights: RollupWeights
+    sw_weights: SwitchingDifficultyWeights
     threshold_high: Decimal
     threshold_moderate: Decimal
     criticality_cutoff: Decimal
@@ -90,6 +107,14 @@ async def resolve_tenant_weights(
             ew_seat_count=Decimal(str(config["ew_seat_count"])),
             ew_criticality=Decimal(str(config["ew_criticality"])),
         ),
+        sw_weights=SwitchingDifficultyWeights(
+            w_embed=Decimal(str(config["sw_weight_embed"])),
+            w_time=Decimal(str(config["sw_weight_time"])),
+            w_cost=Decimal(str(config["sw_weight_cost"])),
+            w_no_alternative=Decimal(str(config["sw_weight_no_alternative"])),
+            w_regulatory=Decimal(str(config["sw_weight_regulatory"])),
+            time_normaliser_days=int(config["sw_time_normaliser_days"]),
+        ),
         threshold_high=Decimal(str(config["threshold_high"])),
         threshold_moderate=Decimal(str(config["threshold_moderate"])),
         criticality_cutoff=Decimal(str(config["criticality_cutoff"])),
@@ -120,6 +145,14 @@ def _hardcoded_generic_fallback() -> ResolvedTenantWeights:
             ew_cost=Decimal("0.60"),
             ew_seat_count=Decimal("0.25"),
             ew_criticality=Decimal("0.15"),
+        ),
+        sw_weights=SwitchingDifficultyWeights(
+            w_embed=Decimal("0.450"),
+            w_time=Decimal("0.200"),
+            w_cost=Decimal("0.200"),
+            w_no_alternative=Decimal("0.100"),
+            w_regulatory=Decimal("0.050"),
+            time_normaliser_days=90,
         ),
         threshold_high=Decimal("70.0"),
         threshold_moderate=Decimal("40.0"),

@@ -307,7 +307,13 @@ async def recompute_vendor_risk(
     Tenant context is set explicitly in queries (not via RLS) so this works from
     both API-session and background-worker contexts.
     """
-    data = await repository.get_vendor_risk_recompute_data(session, tenant_id, vendor_id)
+    # Resolve weights first — sw_weights are needed by get_vendor_risk_recompute_data
+    tenant = await get_tenant(session, tenant_id)
+    weights_cfg = await resolve_tenant_weights(session, tenant_id)
+
+    data = await repository.get_vendor_risk_recompute_data(
+        session, tenant_id, vendor_id, sw_weights=weights_cfg.sw_weights,
+    )
     if data is None:
         # No active subscriptions for this vendor+tenant — nothing to compute
         return
@@ -317,9 +323,6 @@ async def recompute_vendor_risk(
         session, tenant_id, vendor_id
     )
     previous_quadrant = previous_score.quadrant if previous_score else None
-
-    tenant = await get_tenant(session, tenant_id)
-    weights_cfg = await resolve_tenant_weights(session, tenant_id)
 
     risk_inputs = RiskInputs(
         days_to_expiry=data.days_to_expiry,
@@ -957,6 +960,12 @@ def _config_to_snapshot(cfg: TenantScoringConfig) -> dict:
         "embed_high_band": str(cfg.embed_high_band),
         "embed_medium_band": str(cfg.embed_medium_band),
         "insight_rule_params": cfg.insight_rule_params,
+        "sw_weight_embed": str(cfg.sw_weight_embed),
+        "sw_weight_time": str(cfg.sw_weight_time),
+        "sw_weight_cost": str(cfg.sw_weight_cost),
+        "sw_weight_no_alternative": str(cfg.sw_weight_no_alternative),
+        "sw_weight_regulatory": str(cfg.sw_weight_regulatory),
+        "sw_time_normaliser_days": cfg.sw_time_normaliser_days,
     }
 
 
@@ -1031,7 +1040,7 @@ async def _enqueue_recompute_all(tenant_id: UUID) -> None:
 async def initialise_tenant_scoring_config(
     session: AsyncSession,
     tenant_id: UUID,
-    preset_code: str = "GENERIC",
+    preset_code: str = "PHYSICAL_COMMODITY",
 ) -> TenantScoringConfig:
     """Create tenant_scoring_configs from a preset during tenant onboarding.
 
@@ -1039,6 +1048,7 @@ async def initialise_tenant_scoring_config(
     Falls back to GENERIC preset if the requested preset_code is not found.
     Called from tenants/service.py::create_tenant_admin() so every new tenant
     receives a scoring config on creation without requiring a manual step.
+    Default is PHYSICAL_COMMODITY — the primary market for this product.
     """
     existing = await repository.get_tenant_scoring_config(session, tenant_id)
     if existing is not None:
@@ -1072,6 +1082,12 @@ async def initialise_tenant_scoring_config(
         embed_high_band=preset.embed_high_band,
         embed_medium_band=preset.embed_medium_band,
         insight_rule_params=preset.insight_rule_params,
+        sw_weight_embed=preset.sw_weight_embed,
+        sw_weight_time=preset.sw_weight_time,
+        sw_weight_cost=preset.sw_weight_cost,
+        sw_weight_no_alternative=preset.sw_weight_no_alternative,
+        sw_weight_regulatory=preset.sw_weight_regulatory,
+        sw_time_normaliser_days=preset.sw_time_normaliser_days,
     )
     return await repository.create_tenant_scoring_config(session, cfg)
 
@@ -1146,6 +1162,12 @@ async def update_tenant_scoring_config(
         cfg.embed_high_band = preset.embed_high_band
         cfg.embed_medium_band = preset.embed_medium_band
         cfg.insight_rule_params = preset.insight_rule_params
+        cfg.sw_weight_embed = preset.sw_weight_embed
+        cfg.sw_weight_time = preset.sw_weight_time
+        cfg.sw_weight_cost = preset.sw_weight_cost
+        cfg.sw_weight_no_alternative = preset.sw_weight_no_alternative
+        cfg.sw_weight_regulatory = preset.sw_weight_regulatory
+        cfg.sw_time_normaliser_days = preset.sw_time_normaliser_days
 
     # Step 2 — apply individual field overrides (only fields explicitly sent in the request).
     _weight_fields = (
@@ -1154,6 +1176,8 @@ async def update_tenant_scoring_config(
         "ew_cost", "ew_seat_count", "ew_criticality",
         "concentration_overlap_threshold", "concentration_grey_util_threshold",
         "embed_high_band", "embed_medium_band",
+        "sw_weight_embed", "sw_weight_time", "sw_weight_cost",
+        "sw_weight_no_alternative", "sw_weight_regulatory",
     )
     for field_name in _weight_fields:
         if field_name in payload.model_fields_set:
@@ -1166,6 +1190,9 @@ async def update_tenant_scoring_config(
 
     if "insight_rule_params" in payload.model_fields_set and payload.insight_rule_params is not None:
         cfg.insight_rule_params = payload.insight_rule_params.model_dump()
+
+    if "sw_time_normaliser_days" in payload.model_fields_set and payload.sw_time_normaliser_days is not None:
+        cfg.sw_time_normaliser_days = payload.sw_time_normaliser_days
 
     # Step 3 — validate weight sums before touching the DB.
     risk_sum = (
@@ -1193,6 +1220,18 @@ async def update_tenant_scoring_config(
             "INVALID_BANDS",
             f"embed_high_band ({cfg.embed_high_band}) must be greater than "
             f"embed_medium_band ({cfg.embed_medium_band}).",
+        )
+
+    sw_sum = (
+        cfg.sw_weight_embed + cfg.sw_weight_time + cfg.sw_weight_cost
+        + cfg.sw_weight_no_alternative + cfg.sw_weight_regulatory
+    )
+    if abs(sw_sum - Decimal("1.000")) > Decimal("0.001"):
+        raise BusinessRuleViolation(
+            "INVALID_WEIGHTS",
+            f"Switching difficulty weights must sum to 1.000 (got {sw_sum:.3f}). "
+            "Adjust sw_weight_embed + sw_weight_time + sw_weight_cost "
+            "+ sw_weight_no_alternative + sw_weight_regulatory = 1.000.",
         )
 
     cfg.updated_by = current_user.user_id
