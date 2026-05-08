@@ -9,12 +9,13 @@ lazy="selectin" relationships load within the async greenlet before serializatio
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import bindparam, or_, select, text
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # cross-domain JOIN dependency
@@ -27,6 +28,8 @@ from app.domains.overlaps.models import OverlapAnalysis  # noqa: F401
 from app.domains.usage.models import UsageMetric  # noqa: F401
 # cross-domain JOIN dependency
 from app.domains.benchmarks.models import BenchmarkAggregate  # noqa: F401
+# cross-domain JOIN dependency
+from app.domains.tenants.models import UserAccount  # noqa: F401
 
 from app.domains.portfolio_insights.models import (
     ActionableInsight,
@@ -429,15 +432,22 @@ async def write_scoring_config_history(
 # ─── Reads (typed, never list[dict]) ─────────────────────────────────────────
 
 async def get_vendor_risk_scores(
-    session: AsyncSession, tenant_id: UUID,
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_ids: list[UUID] | None = None,
 ) -> list[VendorRiskScore]:
-    """Return all active vendor_risk_scores rows for this tenant."""
-    result = await session.execute(
-        select(VendorRiskScore).where(
-            VendorRiskScore.tenant_id == tenant_id,
-            VendorRiskScore.deleted_at.is_(None),
-        )
+    """Return active vendor_risk_scores rows for this tenant.
+
+    Pass vendor_ids to restrict to a pre-resolved set of vendors (e.g. from
+    portfolio filter params).  An empty list returns zero rows; None returns all.
+    """
+    query = select(VendorRiskScore).where(
+        VendorRiskScore.tenant_id == tenant_id,
+        VendorRiskScore.deleted_at.is_(None),
     )
+    if vendor_ids is not None:
+        query = query.where(VendorRiskScore.vendor_id.in_(vendor_ids))
+    result = await session.execute(query)
     return list(result.scalars().all())
 
 
@@ -455,6 +465,84 @@ async def get_vendor_risk_score_by_vendor(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def get_bu_ids_for_office_location(
+    session: AsyncSession,
+    tenant_id: UUID,
+    office_location: str,
+) -> list[UUID]:
+    """Return all BU IDs assigned to users located at the given office."""
+    rows = await session.execute(
+        select(UserAccount.assigned_business_units).where(
+            UserAccount.tenant_id == tenant_id,
+            UserAccount.office_location == office_location,
+            UserAccount.deleted_at.is_(None),
+            UserAccount.assigned_business_units.isnot(None),
+        )
+    )
+    seen: set[UUID] = set()
+    result: list[UUID] = []
+    for bu_list in rows.scalars().all():
+        if bu_list:
+            for bu_id in bu_list:
+                if bu_id not in seen:
+                    seen.add(bu_id)
+                    result.append(bu_id)
+    return result
+
+
+async def get_filtered_vendor_ids(
+    session: AsyncSession,
+    tenant_id: UUID,
+    bu_ids: list[UUID] | None,
+    renewal_window_days: int | None,
+) -> list[UUID] | None:
+    """Return vendor IDs that satisfy BU and/or renewal window constraints.
+
+    Returns None when neither filter is active (caller should not restrict).
+    Returns an empty list when filters are active but no vendors match.
+    """
+    if bu_ids is None and renewal_window_days is None:
+        return None
+
+    matched: set[UUID] | None = None
+
+    if bu_ids is not None:
+        stmt = (
+            select(Subscription.vendor_id)
+            .where(
+                Subscription.tenant_id == tenant_id,
+                Subscription.deleted_at.is_(None),
+                Subscription.business_unit_id.in_(bu_ids),
+            )
+            .distinct()
+        )
+        rows = await session.execute(stmt)
+        ids: set[UUID] = {UUID(str(r)) for r in rows.scalars().all()}
+        matched = ids if matched is None else matched & ids
+
+    if renewal_window_days is not None:
+        today = date.today()
+        cutoff = today + timedelta(days=renewal_window_days)
+        stmt = (
+            select(Subscription.vendor_id)
+            .join(Contract, Contract.contract_id == Subscription.contract_id)
+            .where(
+                Subscription.tenant_id == tenant_id,
+                Subscription.deleted_at.is_(None),
+                Contract.deleted_at.is_(None),
+                Contract.contract_status.not_in(["EXPIRED", "TERMINATED"]),
+                Contract.contract_end_date >= today,
+                Contract.contract_end_date <= cutoff,
+            )
+            .distinct()
+        )
+        rows = await session.execute(stmt)
+        ids = {UUID(str(r)) for r in rows.scalars().all()}
+        matched = ids if matched is None else matched & ids
+
+    return list(matched) if matched is not None else []
 
 
 async def get_tenant_total_spend(
@@ -476,17 +564,20 @@ async def get_tenant_total_spend(
 
 
 async def get_subs_with_overlap_and_utilisation(
-    session: AsyncSession, tenant_id: UUID,
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_ids: list[UUID] | None = None,
 ) -> "list[SubscriptionConcentrationInput]":
     """Return per-subscription concentration inputs for the tenant.
 
-    For each active subscription: vendor_id, annual_cost, max composite overlap score
-    (across non-excluded overlap_analyses), and average utilisation_pct from usage_records.
+    Pass vendor_ids to restrict to a pre-resolved set of vendors (portfolio
+    filter params).  None returns all vendors; empty list returns nothing.
     """
     from app.domains.portfolio_insights.scoring.concentration import SubscriptionConcentrationInput
 
-    rows = await session.execute(
-        text("""
+    vendor_filter = "AND s.vendor_id IN :vids" if vendor_ids is not None else ""
+
+    stmt = text(f"""
             WITH sub_overlaps AS (
                 SELECT sub_id, MAX(composite_overlap_score) AS max_overlap
                 FROM (
@@ -524,8 +615,15 @@ async def get_subs_with_overlap_and_utilisation(
               AND s.deleted_at IS NULL
               AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
-        """).bindparams(tid=str(tenant_id))
-    )
+              {vendor_filter}
+    """)
+
+    exec_params: dict = {"tid": str(tenant_id)}
+    if vendor_ids is not None:
+        stmt = stmt.bindparams(bindparam("vids", expanding=True, type_=PGUUID(as_uuid=True)))
+        exec_params["vids"] = vendor_ids
+
+    rows = await session.execute(stmt, exec_params)
     return [
         SubscriptionConcentrationInput(
             subscription_id=UUID(str(r.subscription_id)),
@@ -1393,13 +1491,20 @@ async def get_vendor_risk_recompute_data(
 # ─── Component 6: Portfolio Overview ─────────────────────────────────────────
 
 async def get_portfolio_overview_rows(
-    session: AsyncSession, tenant_id: UUID,
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_ids: list[UUID] | None = None,
 ) -> list["PortfolioOverviewItem"]:
-    """Return one row per vendor visible to tenant, ordered by spend descending."""
+    """Return one row per vendor visible to tenant, ordered by spend descending.
+
+    Pass vendor_ids to restrict to a pre-resolved set of vendors (portfolio
+    filter params).  None returns all vendors; empty list returns nothing.
+    """
     from app.domains.portfolio_insights.schemas import PortfolioOverviewItem
 
-    rows = await session.execute(
-        text("""
+    vendor_filter = "AND vrs.vendor_id IN :vids" if vendor_ids is not None else ""
+
+    stmt = text(f"""
             SELECT
                 v.vendor_id,
                 v.vendor_name,
@@ -1421,6 +1526,7 @@ async def get_portfolio_overview_rows(
                AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
             WHERE vrs.tenant_id = CAST(:tid AS uuid)
               AND vrs.deleted_at IS NULL
+              {vendor_filter}
             GROUP BY
                 v.vendor_id,
                 v.vendor_name,
@@ -1431,8 +1537,14 @@ async def get_portfolio_overview_rows(
                 vrs.currency_code,
                 vrs.spend_share_pct
             ORDER BY vrs.tenant_spend DESC NULLS LAST
-        """).bindparams(tid=str(tenant_id))
-    )
+    """)
+
+    exec_params: dict = {"tid": str(tenant_id)}
+    if vendor_ids is not None:
+        stmt = stmt.bindparams(bindparam("vids", expanding=True, type_=PGUUID(as_uuid=True)))
+        exec_params["vids"] = vendor_ids
+
+    rows = await session.execute(stmt, exec_params)
     return [
         PortfolioOverviewItem(
             vendor_id=UUID(str(r.vendor_id)),

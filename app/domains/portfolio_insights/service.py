@@ -108,9 +108,55 @@ def _require_procurement_manager(current_user: CurrentUser) -> None:
 
 # ─── Component 1: Top Vendor Concentration ────────────────────────────────────
 
+async def _resolve_portfolio_filter_vendor_ids(
+    session: AsyncSession,
+    tenant_id: UUID,
+    office_location: str | None,
+    business_unit_id: UUID | None,
+    vendor_id: UUID | None,
+    renewal_window_days: int | None,
+) -> list[UUID] | None:
+    """Resolve UI filter params to a vendor ID allowlist, or None for no restriction.
+
+    Combines office_location (→ BU IDs) and business_unit_id into a BU scope,
+    intersects with the renewal_window_days constraint, then narrows by vendor_id.
+    Returns None when no filter is active at all.
+    """
+    if all(v is None for v in (office_location, business_unit_id, vendor_id, renewal_window_days)):
+        return None
+
+    # Fast path: single vendor, no BU/renewal scope needed
+    if vendor_id is not None and office_location is None and business_unit_id is None and renewal_window_days is None:
+        return [vendor_id]
+
+    # Resolve office_location → BU IDs, then intersect with explicit business_unit_id
+    bu_ids: list[UUID] | None = None
+    if office_location is not None:
+        bu_ids = await repository.get_bu_ids_for_office_location(session, tenant_id, office_location)
+    if business_unit_id is not None:
+        bu_ids = [business_unit_id] if bu_ids is None else [b for b in bu_ids if b == business_unit_id]
+
+    filtered = await repository.get_filtered_vendor_ids(session, tenant_id, bu_ids, renewal_window_days)
+
+    if filtered is None:
+        # Only vendor_id was set (handled above) — shouldn't reach here, but guard
+        return [vendor_id] if vendor_id is not None else None
+
+    # Narrow the filtered set by vendor_id when both are present
+    if vendor_id is not None:
+        filtered = [v for v in filtered if v == vendor_id]
+
+    return filtered
+
+
 async def get_top_concentration(
     session: AsyncSession,
     current_user: CurrentUser,
+    *,
+    office_location: str | None = None,
+    business_unit_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    renewal_window_days: int | None = None,
 ) -> ConcentrationResponse:
     """Compute Blue/Yellow/Grey spend split per vendor; filter to Strategic Lock-In vendors.
 
@@ -122,8 +168,12 @@ async def get_top_concentration(
     tenant = await get_tenant(session, tenant_id)
     reporting_currency = tenant.reporting_currency
 
+    vendor_ids = await _resolve_portfolio_filter_vendor_ids(
+        session, tenant_id, office_location, business_unit_id, vendor_id, renewal_window_days,
+    )
+
     # Live concentration split from subscriptions + overlaps + usage
-    subs = await repository.get_subs_with_overlap_and_utilisation(session, tenant_id)
+    subs = await repository.get_subs_with_overlap_and_utilisation(session, tenant_id, vendor_ids=vendor_ids)
     if not subs:
         return ConcentrationResponse(
             items=[],
@@ -145,7 +195,7 @@ async def get_top_concentration(
         tenant_total = Decimal("0")
 
     # Load vendor_risk_scores to get quadrant + risk_level per vendor
-    scores = await repository.get_vendor_risk_scores(session, tenant_id)
+    scores = await repository.get_vendor_risk_scores(session, tenant_id, vendor_ids=vendor_ids)
     score_by_vendor: dict[UUID, VendorRiskScore] = {s.vendor_id: s for s in scores}
 
     items: list[VendorConcentrationItem] = []
@@ -192,10 +242,19 @@ async def get_top_concentration(
 # ─── Component 2: Risk Distribution ──────────────────────────────────────────
 
 async def get_risk_distribution(
-    session: AsyncSession, current_user: CurrentUser,
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    office_location: str | None = None,
+    business_unit_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    renewal_window_days: int | None = None,
 ) -> RiskDistributionResponse:
     """Aggregate vendor_risk_scores rows by risk_level → band counts + shares."""
-    scores = await repository.get_vendor_risk_scores(session, current_user.tenant_id)
+    vendor_ids = await _resolve_portfolio_filter_vendor_ids(
+        session, current_user.tenant_id, office_location, business_unit_id, vendor_id, renewal_window_days,
+    )
+    scores = await repository.get_vendor_risk_scores(session, current_user.tenant_id, vendor_ids=vendor_ids)
 
     counts: dict[str, int] = {"HIGH": 0, "MODERATE": 0, "LOW": 0}
     for s in scores:
@@ -266,11 +325,20 @@ async def get_risk_distribution_detail(
 # ─── Component 4: Dependency Matrix ──────────────────────────────────────────
 
 async def get_dependency_matrix(
-    session: AsyncSession, current_user: CurrentUser,
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    office_location: str | None = None,
+    business_unit_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    renewal_window_days: int | None = None,
 ) -> DependencyMatrixResponse:
     """Return all vendor bubbles for this tenant's dependency matrix."""
+    vendor_ids = await _resolve_portfolio_filter_vendor_ids(
+        session, current_user.tenant_id, office_location, business_unit_id, vendor_id, renewal_window_days,
+    )
     tenant = await get_tenant(session, current_user.tenant_id)
-    scores = await repository.get_vendor_risk_scores(session, current_user.tenant_id)
+    scores = await repository.get_vendor_risk_scores(session, current_user.tenant_id, vendor_ids=vendor_ids)
     weights_cfg = await resolve_tenant_weights(session, current_user.tenant_id)
 
     bubbles = [
@@ -1278,9 +1346,17 @@ async def update_tenant_scoring_config(
 async def get_portfolio_overview(
     session: AsyncSession,
     current_user: CurrentUser,
+    *,
+    office_location: str | None = None,
+    business_unit_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+    renewal_window_days: int | None = None,
 ) -> list[PortfolioOverviewItem]:
     """Return one row per vendor in the tenant's portfolio, ordered by spend descending."""
-    return await repository.get_portfolio_overview_rows(session, current_user.tenant_id)
+    vendor_ids = await _resolve_portfolio_filter_vendor_ids(
+        session, current_user.tenant_id, office_location, business_unit_id, vendor_id, renewal_window_days,
+    )
+    return await repository.get_portfolio_overview_rows(session, current_user.tenant_id, vendor_ids=vendor_ids)
 
 
 # ─── Tenant Embeddedness Weight Overrides ─────────────────────────────────────

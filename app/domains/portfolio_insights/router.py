@@ -67,20 +67,40 @@ router = APIRouter(prefix="/portfolio-insights", tags=["portfolio-insights"])
 
 @router.get("/concentration", response_model=ConcentrationResponse)
 async def concentration(
+    office_location: str | None = Query(default=None),
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    renewal_window_days: int | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ) -> ConcentrationResponse:
     """All Strategic Lock-In vendors with Blue/Yellow/Grey spend segmentation, sorted by spend descending."""
-    return await service.get_top_concentration(session, current_user)
+    return await service.get_top_concentration(
+        session, current_user,
+        office_location=office_location,
+        business_unit_id=business_unit_id,
+        vendor_id=vendor_id,
+        renewal_window_days=renewal_window_days,
+    )
 
 
 @router.get("/risk-distribution", response_model=RiskDistributionResponse)
 async def risk_distribution(
+    office_location: str | None = Query(default=None),
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    renewal_window_days: int | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ) -> RiskDistributionResponse:
     """Vendor risk level distribution (HIGH / MODERATE / LOW band counts)."""
-    return await service.get_risk_distribution(session, current_user)
+    return await service.get_risk_distribution(
+        session, current_user,
+        office_location=office_location,
+        business_unit_id=business_unit_id,
+        vendor_id=vendor_id,
+        renewal_window_days=renewal_window_days,
+    )
 
 
 @router.get("/risk-distribution/detail", response_model=RiskDistributionDetailResponse)
@@ -94,11 +114,21 @@ async def risk_distribution_detail(
 
 @router.get("/dependency-matrix", response_model=DependencyMatrixResponse)
 async def dependency_matrix(
+    office_location: str | None = Query(default=None),
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    renewal_window_days: int | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ) -> DependencyMatrixResponse:
     """Dependency matrix bubbles (x=switching difficulty, y=business criticality)."""
-    return await service.get_dependency_matrix(session, current_user)
+    return await service.get_dependency_matrix(
+        session, current_user,
+        office_location=office_location,
+        business_unit_id=business_unit_id,
+        vendor_id=vendor_id,
+        renewal_window_days=renewal_window_days,
+    )
 
 
 # ─── Component 3: Tenant subscription embeddedness CRUD ──────────────────────
@@ -234,11 +264,21 @@ async def cluster_analysis(
 
 @router.get("/portfolio-overview", response_model=list[PortfolioOverviewItem])
 async def portfolio_overview(
+    office_location: str | None = Query(default=None),
+    business_unit_id: UUID | None = Query(default=None),
+    vendor_id: UUID | None = Query(default=None),
+    renewal_window_days: int | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ) -> list[PortfolioOverviewItem]:
     """Full vendor portfolio table: spend, share, contract count and category metadata."""
-    return await service.get_portfolio_overview(session, current_user)
+    return await service.get_portfolio_overview(
+        session, current_user,
+        office_location=office_location,
+        business_unit_id=business_unit_id,
+        vendor_id=vendor_id,
+        renewal_window_days=renewal_window_days,
+    )
 
 
 # ─── B2: Portfolio Embeddedness Summary ──────────────────────────────────────
