@@ -345,6 +345,16 @@ async def get_playbook_detail(
             detail_data["key_limitations"] = market_intel.key_limitations
             detail_data["market_positioning"] = market_intel.market_positioning
 
+        from app.domains.portfolio_insights import repository as pi_repo
+        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+            session, current_user.tenant_id, playbook.vendor_id
+        )
+        if vendor_risk:
+            detail_data["vendor_quadrant"] = vendor_risk.quadrant
+            detail_data["vendor_switching_difficulty"] = vendor_risk.switching_difficulty
+            detail_data["vendor_business_criticality"] = vendor_risk.business_criticality
+            detail_data["vendor_final_risk_score"] = vendor_risk.final_score
+
     return NegotiationPlaybookDetailRead(**detail_data)
 
 

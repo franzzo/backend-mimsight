@@ -76,6 +76,11 @@ class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
     key_strengths: str | None = None
     key_limitations: str | None = None
     market_positioning: str | None = None
+    # Portfolio insights — vendor risk context for playbook planning
+    vendor_quadrant: str | None = None
+    vendor_switching_difficulty: Decimal | None = None
+    vendor_business_criticality: Decimal | None = None
+    vendor_final_risk_score: Decimal | None = None
 
 
 # ─── NegotiationEvent ────────────────────────────────────────────────────────

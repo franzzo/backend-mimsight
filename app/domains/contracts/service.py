@@ -96,9 +96,26 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
 
 async def _contract_to_read(session: "AsyncSession", c: "Contract") -> ContractRead:
     """Build ContractRead from ORM Contract with cross-domain JOIN data."""
+    from app.domains.portfolio_insights import repository as pi_repo
     cross = await repo.get_contract_cross_domain_names(session, c.contract_id)
+    vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+        session, c.tenant_id, c.vendor_id
+    )
+    risk_flag: bool | None = None
+    if vendor_risk:
+        risk_flag = (
+            vendor_risk.final_score >= Decimal("75")
+            or vendor_risk.quadrant == "STRATEGIC_LOCKIN"
+        )
     return ContractRead.model_validate(
-        {**c.__dict__, "vendor_name": cross["vendor_name"], "backup_owner_name": cross["backup_owner_name"]}
+        {
+            **c.__dict__,
+            "vendor_name": cross["vendor_name"],
+            "backup_owner_name": cross["backup_owner_name"],
+            "vendor_quadrant": vendor_risk.quadrant if vendor_risk else None,
+            "vendor_final_risk_score": vendor_risk.final_score if vendor_risk else None,
+            "vendor_risk_flag": risk_flag,
+        }
     )
 
 

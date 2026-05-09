@@ -175,6 +175,17 @@ async def get_contract(
     cross = await contract_repo.get_contract_cross_domain_names(session, contract_id)
     contract.vendor_name = cross["vendor_name"]
     contract.backup_owner_name = cross["backup_owner_name"]
+    from app.domains.portfolio_insights import repository as pi_repo
+    vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+        session, current_user.tenant_id, contract.vendor_id
+    )
+    if vendor_risk:
+        contract.vendor_quadrant = vendor_risk.quadrant
+        contract.vendor_final_risk_score = vendor_risk.final_score
+        contract.vendor_risk_flag = (
+            vendor_risk.final_score >= Decimal("75")
+            or vendor_risk.quadrant == "STRATEGIC_LOCKIN"
+        )
     # BU scoping: ensure user has access to at least one subscription's BU
     user = await tenant_repo.get_user_by_id(session, current_user.user_id)
     if user:

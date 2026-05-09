@@ -119,6 +119,17 @@ class AttestationRecommendationBreakdown(ApiResponseModel):
     unsure: int = 0
 
 
+class CriticalityDivergenceAlert(ApiResponseModel):
+    """Single subscription where user-attested criticality contradicts portfolio_insights business_criticality."""
+    subscription_id: UUID
+    vendor_id: UUID
+    user_dominant_criticality: str
+    platform_business_criticality: float
+    platform_quadrant: str | None
+    divergence_points: float
+    divergence_severity: str
+
+
 class AttestationCampaignSummaryRead(ApiResponseModel):
     """Aggregated summary of a campaign's responses."""
     campaign_id: UUID
@@ -132,6 +143,7 @@ class AttestationCampaignSummaryRead(ApiResponseModel):
     usage_frequency_breakdown: AttestationFrequencyBreakdown
     criticality_breakdown: AttestationCriticalityBreakdown
     recommendation_breakdown: AttestationRecommendationBreakdown
+    criticality_divergence_alerts: list[CriticalityDivergenceAlert] = Field(default_factory=list)
     responses: list[AttestationResponseRead]
 
 

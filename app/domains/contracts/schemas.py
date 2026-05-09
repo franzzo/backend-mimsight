@@ -126,6 +126,10 @@ class ContractRead(ReadBaseModel):
     owner_name_legacy: str | None
     created_at: datetime
     updated_at: datetime
+    # Portfolio insights — vendor risk context
+    vendor_quadrant: str | None = None
+    vendor_final_risk_score: Decimal | None = None
+    vendor_risk_flag: bool | None = None
 
 
 # ─── Phase 9A: Contract Ownership Schemas ───────────────────────────────────

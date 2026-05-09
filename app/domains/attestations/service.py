@@ -31,6 +31,7 @@ from app.domains.attestations.schemas import (
     AttestationResponseRead,
     AttestationResponseUpdate,
     CancelSignal,
+    CriticalityDivergenceAlert,
     MySurveyRead,
     MySurveySubscription,
     RecipientTrackingEntry,
@@ -375,6 +376,54 @@ async def get_campaign_summary(
     if campaign.total_recipients and campaign.total_recipients > 0:
         rate_pct = round((campaign.response_count / campaign.total_recipients) * 100, 1)
 
+    # Criticality divergence detection: flag subscriptions where user-submitted
+    # criticality contradicts the platform's portfolio_insights business_criticality.
+    criticality_divergence_alerts: list[CriticalityDivergenceAlert] = []
+    if responses:
+        from app.domains.portfolio_insights import repository as pi_repo
+        from app.domains.contracts import repository as contract_repo
+
+        _crit_to_numeric = {
+            CriticalityAssessment.MISSION_CRITICAL.value: Decimal("100"),
+            CriticalityAssessment.IMPORTANT.value: Decimal("67"),
+            CriticalityAssessment.NICE_TO_HAVE.value: Decimal("33"),
+            CriticalityAssessment.NOT_NEEDED.value: Decimal("0"),
+        }
+
+        # Group responses by subscription_id to find dominant user criticality per subscription
+        sub_crit_tally: dict[UUID, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for r in responses:
+            crit_key = r.criticality_assessment.value if hasattr(r.criticality_assessment, "value") else r.criticality_assessment
+            sub_crit_tally[r.subscription_id][crit_key] += 1
+
+        for sub_id, tally in sub_crit_tally.items():
+            dominant_crit = max(tally, key=lambda k: tally[k])
+            user_numeric = _crit_to_numeric.get(dominant_crit)
+            if user_numeric is None:
+                continue
+
+            sub = await contract_repo.get_subscription_by_id(session, sub_id)
+            if sub is None:
+                continue
+
+            vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+                session, current_user.tenant_id, sub.vendor_id
+            )
+            if vendor_risk is None:
+                continue
+
+            divergence = abs(user_numeric - vendor_risk.business_criticality)
+            if divergence > Decimal("30"):
+                criticality_divergence_alerts.append(CriticalityDivergenceAlert(
+                    subscription_id=sub_id,
+                    vendor_id=sub.vendor_id,
+                    user_dominant_criticality=dominant_crit,
+                    platform_business_criticality=float(vendor_risk.business_criticality),
+                    platform_quadrant=vendor_risk.quadrant,
+                    divergence_points=float(divergence),
+                    divergence_severity="HIGH" if divergence > Decimal("60") else "MEDIUM",
+                ))
+
     return {
         "campaign_id": campaign.campaign_id,
         "campaign_name": campaign.campaign_name,
@@ -403,6 +452,7 @@ async def get_campaign_summary(
             "cancel": rec_counts.get(RenewalRecommendation.CANCEL.value, 0),
             "unsure": rec_counts.get(RenewalRecommendation.UNSURE.value, 0),
         },
+        "criticality_divergence_alerts": criticality_divergence_alerts,
         "responses": responses,
     }
 
