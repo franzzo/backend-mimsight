@@ -58,7 +58,19 @@ if TYPE_CHECKING:
 
 # ─── Cluster opportunity classifier ──────────────────────────────────────────
 
-def _classify_opportunity(overlap_pct: Decimal, vendor_count: int) -> str:
+def _classify_opportunity(
+    overlap_pct: Decimal,
+    vendor_count: int,
+    *,
+    has_regulatory: bool = False,
+    max_embeddedness: str | None = None,
+) -> str:
+    # Regulatory mandates cannot be consolidated without compliance review.
+    if has_regulatory:
+        return "DIFFERENTIATED"
+    # Highly embedded vendors carry prohibitive switching cost — cap at RATIONALIZE.
+    if max_embeddedness == "HIGH":
+        return "RATIONALIZE" if overlap_pct >= Decimal("35") else "DIFFERENTIATED"
     if overlap_pct >= Decimal("60"):
         return "CONSOLIDATE"
     if overlap_pct >= Decimal("35"):
@@ -66,6 +78,143 @@ def _classify_opportunity(overlap_pct: Decimal, vendor_count: int) -> str:
     if vendor_count >= 2 and overlap_pct > Decimal("0"):
         return "HIGH_SAVINGS"
     return "DIFFERENTIATED"
+
+
+# ─── Narrative context + generator ───────────────────────────────────────────
+# NarrativeContext is the structured handoff between the enriched SQL and the
+# text-generation function. Keeping them separate means the SQL stays in the
+# repo layer and the generation logic is swappable (f-string today, LLM later).
+
+_PRA_SEGMENT = "BENCHMARK_PRICE_REPORTING"
+
+_SECTOR_LABELS: dict[str, str] = {
+    "CRUDE_PRODUCTS": "Oil", "PETCHEMS_CHEMICALS": "Petrochemicals",
+    "LNG": "LNG", "NATURAL_GAS": "Natural Gas", "POWER": "Power",
+    "PRECIOUS_METALS": "Precious Metals", "BASE_METALS": "Base Metals",
+    "IRON_ORE": "Iron Ore", "COAL": "Coal", "CARBON": "Carbon",
+    "AGRICULTURE": "Agriculture", "SHIPPING": "Shipping",
+    "RENEWABLES": "Renewables", "NGL_LPG": "NGL / LPG",
+    "FIXED_INCOME": "Fixed Income", "EQUITIES": "Equities",
+    "DERIVATIVES": "Derivatives", "FOREX": "Forex",
+    "ALL_COMMODITIES": "All Commodities", "ALL_FINANCIALS": "All Financials",
+    "CRYPTOCURRENCIES": "Cryptocurrencies",
+}
+
+_REGION_LABELS: dict[str, str] = {
+    "NORTH_AMERICA": "North America", "EUROPE": "Europe",
+    "ASIA_PACIFIC": "Asia Pacific", "MIDDLE_EAST": "Middle East",
+    "GLOBAL": "Global",
+}
+
+
+@dataclass
+class NarrativeContext:
+    """All domain signals for one vendor pair — the input contract for _generate_narrative."""
+    vendor_a: str
+    vendor_b: str
+    sector: str | None           # market_sector code e.g. "CRUDE_PRODUCTS"
+    segment_a: str | None        # primary_segment code e.g. "BENCHMARK_PRICE_REPORTING"
+    segment_b: str | None
+    region_a: str | None         # primary_region code e.g. "EUROPE"
+    region_b: str | None
+    overlap_pct: int             # composite 0–100
+    geo_overlap_pct: int         # geography dimension 0–100
+    commodity_overlap_pct: int   # commodity dimension 0–100
+    has_pricing_benchmark: bool  # PRICING_BENCHMARK dependency on either subscription
+    has_regulatory: bool         # REGULATORY_REQUIREMENT dependency on either subscription
+    max_switchover_days: int     # max switchover_time_days across both subscriptions
+    embed_label: str             # HIGH / MEDIUM / LOW (highest of both subscriptions)
+
+
+def _generate_narrative(ctx: NarrativeContext) -> str:
+    """Generate a commodity-domain-aware procurement narrative from structured signals.
+
+    Swap this function for an async LLM call in Phase 2 — NarrativeContext is the
+    prompt's structured input; key_narrative: str | None is the output contract.
+    """
+    sector_label = _SECTOR_LABELS.get(ctx.sector or "", ctx.sector or "this market")
+    parts: list[str] = []
+
+    both_pra = ctx.segment_a == _PRA_SEGMENT and ctx.segment_b == _PRA_SEGMENT
+    either_pra = ctx.segment_a == _PRA_SEGMENT or ctx.segment_b == _PRA_SEGMENT
+
+    # ── Opening: PRA-aware vs generic ────────────────────────────────────────
+    if both_pra:
+        parts.append(
+            f"You have overlapping Price Reporting Agency subscriptions "
+            f"({ctx.vendor_a} + {ctx.vendor_b}) in {sector_label} "
+            f"with {ctx.overlap_pct}% composite overlap."
+        )
+    elif either_pra:
+        pra_vendor = ctx.vendor_a if ctx.segment_a == _PRA_SEGMENT else ctx.vendor_b
+        parts.append(
+            f"You are overexposed to vendors in {sector_label} "
+            f"({ctx.vendor_a} + {ctx.vendor_b}) with {ctx.overlap_pct}% overlap. "
+            f"{pra_vendor} is a Price Reporting Agency whose assessments may be "
+            f"referenced in physical contract pricing clauses."
+        )
+    else:
+        parts.append(
+            f"You are overexposed to vendors in {sector_label} "
+            f"({ctx.vendor_a} + {ctx.vendor_b}) with {ctx.overlap_pct}% overlap."
+        )
+
+    # ── Physical contract pricing linkage warning (Gap 3) ────────────────────
+    if ctx.has_pricing_benchmark:
+        parts.append(
+            "One or more subscriptions are flagged as physical contract pricing benchmarks. "
+            "Verify that no active benchmark clauses name these vendors before consolidating."
+        )
+
+    # ── Regulatory protection warning (Gap 2) ────────────────────────────────
+    if ctx.has_regulatory:
+        parts.append(
+            "At least one subscription carries a regulatory mandate — "
+            "a compliance review is required before any consolidation action."
+        )
+
+    # ── Embeddedness / switching cost warning (Gap 5) ────────────────────────
+    if ctx.embed_label == "HIGH":
+        switchover = (
+            f" (estimated switchover: {ctx.max_switchover_days} days)"
+            if ctx.max_switchover_days > 0 else ""
+        )
+        parts.append(
+            f"These vendors are deeply embedded in operational workflows{switchover}. "
+            "Prioritise renegotiation over replacement."
+        )
+
+    # ── Action recommendation: regional split or consolidation (Gap 4) ───────
+    distinct_regions = (
+        ctx.region_a and ctx.region_b
+        and ctx.region_a != ctx.region_b
+        and "GLOBAL" not in (ctx.region_a, ctx.region_b)
+    )
+    geo_differentiated = ctx.geo_overlap_pct < 40
+
+    if (distinct_regions or geo_differentiated) and not ctx.has_regulatory:
+        r_a = _REGION_LABELS.get(ctx.region_a or "", ctx.region_a or "")
+        r_b = _REGION_LABELS.get(ctx.region_b or "", ctx.region_b or "")
+        if distinct_regions:
+            parts.append(
+                f"Geography overlap is low ({ctx.geo_overlap_pct}%). "
+                f"Consider a regional split: assign {ctx.vendor_a} to {r_a} "
+                f"and {ctx.vendor_b} to {r_b}."
+            )
+        else:
+            parts.append(
+                f"Geography overlap is low ({ctx.geo_overlap_pct}%) despite high commodity overlap. "
+                "A regional split strategy may preserve coverage while reducing cost."
+            )
+    elif both_pra:
+        parts.append(
+            "Review PRA methodology differences (assessment windows, transaction basis) "
+            "before consolidating — they may not be interchangeable for contract pricing clauses."
+        )
+    else:
+        parts.append("Consider renegotiation or consolidation to reduce duplicated spend.")
+
+    return " ".join(parts)
 
 
 # ─── Recompute input dataclass ────────────────────────────────────────────────
@@ -639,7 +788,11 @@ async def get_subs_with_overlap_and_utilisation(
 async def get_cluster_rows_by_segment(
     session: AsyncSession, tenant_id: UUID,
 ) -> list[ClusterRow]:
-    """Group portfolio vendors by primary_segment, computing combined spend and avg overlap."""
+    """Group portfolio vendors by primary_segment, computing combined spend and avg overlap.
+
+    sub_signals CTE adds per-vendor regulatory and embeddedness signals so that
+    _classify_opportunity can gate CONSOLIDATE for regulated or highly-embedded clusters.
+    """
     rows = await session.execute(
         text("""
             WITH tenant_vendors AS (
@@ -666,6 +819,25 @@ async def get_cluster_rows_by_segment(
                 WHERE v.deleted_at IS NULL AND v.is_active = true
                   AND v.primary_segment IS NOT NULL
             ),
+            sub_signals AS (
+                SELECT
+                    c.vendor_id,
+                    BOOL_OR(sd.dependency_type = 'REGULATORY_REQUIREMENT') AS has_regulatory,
+                    MAX(CASE WHEN tse.embeddedness_label = 'HIGH' THEN 2
+                             WHEN tse.embeddedness_label = 'MEDIUM' THEN 1
+                             ELSE 0 END) AS embed_rank
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                LEFT JOIN subscription_dependencies sd
+                    ON sd.subscription_id = s.subscription_id AND sd.deleted_at IS NULL
+                LEFT JOIN tenant_subscription_embeddedness tse
+                    ON tse.subscription_id = s.subscription_id
+                   AND tse.tenant_id = CAST(:tid AS uuid)
+                   AND tse.deleted_at IS NULL
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+                GROUP BY c.vendor_id
+            ),
             segment_overlaps AS (
                 SELECT
                     vm_a.primary_segment,
@@ -689,8 +861,11 @@ async def get_cluster_rows_by_segment(
                 SUM(vm.spend)::numeric AS combined_spend,
                 COALESCE(so.avg_overlap, 0)::numeric AS overlap_pct,
                 array_agg(vm.vendor_id::text ORDER BY vm.spend DESC) AS vendor_id_strs,
-                array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names
+                array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names,
+                BOOL_OR(COALESCE(ss.has_regulatory, false)) AS has_regulatory,
+                MAX(COALESCE(ss.embed_rank, 0)) AS max_embed_rank
             FROM vendor_meta vm
+            LEFT JOIN sub_signals ss ON ss.vendor_id = vm.vendor_id
             LEFT JOIN segment_overlaps so ON so.primary_segment = vm.primary_segment
             GROUP BY vm.primary_segment, so.avg_overlap
             ORDER BY combined_spend DESC
@@ -704,7 +879,14 @@ async def get_cluster_rows_by_segment(
             overlap_pct=Decimal(str(r.overlap_pct)).quantize(Decimal("0.01")),
             combined_spend=Decimal(str(r.combined_spend)),
             opportunity_potential=_classify_opportunity(
-                Decimal(str(r.overlap_pct)), len(r.vendor_id_strs),
+                Decimal(str(r.overlap_pct)),
+                len(r.vendor_id_strs),
+                has_regulatory=bool(r.has_regulatory),
+                max_embeddedness=(
+                    "HIGH" if r.max_embed_rank == 2
+                    else "MEDIUM" if r.max_embed_rank == 1
+                    else None
+                ),
             ),
         )
         for r in rows
@@ -714,7 +896,11 @@ async def get_cluster_rows_by_segment(
 async def get_cluster_rows_by_market_sector(
     session: AsyncSession, tenant_id: UUID,
 ) -> list[ClusterRow]:
-    """Group portfolio vendors by market_sector, computing combined spend and avg overlap."""
+    """Group portfolio vendors by market_sector, computing combined spend and avg overlap.
+
+    sub_signals CTE adds per-vendor regulatory and embeddedness signals so that
+    _classify_opportunity can gate CONSOLIDATE for regulated or highly-embedded clusters.
+    """
     rows = await session.execute(
         text("""
             WITH tenant_vendors AS (
@@ -741,6 +927,25 @@ async def get_cluster_rows_by_market_sector(
                 WHERE v.deleted_at IS NULL AND v.is_active = true
                   AND v.market_sector IS NOT NULL
             ),
+            sub_signals AS (
+                SELECT
+                    c.vendor_id,
+                    BOOL_OR(sd.dependency_type = 'REGULATORY_REQUIREMENT') AS has_regulatory,
+                    MAX(CASE WHEN tse.embeddedness_label = 'HIGH' THEN 2
+                             WHEN tse.embeddedness_label = 'MEDIUM' THEN 1
+                             ELSE 0 END) AS embed_rank
+                FROM subscriptions s
+                JOIN contracts c ON c.contract_id = s.contract_id
+                LEFT JOIN subscription_dependencies sd
+                    ON sd.subscription_id = s.subscription_id AND sd.deleted_at IS NULL
+                LEFT JOIN tenant_subscription_embeddedness tse
+                    ON tse.subscription_id = s.subscription_id
+                   AND tse.tenant_id = CAST(:tid AS uuid)
+                   AND tse.deleted_at IS NULL
+                WHERE c.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
+                GROUP BY c.vendor_id
+            ),
             sector_overlaps AS (
                 SELECT
                     vm_a.market_sector,
@@ -764,8 +969,11 @@ async def get_cluster_rows_by_market_sector(
                 SUM(vm.spend)::numeric AS combined_spend,
                 COALESCE(so.avg_overlap, 0)::numeric AS overlap_pct,
                 array_agg(vm.vendor_id::text ORDER BY vm.spend DESC) AS vendor_id_strs,
-                array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names
+                array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names,
+                BOOL_OR(COALESCE(ss.has_regulatory, false)) AS has_regulatory,
+                MAX(COALESCE(ss.embed_rank, 0)) AS max_embed_rank
             FROM vendor_meta vm
+            LEFT JOIN sub_signals ss ON ss.vendor_id = vm.vendor_id
             LEFT JOIN sector_overlaps so ON so.market_sector = vm.market_sector
             GROUP BY vm.market_sector, so.avg_overlap
             ORDER BY combined_spend DESC
@@ -779,7 +987,14 @@ async def get_cluster_rows_by_market_sector(
             overlap_pct=Decimal(str(r.overlap_pct)).quantize(Decimal("0.01")),
             combined_spend=Decimal(str(r.combined_spend)),
             opportunity_potential=_classify_opportunity(
-                Decimal(str(r.overlap_pct)), len(r.vendor_id_strs),
+                Decimal(str(r.overlap_pct)),
+                len(r.vendor_id_strs),
+                has_regulatory=bool(r.has_regulatory),
+                max_embeddedness=(
+                    "HIGH" if r.max_embed_rank == 2
+                    else "MEDIUM" if r.max_embed_rank == 1
+                    else None
+                ),
             ),
         )
         for r in rows
@@ -1771,29 +1986,40 @@ async def get_risk_panel_data(
         ),
     ]
 
-    # 4. Key narrative — find top overlap cluster for compound sentence
+    # 4. Key narrative — enriched top-overlap pair with all domain signals.
+    # NarrativeContext collects PRA segment, region, dimensional overlap, dependency
+    # type, and embeddedness so _generate_narrative can produce context-aware text.
+    # To upgrade to LLM: replace _generate_narrative(ctx) with an async LLM call;
+    # NarrativeContext is already the structured prompt input — no SQL changes needed.
     narrative_row = await session.execute(
         text("""
             WITH vendor_spend AS (
-                SELECT c.vendor_id, SUM(s.annual_cost) AS spend
+                SELECT c.vendor_id, COALESCE(SUM(s.annual_cost), 0) AS spend
                 FROM subscriptions s
                 JOIN contracts c ON c.contract_id = s.contract_id
                 WHERE c.tenant_id = CAST(:tid AS uuid)
                   AND s.deleted_at IS NULL AND c.deleted_at IS NULL
                 GROUP BY c.vendor_id
             ),
-            top_overlap AS (
+            top_pair AS (
                 SELECT
-                    vm_a.market_sector       AS sector,
-                    v_a.vendor_name          AS vendor_a,
-                    v_b.vendor_name          AS vendor_b,
+                    v_a.vendor_name            AS vendor_a,
+                    v_b.vendor_name            AS vendor_b,
+                    v_a.market_sector          AS sector,
+                    v_a.primary_segment        AS segment_a,
+                    v_b.primary_segment        AS segment_b,
+                    v_a.primary_region         AS region_a,
+                    v_b.primary_region         AS region_b,
                     oa.composite_overlap_score AS overlap_pct,
-                    vs_a.spend + vs_b.spend  AS combined_spend
+                    oa.geography_overlap_pct   AS geo_overlap_pct,
+                    oa.commodity_overlap_pct   AS commodity_overlap_pct,
+                    sa.subscription_id         AS sub_a_id,
+                    sb.subscription_id         AS sub_b_id,
+                    COALESCE(vs_a.spend, 0) + COALESCE(vs_b.spend, 0) AS combined_spend
                 FROM overlap_analyses oa
                 JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
                 JOIN contracts ca ON ca.contract_id = sa.contract_id
                 JOIN vendors v_a ON v_a.vendor_id = ca.vendor_id
-                JOIN vendors vm_a ON vm_a.vendor_id = ca.vendor_id
                 JOIN subscriptions sb ON sb.subscription_id = oa.subscription_b_id
                 JOIN contracts cb ON cb.contract_id = sb.contract_id
                 JOIN vendors v_b ON v_b.vendor_id = cb.vendor_id
@@ -1805,23 +2031,64 @@ async def get_risk_panel_data(
                   AND oa.composite_overlap_score >= 50
                 ORDER BY oa.composite_overlap_score DESC
                 LIMIT 1
+            ),
+            dep_signals AS (
+                SELECT
+                    BOOL_OR(sd.dependency_type = 'PRICING_BENCHMARK')      AS has_pricing_benchmark,
+                    BOOL_OR(sd.dependency_type = 'REGULATORY_REQUIREMENT') AS has_regulatory,
+                    COALESCE(MAX(sd.switchover_time_days), 0)               AS max_switchover_days
+                FROM subscription_dependencies sd
+                CROSS JOIN top_pair tp
+                WHERE sd.subscription_id IN (tp.sub_a_id, tp.sub_b_id)
+                  AND sd.deleted_at IS NULL
+            ),
+            embed_signals AS (
+                SELECT
+                    MAX(CASE WHEN tse.embeddedness_label = 'HIGH' THEN 2
+                             WHEN tse.embeddedness_label = 'MEDIUM' THEN 1
+                             ELSE 0 END) AS embed_rank
+                FROM tenant_subscription_embeddedness tse
+                CROSS JOIN top_pair tp
+                WHERE tse.subscription_id IN (tp.sub_a_id, tp.sub_b_id)
+                  AND tse.tenant_id = CAST(:tid AS uuid)
+                  AND tse.deleted_at IS NULL
             )
-            SELECT * FROM top_overlap
+            SELECT
+                tp.vendor_a, tp.vendor_b, tp.sector,
+                tp.segment_a, tp.segment_b, tp.region_a, tp.region_b,
+                tp.overlap_pct, tp.geo_overlap_pct, tp.commodity_overlap_pct,
+                tp.combined_spend,
+                COALESCE(ds.has_pricing_benchmark, false) AS has_pricing_benchmark,
+                COALESCE(ds.has_regulatory, false)         AS has_regulatory,
+                COALESCE(ds.max_switchover_days, 0)        AS max_switchover_days,
+                COALESCE(es.embed_rank, 0)                 AS embed_rank
+            FROM top_pair tp
+            LEFT JOIN dep_signals ds ON true
+            LEFT JOIN embed_signals es ON true
         """).bindparams(tid=str(tenant_id))
     )
     top = narrative_row.mappings().first()
 
     key_narrative: str | None = None
     if top:
-        sector = top["sector"] or "this market"
-        vendor_a = top["vendor_a"]
-        vendor_b = top["vendor_b"]
-        overlap = round(float(top["overlap_pct"]))
-        key_narrative = (
-            f"You are overexposed to vendors in {sector} ({vendor_a} + {vendor_b}). "
-            f"Overlap is {overlap}%, and both serve similar capabilities. "
-            f"Consider renegotiation or a regional split strategy."
+        embed_rank = int(top["embed_rank"] or 0)
+        ctx = NarrativeContext(
+            vendor_a=top["vendor_a"],
+            vendor_b=top["vendor_b"],
+            sector=top["sector"],
+            segment_a=top["segment_a"],
+            segment_b=top["segment_b"],
+            region_a=top["region_a"],
+            region_b=top["region_b"],
+            overlap_pct=round(float(top["overlap_pct"])),
+            geo_overlap_pct=round(float(top["geo_overlap_pct"] or 0)),
+            commodity_overlap_pct=round(float(top["commodity_overlap_pct"] or 0)),
+            has_pricing_benchmark=bool(top["has_pricing_benchmark"]),
+            has_regulatory=bool(top["has_regulatory"]),
+            max_switchover_days=int(top["max_switchover_days"] or 0),
+            embed_label="HIGH" if embed_rank == 2 else "MEDIUM" if embed_rank == 1 else "LOW",
         )
+        key_narrative = _generate_narrative(ctx)
 
     return RiskPanelResponse(alerts=alerts, key_narrative=key_narrative)
 
