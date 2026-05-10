@@ -717,6 +717,11 @@ async def generate_report(
             await _generate_csv(
                 session, export.report_type, file_path, tenant_id, bu_ids=bu_ids,
             )
+        elif export.report_format == ReportFormat.XLSX:
+            file_path = output_dir / f"{filename}.xlsx"
+            await _generate_xlsx(
+                session, export.report_type, file_path, tenant_id, bu_ids=bu_ids,
+            )
         else:
             file_path = output_dir / f"{filename}.pdf"
             await _generate_pdf(
@@ -923,26 +928,112 @@ async def _csv_executive_summary(
 async def _csv_portfolio_insights(
     session: AsyncSession, file_path: Path, tenant_id: UUID,
 ) -> None:
-    """Build a CSV export of vendor risk scores + portfolio overview."""
-    from app.domains.portfolio_insights.repository import get_portfolio_overview_rows
+    """Export active actionable insights (severity, type, message, action, score, status)."""
+    from app.domains.portfolio_insights.repository import get_active_insights
 
-    rows = await get_portfolio_overview_rows(session, tenant_id)
+    insights = await get_active_insights(session, tenant_id)
+    insights.sort(key=lambda i: ({"HIGH": 0, "MEDIUM": 1, "LOW": 2}.get(i.severity, 3), -float(i.confidence_score)))
+
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
-        "Vendor", "Category", "Segment", "Sector Served",
-        "Spend", "% of Total", "No. of Contracts", "Currency",
+        "Severity", "Type", "Message", "Suggested Action",
+        "Confidence Score", "Status", "Generated At",
     ])
-    for r in rows:
+    for insight in insights:
+        status = "Acknowledged" if insight.acknowledged_at else "Active"
+        insight_type = insight.insight_type.replace("_", " ").title()
         writer.writerow([
-            r.vendor_name, r.category, r.primary_segment,
-            r.sector_served or "", str(r.tenant_spend),
-            f"{r.spend_share_pct:.1f}%", r.contract_count, r.currency_code,
+            insight.severity,
+            insight_type,
+            insight.message,
+            insight.suggested_action or "",
+            f"{float(insight.confidence_score):.0f}",
+            status,
+            insight.generated_at.strftime("%Y-%m-%d %H:%M UTC"),
         ])
 
-    # Write async to prevent blocking event loop
     async with aiofiles.open(file_path, "w", newline="") as f:
         await f.write(output.getvalue())
+
+
+async def _generate_xlsx(
+    session: AsyncSession,
+    report_type: ReportType,
+    file_path: Path,
+    tenant_id: UUID,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> None:
+    if report_type == ReportType.PORTFOLIO_INSIGHTS:
+        await _xlsx_portfolio_insights(session, file_path, tenant_id)
+    else:
+        raise ValueError(f"XLSX export not supported for report type: {report_type}")
+
+
+async def _xlsx_portfolio_insights(
+    session: AsyncSession, file_path: Path, tenant_id: UUID,
+) -> None:
+    """Export active actionable insights as a formatted XLSX workbook."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from app.domains.portfolio_insights.repository import get_active_insights
+
+    insights = await get_active_insights(session, tenant_id)
+    insights.sort(key=lambda i: ({"HIGH": 0, "MEDIUM": 1, "LOW": 2}.get(i.severity, 3), -float(i.confidence_score)))
+
+    SEVERITY_COLORS = {"HIGH": "FECACA", "MEDIUM": "FED7AA", "LOW": "BBF7D0"}
+
+    def _build() -> openpyxl.Workbook:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Actionable Insights"
+
+        headers = ["Severity", "Type", "Message", "Suggested Action",
+                   "Confidence Score", "Status", "Generated At"]
+        header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+        header_font = Font(bold=True, color="FFFFFF", size=11)
+
+        for col_idx, header in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=col_idx, value=header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 20
+
+        for row_idx, insight in enumerate(insights, start=2):
+            severity = insight.severity
+            row_fill = PatternFill(
+                start_color=SEVERITY_COLORS.get(severity, "FFFFFF"),
+                end_color=SEVERITY_COLORS.get(severity, "FFFFFF"),
+                fill_type="solid",
+            )
+            status = "Acknowledged" if insight.acknowledged_at else "Active"
+            insight_type = insight.insight_type.replace("_", " ").title()
+            values = [
+                severity,
+                insight_type,
+                insight.message,
+                insight.suggested_action or "",
+                float(insight.confidence_score),
+                status,
+                insight.generated_at.strftime("%Y-%m-%d %H:%M UTC"),
+            ]
+            for col_idx, value in enumerate(values, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx, value=value)
+                cell.fill = row_fill
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+        col_widths = [12, 22, 60, 50, 16, 14, 22]
+        for col_idx, width in enumerate(col_widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+        ws.freeze_panes = "A2"
+        return wb
+
+    wb = await asyncio.get_event_loop().run_in_executor(None, _build)
+    await asyncio.get_event_loop().run_in_executor(None, wb.save, str(file_path))
 
 
 # ─── PDF Generation ──────────────────────────────────────────────────────────
@@ -1120,10 +1211,25 @@ async def _build_pdf_context(
         }
 
     if report_type == ReportType.PORTFOLIO_INSIGHTS:
-        context: dict = {}
-        context["title"] = "Portfolio Insights Report"
-        context["rows"] = []  # minimal — CSV is the primary format
-        return context
+        from app.domains.portfolio_insights.repository import get_active_insights
+        insights = await get_active_insights(session, tenant_id)
+        insights.sort(key=lambda i: ({"HIGH": 0, "MEDIUM": 1, "LOW": 2}.get(i.severity, 3), -float(i.confidence_score)))
+        return {
+            "title": "Actionable Insights Report",
+            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "rows": [
+                {
+                    "severity": i.severity,
+                    "type": i.insight_type.replace("_", " ").title(),
+                    "message": i.message,
+                    "suggested_action": i.suggested_action or "",
+                    "confidence": f"{float(i.confidence_score):.0f}",
+                    "status": "Acknowledged" if i.acknowledged_at else "Active",
+                    "generated_at": i.generated_at.strftime("%Y-%m-%d"),
+                }
+                for i in insights
+            ],
+        }
 
     return {}
 

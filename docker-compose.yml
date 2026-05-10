@@ -32,6 +32,13 @@ services:
     command: redis-server --appendonly yes
     restart: unless-stopped
 
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    container_name: mktintel_gotenberg
+    ports:
+      - "${GOTENBERG_PORT:-3100}:3000"
+    restart: unless-stopped
+
 volumes:
   pgdata:
     driver: local

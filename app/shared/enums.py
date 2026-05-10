@@ -459,6 +459,7 @@ class ReportType(str, enum.Enum):
 class ReportFormat(str, enum.Enum):
     CSV = "CSV"
     PDF = "PDF"
+    XLSX = "XLSX"
 
 
 class ReportStatus(str, enum.Enum):
