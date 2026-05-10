@@ -160,7 +160,7 @@ When adding a new taxonomy value, follow the p51 pattern with `ON CONFLICT (code
 | `p82a1b2c3d4e5` | Phase 1e: adds nullable `criticality_override` VARCHAR FK → `taxonomy_criticalities` column to `subscriptions` | `subscriptions` |
 | `p86a1b2c3d4e5` | Captures 8 taxonomy labels changed via /taxonomy/ API but missing from migration chain: 5 segment labels (FUNDAMENTAL_ENERGY→"Fundamental Data", FLOWS_PHYSICAL_INTELLIGENCE→"Physical Flows", ALTERNATIVE_SATELLITE→"Satellite Analytics", DERIVATIVES_RISK_ANALYTICS→"Derivatives & Risk", NICHE_REGIONAL→"Specialised/Alternative"); 3 vendor category labels (PURE_PLAY_COMMODITY→"Pure Commodity Play", NICHE_SPECIALIST→"Niche/Specialized", EXCHANGE→"Exchanges (Direct Data)") | `taxonomy_segments`, `taxonomy_categories` |
 
-**Current totals (as of p86):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=5, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=14, data_types=15, usage_contexts=8, update_frequencies=11, dependency_types=8.
+**Current totals (as of p95):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=7, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14.
 
 ---
 

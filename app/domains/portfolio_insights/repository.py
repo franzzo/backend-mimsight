@@ -104,6 +104,7 @@ _REGION_LABELS: dict[str, str] = {
     "NORTH_AMERICA": "North America", "EUROPE": "Europe",
     "ASIA_PACIFIC": "Asia Pacific", "MIDDLE_EAST": "Middle East",
     "GLOBAL": "Global",
+    "CIS_RUSSIA": "Russia / CIS", "LATIN_AMERICA": "Latin America",
 }
 
 
