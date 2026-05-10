@@ -87,37 +87,21 @@ def _classify_opportunity(
 
 _PRA_SEGMENT = "BENCHMARK_PRICE_REPORTING"
 
-_SECTOR_LABELS: dict[str, str] = {
-    "CRUDE_PRODUCTS": "Oil", "PETCHEMS_CHEMICALS": "Petrochemicals",
-    "LNG": "LNG", "NATURAL_GAS": "Natural Gas", "POWER": "Power",
-    "PRECIOUS_METALS": "Precious Metals", "BASE_METALS": "Base Metals",
-    "IRON_ORE": "Iron Ore", "COAL": "Coal", "CARBON": "Carbon",
-    "AGRICULTURE": "Agriculture", "SHIPPING": "Shipping",
-    "RENEWABLES": "Renewables", "NGL_LPG": "NGL / LPG",
-    "FIXED_INCOME": "Fixed Income", "EQUITIES": "Equities",
-    "DERIVATIVES": "Derivatives", "FOREX": "Forex",
-    "ALL_COMMODITIES": "All Commodities", "ALL_FINANCIALS": "All Financials",
-    "CRYPTOCURRENCIES": "Cryptocurrencies",
-}
-
-_REGION_LABELS: dict[str, str] = {
-    "NORTH_AMERICA": "North America", "EUROPE": "Europe",
-    "ASIA_PACIFIC": "Asia Pacific", "MIDDLE_EAST": "Middle East",
-    "GLOBAL": "Global",
-    "CIS_RUSSIA": "Russia / CIS", "LATIN_AMERICA": "Latin America",
-}
-
 
 @dataclass
 class NarrativeContext:
-    """All domain signals for one vendor pair — the input contract for _generate_narrative."""
+    """All domain signals for one vendor pair — the input contract for _generate_narrative.
+
+    sector, region_a, region_b carry DB labels fetched via JOIN to taxonomy tables —
+    not raw codes. No hardcoded label-lookup dicts are needed here or in _generate_narrative.
+    """
     vendor_a: str
     vendor_b: str
-    sector: str | None           # market_sector code e.g. "CRUDE_PRODUCTS"
+    sector: str | None           # taxonomy_market_sectors.label e.g. "Oil"
     segment_a: str | None        # primary_segment code e.g. "BENCHMARK_PRICE_REPORTING"
     segment_b: str | None
-    region_a: str | None         # primary_region code e.g. "EUROPE"
-    region_b: str | None
+    region_a: str | None         # taxonomy_regions.label e.g. "Europe"
+    region_b: str | None         # taxonomy_regions.label e.g. "Middle East"
     overlap_pct: int             # composite 0–100
     geo_overlap_pct: int         # geography dimension 0–100
     commodity_overlap_pct: int   # commodity dimension 0–100
@@ -133,7 +117,7 @@ def _generate_narrative(ctx: NarrativeContext) -> str:
     Swap this function for an async LLM call in Phase 2 — NarrativeContext is the
     prompt's structured input; key_narrative: str | None is the output contract.
     """
-    sector_label = _SECTOR_LABELS.get(ctx.sector or "", ctx.sector or "this market")
+    sector_label = ctx.sector or "this market"
     parts: list[str] = []
 
     both_pra = ctx.segment_a == _PRA_SEGMENT and ctx.segment_b == _PRA_SEGMENT
@@ -186,16 +170,17 @@ def _generate_narrative(ctx: NarrativeContext) -> str:
         )
 
     # ── Action recommendation: regional split or consolidation (Gap 4) ───────
+    # region_a/region_b are DB labels — compare "Global" label, not "GLOBAL" code.
     distinct_regions = (
         ctx.region_a and ctx.region_b
         and ctx.region_a != ctx.region_b
-        and "GLOBAL" not in (ctx.region_a, ctx.region_b)
+        and "Global" not in (ctx.region_a, ctx.region_b)
     )
     geo_differentiated = ctx.geo_overlap_pct < 40
 
     if (distinct_regions or geo_differentiated) and not ctx.has_regulatory:
-        r_a = _REGION_LABELS.get(ctx.region_a or "", ctx.region_a or "")
-        r_b = _REGION_LABELS.get(ctx.region_b or "", ctx.region_b or "")
+        r_a = ctx.region_a or ""
+        r_b = ctx.region_b or ""
         if distinct_regions:
             parts.append(
                 f"Geography overlap is low ({ctx.geo_overlap_pct}%). "
@@ -2004,26 +1989,32 @@ async def get_risk_panel_data(
             ),
             top_pair AS (
                 SELECT
-                    v_a.vendor_name            AS vendor_a,
-                    v_b.vendor_name            AS vendor_b,
-                    v_a.market_sector          AS sector,
-                    v_a.primary_segment        AS segment_a,
-                    v_b.primary_segment        AS segment_b,
-                    v_a.primary_region         AS region_a,
-                    v_b.primary_region         AS region_b,
-                    oa.composite_overlap_score AS overlap_pct,
-                    oa.geography_overlap_pct   AS geo_overlap_pct,
-                    oa.commodity_overlap_pct   AS commodity_overlap_pct,
-                    sa.subscription_id         AS sub_a_id,
-                    sb.subscription_id         AS sub_b_id,
+                    v_a.vendor_name                              AS vendor_a,
+                    v_b.vendor_name                              AS vendor_b,
+                    COALESCE(tms.label, v_a.market_sector)       AS sector,
+                    v_a.primary_segment                          AS segment_a,
+                    v_b.primary_segment                          AS segment_b,
+                    COALESCE(tr_a.label, v_a.primary_region)     AS region_a,
+                    COALESCE(tr_b.label, v_b.primary_region)     AS region_b,
+                    oa.composite_overlap_score                   AS overlap_pct,
+                    oa.geography_overlap_pct                     AS geo_overlap_pct,
+                    oa.commodity_overlap_pct                     AS commodity_overlap_pct,
+                    sa.subscription_id                           AS sub_a_id,
+                    sb.subscription_id                           AS sub_b_id,
                     COALESCE(vs_a.spend, 0) + COALESCE(vs_b.spend, 0) AS combined_spend
                 FROM overlap_analyses oa
                 JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
                 JOIN contracts ca ON ca.contract_id = sa.contract_id
                 JOIN vendors v_a ON v_a.vendor_id = ca.vendor_id
+                LEFT JOIN taxonomy_market_sectors tms
+                    ON tms.code = v_a.market_sector AND tms.deleted_at IS NULL
+                LEFT JOIN taxonomy_regions tr_a
+                    ON tr_a.code = v_a.primary_region AND tr_a.deleted_at IS NULL
                 JOIN subscriptions sb ON sb.subscription_id = oa.subscription_b_id
                 JOIN contracts cb ON cb.contract_id = sb.contract_id
                 JOIN vendors v_b ON v_b.vendor_id = cb.vendor_id
+                LEFT JOIN taxonomy_regions tr_b
+                    ON tr_b.code = v_b.primary_region AND tr_b.deleted_at IS NULL
                 LEFT JOIN vendor_spend vs_a ON vs_a.vendor_id = ca.vendor_id
                 LEFT JOIN vendor_spend vs_b ON vs_b.vendor_id = cb.vendor_id
                 WHERE oa.tenant_id = CAST(:tid AS uuid)
