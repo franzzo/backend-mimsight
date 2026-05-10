@@ -349,6 +349,21 @@ async def dismiss_insight(
     return result
 
 
+@router.post(
+    "/insights/{insight_id}/reopen",
+    response_model=ActionableInsightRead,
+)
+async def reopen_insight(
+    insight_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> ActionableInsightRead:
+    """Reopen a dismissed or acknowledged insight, returning it to the active list."""
+    result = await service.reopen_insight(session, insight_id, current_user)
+    await session.commit()
+    return result
+
+
 # ─── Tenant Scoring Configuration (PROCUREMENT_MANAGER) ──────────────────────
 # Order: /scoring-config/presets before /scoring-config so FastAPI routes correctly.
 

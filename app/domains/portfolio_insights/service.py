@@ -927,6 +927,22 @@ async def dismiss_insight(
     return ActionableInsightRead.model_validate(row)
 
 
+async def reopen_insight(
+    session: AsyncSession, insight_id: UUID, current_user: CurrentUser,
+) -> ActionableInsightRead:
+    """Reopen a dismissed or acknowledged insight, returning it to the active list."""
+    row = await repository.get_insight_by_id(session, current_user.tenant_id, insight_id)
+    if row is None:
+        raise EntityNotFound("ActionableInsight", insight_id)
+    row.acknowledged_at = None
+    row.acknowledged_by = None
+    row.dismissed_at = None
+    row.dismissed_by = None
+    row.dismissed_reason = None
+    await session.flush()
+    return ActionableInsightRead.model_validate(row)
+
+
 async def regenerate_insights_for_tenant(
     session: AsyncSession, tenant_id: UUID,
 ) -> int:
