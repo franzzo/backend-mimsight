@@ -90,6 +90,7 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
             "product_name": cross["product_name"],
             "business_unit_name": cross["business_unit_name"],
             "highest_criticality": cross["highest_criticality"],
+            "highest_embeddedness_label": cross["highest_embeddedness_label"],
         }
     )
 
@@ -317,6 +318,7 @@ async def list_subscriptions(
     product_id: UUID | None = None,
     contract_id: UUID | None = None,
     bu_ids: list[UUID] | None = None,
+    embeddedness_level: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Subscription], int]:
@@ -331,6 +333,7 @@ async def list_subscriptions(
         product_id=product_id,
         contract_id=contract_id,
         bu_ids=bu_ids,
+        embeddedness_level=embeddedness_level,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )

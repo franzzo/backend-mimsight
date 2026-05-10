@@ -8,7 +8,7 @@ from uuid import UUID
 
 from decimal import Decimal
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -25,7 +25,8 @@ from app.domains.contracts.models import (
 from app.domains.contracts.schemas import BUAllocationMatrixRead
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
-from app.domains.taxonomy.models import TaxonomyCriticality  # cross-domain JOIN dependency
+from app.domains.taxonomy.models import TaxonomyCriticality, TaxonomyRatingLevel  # cross-domain JOIN dependency
+from app.domains.portfolio_insights.models import TenantEmbeddednessSubscriptionOverride, TenantSubscriptionEmbeddedness  # cross-domain JOIN dependency
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCommodityCoverage,
     Vendor,
@@ -177,6 +178,7 @@ async def list_subscriptions(
     product_id: UUID | None = None,
     contract_id: UUID | None = None,
     bu_ids: list[UUID] | None = None,
+    embeddedness_level: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Subscription], int]:
@@ -243,6 +245,34 @@ async def list_subscriptions(
         base = base.where(filt)
         count_q = count_q.where(filt)
 
+    if embeddedness_level:
+        # Same two-tier resolution as the column: tenant override wins, platform default fallback.
+        embed_filter = text("""
+            :embed_level = (
+                SELECT
+                    CASE WHEN COUNT(*) = 0 THEN NULL
+                    WHEN SUM(tei.numeric_value * CASE COALESCE(teso.rating_override, per.rating_code, 'LOW')
+                            WHEN 'HIGH' THEN 3.0 WHEN 'MEDIUM' THEN 2.0 ELSE 1.0 END)
+                         / NULLIF(SUM(tei.numeric_value) * 3.0, 0) * 12 >= 9 THEN 'HIGH'
+                    WHEN SUM(tei.numeric_value * CASE COALESCE(teso.rating_override, per.rating_code, 'LOW')
+                            WHEN 'HIGH' THEN 3.0 WHEN 'MEDIUM' THEN 2.0 ELSE 1.0 END)
+                         / NULLIF(SUM(tei.numeric_value) * 3.0, 0) * 12 >= 6 THEN 'MEDIUM'
+                    ELSE 'LOW' END
+                FROM taxonomy_embeddedness_indicators tei
+                LEFT JOIN product_embeddedness_ratings per
+                    ON per.product_id     = subscriptions.product_id
+                   AND per.indicator_code = tei.code
+                   AND per.deleted_at IS NULL
+                LEFT JOIN tenant_embeddedness_subscription_overrides teso
+                    ON teso.subscription_id = subscriptions.subscription_id
+                   AND teso.indicator_code  = tei.code
+                   AND teso.deleted_at IS NULL
+                WHERE tei.is_active = true
+            )
+        """).bindparams(embed_level=embeddedness_level)
+        base = base.where(embed_filter)
+        count_q = count_q.where(embed_filter)
+
     sort_col = SUBSCRIPTION_SORT_COLUMNS.get(sort_by) if sort_by else None
     if sort_col is not None:
         order = sort_col.desc() if sort_dir == "desc" else sort_col.asc()
@@ -294,13 +324,18 @@ async def get_subscription_cross_domain_names(
     """Return cross-domain name fields for a subscription via explicit JOINs.
 
     vendor_id is now a real column on Subscription — not fetched here.
-    Returns: vendor_name, product_name, business_unit_name, highest_criticality.
+    Returns: vendor_name, product_name, business_unit_name, highest_criticality,
+    highest_embeddedness_label.
 
-    highest_criticality uses a two-tier resolution:
+    highest_criticality — two-tier resolution:
       Tier 1 (tenant override): subscription.criticality_override if explicitly set.
-      Tier 2 (platform default): the dependency criticality with the lowest
-        display_order in taxonomy_criticalities — fully taxonomy-driven, never hardcoded.
-    COALESCE(criticality_override, platform_default) ensures tenant always wins.
+      Tier 2 (platform default): lowest display_order dependency criticality.
+
+    highest_embeddedness_label — two-tier resolution (mirrors portfolio card):
+      Tier 1 (tenant override): tenant_embeddedness_subscription_overrides.rating_override
+      Tier 2 (platform default): product_embeddedness_ratings.rating_code
+      Weighted by taxonomy_embeddedness_indicators.numeric_value.
+      Tenant override wins when set; platform default is the fallback.
     """
     platform_criticality_subq = (
         select(SubscriptionDependency.criticality)
@@ -341,12 +376,49 @@ async def get_subscription_cross_domain_names(
             "product_name": None,
             "business_unit_name": None,
             "highest_criticality": None,
+            "highest_embeddedness_label": None,
         }
+
+    # Two-tier resolution — tenant override wins, platform default is fallback.
+    # Tier 1 (tenant): tenant_embeddedness_subscription_overrides.rating_override
+    # Tier 2 (platform): product_embeddedness_ratings.rating_code
+    # Weighted by taxonomy_embeddedness_indicators.numeric_value.
+    # HIGH >= 9, MEDIUM >= 6, LOW < 6 — mirrors scoring/embeddedness.py thresholds.
+    embed_row = await session.execute(
+        text("""
+            SELECT
+                CASE WHEN COUNT(*) = 0 THEN NULL
+                WHEN SUM(tei.numeric_value * CASE COALESCE(teso.rating_override, per.rating_code, 'LOW')
+                        WHEN 'HIGH' THEN 3.0 WHEN 'MEDIUM' THEN 2.0 ELSE 1.0 END)
+                     / NULLIF(SUM(tei.numeric_value) * 3.0, 0) * 12 >= 9 THEN 'HIGH'
+                WHEN SUM(tei.numeric_value * CASE COALESCE(teso.rating_override, per.rating_code, 'LOW')
+                        WHEN 'HIGH' THEN 3.0 WHEN 'MEDIUM' THEN 2.0 ELSE 1.0 END)
+                     / NULLIF(SUM(tei.numeric_value) * 3.0, 0) * 12 >= 6 THEN 'MEDIUM'
+                ELSE 'LOW' END
+            FROM taxonomy_embeddedness_indicators tei
+            LEFT JOIN product_embeddedness_ratings per
+                ON per.product_id = (
+                    SELECT product_id FROM subscriptions
+                    WHERE subscription_id = CAST(:sid AS uuid)
+                )
+               AND per.indicator_code = tei.code
+               AND per.deleted_at IS NULL
+            LEFT JOIN tenant_embeddedness_subscription_overrides teso
+                ON teso.subscription_id = CAST(:sid AS uuid)
+               AND teso.indicator_code  = tei.code
+               AND teso.deleted_at IS NULL
+            WHERE tei.is_active = true
+        """).bindparams(sid=str(subscription_id))
+    )
+    embed_result = embed_row.one_or_none()
+    highest_embeddedness_label = embed_result[0] if embed_result else None
+
     return {
         "vendor_name": row[0],
         "product_name": row[1],
         "business_unit_name": row[2],
         "highest_criticality": row[3],
+        "highest_embeddedness_label": highest_embeddedness_label,
     }
 
 

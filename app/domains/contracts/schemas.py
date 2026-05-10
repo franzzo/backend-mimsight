@@ -272,6 +272,7 @@ class SubscriptionRead(ReadBaseModel):
     notes: str | None
     criticality_override: str | None = None
     highest_criticality: str | None = None
+    highest_embeddedness_label: str | None = None
     created_at: datetime
     updated_at: datetime
 
