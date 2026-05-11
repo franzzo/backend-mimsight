@@ -276,7 +276,6 @@ async def get_utilisation_summary(
     all_sub_ids = [sub.subscription_id for sub, _ in rows]
     user_criticality_map = await repo.get_dominant_criticality_per_subscription(session, all_sub_ids)
 
-    from app.domains.contracts import repository as contract_repo
     util_sub_names = await contract_repo.get_subscription_names_batch(session, all_sub_ids)
     all_product_ids = list({sub.product_id for sub, _ in rows})
     util_delivery_map = await repo.get_delivery_methods_by_product_ids(session, all_product_ids)
@@ -398,7 +397,6 @@ async def get_under_utilised(
         return (amount * rate).quantize(Decimal("0.01"))
 
     under_sub_ids = [sub.subscription_id for sub, _ in rows]
-    from app.domains.contracts import repository as contract_repo
     under_sub_names = await contract_repo.get_subscription_names_batch(session, under_sub_ids)
     under_product_ids = list({sub.product_id for sub, _ in rows})
     under_delivery_map = await repo.get_delivery_methods_by_product_ids(session, under_product_ids)
@@ -480,7 +478,6 @@ async def get_dormant_subscriptions(
         rate = fx_map.get(currency_code, Decimal("1"))
         return (amount * rate).quantize(Decimal("0.01"))
 
-    from app.domains.contracts import repository as contract_repo
     dorm_sub_names = await contract_repo.get_subscription_names_batch(
         session, [s.subscription_id for s in dormant_subs]
     )
@@ -595,7 +592,6 @@ async def get_usage_decline_alerts(
                 Decimal("0.01")
             )
 
-            from app.domains.contracts import repository as contract_repo
             decline_names = await contract_repo.get_subscription_cross_domain_names(
                 session, sub_id
             )
