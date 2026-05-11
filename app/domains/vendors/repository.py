@@ -6,7 +6,7 @@ All SQL lives here.
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.shared.reference_data import (  # cross-domain JOIN dependency
@@ -382,28 +382,26 @@ async def list_products(
         count_q = count_q.where(VendorProduct.product_criticality == product_criticality)
 
     if commodity_id:
-        cov_join = and_(
-            VendorProduct.product_id == ProductCommodityCoverage.product_id,
-            ProductCommodityCoverage.deleted_at.is_(None),
+        commodity_exists = exists(
+            select(ProductCommodityCoverage.id).where(
+                ProductCommodityCoverage.product_id == VendorProduct.product_id,
+                ProductCommodityCoverage.commodity_id == commodity_id,
+                ProductCommodityCoverage.deleted_at.is_(None),
+            )
         )
-        base = base.join(
-            ProductCommodityCoverage, cov_join,
-        ).where(ProductCommodityCoverage.commodity_id == commodity_id)
-        count_q = count_q.join(
-            ProductCommodityCoverage, cov_join,
-        ).where(ProductCommodityCoverage.commodity_id == commodity_id)
+        base = base.where(commodity_exists)
+        count_q = count_q.where(commodity_exists)
 
     if geography_id:
-        geo_join = and_(
-            VendorProduct.product_id == ProductGeographyCoverage.product_id,
-            ProductGeographyCoverage.deleted_at.is_(None),
+        geography_exists = exists(
+            select(ProductGeographyCoverage.id).where(
+                ProductGeographyCoverage.product_id == VendorProduct.product_id,
+                ProductGeographyCoverage.geography_id == geography_id,
+                ProductGeographyCoverage.deleted_at.is_(None),
+            )
         )
-        base = base.join(
-            ProductGeographyCoverage, geo_join,
-        ).where(ProductGeographyCoverage.geography_id == geography_id)
-        count_q = count_q.join(
-            ProductGeographyCoverage, geo_join,
-        ).where(ProductGeographyCoverage.geography_id == geography_id)
+        base = base.where(geography_exists)
+        count_q = count_q.where(geography_exists)
 
     if search:
         pattern = f"%{search}%"
