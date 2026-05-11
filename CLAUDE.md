@@ -479,7 +479,10 @@ add the inline import.
 python3 - <<'EOF'
 import re, glob, sys
 errors = []
-for path in glob.glob("backend/app/domains/*/service.py"):
+for path in glob.glob("backend/app/domains/*/service.py") + \
+            glob.glob("backend/app/domains/*/repository.py") + \
+            glob.glob("backend/app/domains/*/router.py") + \
+            glob.glob("backend/app/domains/*/*_service.py"):
     lines = open(path).read().splitlines()
     module_aliases = {
         m.group(1)
