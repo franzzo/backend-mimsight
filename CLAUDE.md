@@ -43,6 +43,7 @@ Steps: repo method → `ApiResponseModel` subclass → `response_model=list[XxxR
 | Schema base | `ReadBaseModel` (ORM) · `ApiResponseModel` (aggregations) · `BaseModel` (input) |
 | Enums | `ReadBaseModel` has `use_enum_values=True` — never call `.value` manually on serialized fields |
 | Taxonomy fields | `Mapped[str]` — plain string, never enum. See `app/domains/taxonomy/CLAUDE.md` |
+| Imports | Never `from x import y` inside a function body when `y` is already imported at module level — see **Python Inline Import Rule** below |
 
 ---
 
@@ -436,6 +437,64 @@ Workflow for test/demo data re-seed:
 
 **Multiple heads:** Always `alembic upgrade heads` (plural) — `head` (singular) fails when multiple heads exist.
 `start.sh` already uses `heads` — never revert it. Merge two heads: `down_revision = ("rev1", "rev2")`.
+
+---
+
+## Python Inline Import Rule
+
+**Never write `from x import y as alias` inside a function body when `alias` is
+already defined by a module-level import in the same file.** Python classifies
+any assigned name as local to the entire function at compile time — an inline
+import that shadows a module-level alias causes `UnboundLocalError` on every use
+of that name *above* the inline import, even though the code reads correctly
+line-by-line.
+
+Inline imports for cross-domain circular-import prevention are fine and common
+in this codebase — the rule only applies when the **same alias** already exists
+at module level.
+
+```python
+# module level — already imported
+from app.domains.contracts import repository as contract_repo
+
+# WRONG — shadows module-level alias; raises UnboundLocalError at line above
+async def get_usage_decline_alerts(...):
+    await contract_repo.get_subscription_by_id(...)       # ← UnboundLocalError
+    if condition:
+        from app.domains.contracts import repository as contract_repo  # ← bug
+
+# RIGHT — delete the inline import; use the module-level name directly
+async def get_usage_decline_alerts(...):
+    await contract_repo.get_subscription_by_id(...)
+    if condition:
+        await contract_repo.get_subscription_cross_domain_names(...)
+```
+
+**Before adding any inline `from x import y as alias`:** grep the top of the
+file for `as alias` — if the same alias already exists at module level, do not
+add the inline import.
+
+**Acceptance check** — must print `OK`:
+```bash
+python3 - <<'EOF'
+import re, glob, sys
+errors = []
+for path in glob.glob("backend/app/domains/*/service.py"):
+    lines = open(path).read().splitlines()
+    module_aliases = {
+        m.group(1)
+        for line in lines
+        for m in [re.match(r"^from \S+ import \S+ as (\w+)", line)]
+        if m
+    }
+    for i, line in enumerate(lines, 1):
+        m = re.match(r"^\s{4,}from \S+ import \S+ as (\w+)", line)
+        if m and m.group(1) in module_aliases:
+            errors.append(f"{path}:{i}: inline import shadows module-level alias '{m.group(1)}'")
+print("\n".join(errors) if errors else "OK")
+sys.exit(bool(errors))
+EOF
+```
 
 ---
 
