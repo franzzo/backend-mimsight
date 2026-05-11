@@ -159,7 +159,7 @@ async def compute_scenario_tco(
                 ScenarioActionType.CANCEL_SUBSCRIPTION,
                 ScenarioActionType.SUBSTITUTE_PRODUCT,
             ] and action.subscription_id is not None:
-                from app.domains.contracts.models import Subscription, Contract
+                from app.domains.contracts.models import Contract
                 from sqlalchemy import select as _select
                 sub_row = await session.execute(
                     _select(Contract.vendor_id)

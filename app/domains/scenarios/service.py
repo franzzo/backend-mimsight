@@ -1204,7 +1204,6 @@ async def get_roi_dashboard(
     current_user: CurrentUser,
 ) -> dict:
     """Estimated vs. actual savings across all implemented scenario actions for a tenant."""
-    from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
     from app.domains.tenants.service import get_configuration as get_tenant_config
     from sqlalchemy import select
     from collections import defaultdict

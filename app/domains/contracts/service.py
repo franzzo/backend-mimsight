@@ -1697,8 +1697,6 @@ async def get_ownership_directory(
     Returns a dict with 'owner_groups', 'unowned_count', and 'unowned_contracts'
     matching the frontend OwnershipDirectoryRead schema.
     """
-    from decimal import Decimal
-
     contracts, _ = await repo.list_contracts(session, limit=10000, offset=0)
     active_contracts = [c for c in contracts if c.deleted_at is None]
 

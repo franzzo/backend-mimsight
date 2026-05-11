@@ -218,7 +218,6 @@ async def get_total_committed_spend(
 
     Returns: {business_unit_id_str: total_annual_cost}
     """
-    from app.domains.contracts.models import Subscription
 
     fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
     q = (
@@ -248,7 +247,6 @@ async def get_forecast_totals_by_bu(
 
     Forecast amounts are FX-normalised to ``reporting_currency`` via TenantFxRate.
     """
-    from app.domains.contracts.models import Subscription
 
     fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
     q = (

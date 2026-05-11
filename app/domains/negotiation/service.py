@@ -646,7 +646,6 @@ async def list_events_for_scenario(
     from app.domains.contracts.models import Contract  # cross-domain JOIN dependency
     from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
     from app.domains.vendors.models import Vendor, VendorContact  # cross-domain JOIN dependency
-    from sqlalchemy import select
     Conductor = aliased(UserAccount, name="conductor")
     stmt = (
         select(
@@ -868,7 +867,6 @@ async def get_vendor_negotiation_summary(
     best_discount = max(discounts) if discounts else None
 
     # Bug 24 fix: rank tactics by success rate (EXCELLENT/GOOD outcomes), not raw frequency
-    from app.shared.enums import OutcomeAssessment
     tactic_total: dict[str, int] = {}
     tactic_wins: dict[str, int] = {}
     for o in outcomes_orm:

@@ -407,7 +407,6 @@ async def get_product_coverage(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    from app.domains.vendors.schemas import CommodityCoverageRead, GeographyCoverageRead, DatatypeCoverageRead
     await service.get_product(session, product_id)  # validate product exists
     comm_rows = await repository.get_commodity_coverages_for_product_with_names(session, product_id)
     geo_rows = await repository.get_geography_coverages_for_product_with_names(session, product_id)

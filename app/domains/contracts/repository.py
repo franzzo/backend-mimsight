@@ -725,7 +725,6 @@ async def delete_user_assignment(
     session: AsyncSession, assignment: SubscriptionUserAssignment
 ) -> None:
     """Soft-delete a user assignment."""
-    from datetime import datetime, timezone
     assignment.deleted_at = datetime.now(timezone.utc)
     await session.flush()
 
@@ -744,7 +743,6 @@ async def get_dormant_users(
     Returns:
         List of dormant user assignments
     """
-    from datetime import datetime, timezone
 
     threshold_date = date.today() - timedelta(days=days_threshold)
 
@@ -1029,7 +1027,6 @@ async def delete_escalation_term(
     term: ContractEscalationTerm,
 ) -> None:
     """Soft-delete an escalation term."""
-    from datetime import datetime, timezone
     term.deleted_at = datetime.now(timezone.utc)
     await session.flush()
 
@@ -1105,7 +1102,6 @@ async def delete_clause(
     clause: ContractClause,
 ) -> None:
     """Soft-delete a clause."""
-    from datetime import datetime, timezone
     clause.deleted_at = datetime.now(timezone.utc)
     await session.flush()
 
@@ -1249,7 +1245,6 @@ async def delete_cost_component(
     component: SubscriptionCostComponent,
 ) -> None:
     """Soft-delete a cost component."""
-    from datetime import datetime, timezone
     component.deleted_at = datetime.now(timezone.utc)
     await session.flush()
 

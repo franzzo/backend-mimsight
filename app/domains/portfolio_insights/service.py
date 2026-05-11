@@ -483,7 +483,6 @@ async def _fire_strategic_lockin_alert(
     Uses create_notification_if_not_exists so repeated recomputes don't spam.
     The dedup_key includes the current month so the alert refreshes monthly.
     """
-    from datetime import date
     from app.shared.enums import AlertChannel, AlertPriority, DigestSchedule, NotificationType
     from app.domains.notifications.service import create_notification_if_not_exists
 
@@ -1075,7 +1074,6 @@ async def _enqueue_recompute_for_product(session: AsyncSession, product_id: UUID
     Called when product_embeddedness_ratings changes for a product — affects every
     tenant that has an active subscription to that product's vendor.
     """
-    from sqlalchemy import text
     rows = await session.execute(
         text("""
             SELECT DISTINCT c.tenant_id, vp.vendor_id

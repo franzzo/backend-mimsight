@@ -1053,8 +1053,6 @@ async def _generate_pdf(
     """
     import httpx
 
-    from app.core.config import settings
-
     tenant = await get_tenant(session, tenant_id)
     template_name = f"{report_type.value.lower()}.html"
 

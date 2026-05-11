@@ -295,8 +295,6 @@ async def load_batch(
     from app.domains.ingestion import repository as repo
     from app.domains.ingestion.service import _enqueue_arq_job
     from app.core.job_utils import queue_for_tier
-    from app.shared.enums import IngestionBatchStatus, IngestionMode
-
     batch = await repo.get_batch_by_id(session, batch_id)
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")

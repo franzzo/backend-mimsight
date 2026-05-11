@@ -824,7 +824,7 @@ async def compute_overlap_clusters(
 
     # Fetch FX rates so cluster cost arithmetic uses reporting currency throughout
     # (Monetary Rule 2 — no cross-currency aggregation).
-    from app.domains.tenants.service import get_tenant, get_configuration
+    from app.domains.tenants.service import get_tenant
     tenant = await get_tenant(session, tenant_id)
     reporting_currency = tenant.reporting_currency
     fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)

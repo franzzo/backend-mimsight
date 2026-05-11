@@ -1041,7 +1041,6 @@ async def get_vendor_coverage_summary(
     Five separate SELECT DISTINCT queries — each is a single indexed JOIN.
     All filter on VendorProduct.vendor_id + deleted_at guards on both sides.
     """
-    from app.shared.reference_data import Commodity, Geography, DataType  # cross-domain JOIN dependency
     from app.domains.taxonomy.models import TaxonomyDeliveryMethod, TaxonomyCapability  # cross-domain JOIN dependency
 
     active_products = (

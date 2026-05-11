@@ -138,8 +138,6 @@ async def get_subscriptions_approaching_dormancy(
     Returns a list of (subscription, period_end) tuples sorted by period_end ascending
     so the most urgent appear first.
     """
-    from app.domains.contracts.models import Subscription
-
     today = date.today()
     year = today.year
     month = today.month - dormant_months
