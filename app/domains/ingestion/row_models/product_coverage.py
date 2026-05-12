@@ -14,8 +14,8 @@ class ValidatedProductCoverageRow(BaseModel):
     vendor_id: UUID             # resolved during validation
     product_id: UUID            # resolved during validation
     coverage_type: str          # COMMODITY | MARKET | DATATYPE
-    item_name: str              # commodity_name, geography_name, or type_name
-    item_id: UUID               # resolved commodity_id, geography_id, or data_type_id
+    item_name: str              # commodity_name, pricing market label, or type_name
+    item_id: UUID               # resolved commodity_id, pricing_market_id, or data_type_id
     coverage_depth: str         # depth enum value (varies by coverage_type)
     notes: str | None = None    # free-text; only meaningful for COMMODITY type
     existing_coverage_id: UUID | None = None  # resolved for upsert; None = INSERT

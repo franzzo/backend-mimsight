@@ -123,7 +123,7 @@ async def _preflight_product_catalog(
 async def _preflight_product_coverage(
     session: AsyncSession, rows: list[dict]
 ) -> list[str]:
-    """Check commodity, geography, and data type names exist in reference tables."""
+    """Check commodity, pricing market, and data type names exist in reference tables."""
     errors: list[str] = []
 
     commodity_names: set[str] = set()

@@ -1,6 +1,6 @@
 # Taxonomy Domain — Architecture Rules
 
-## The 12 Dimensions Live in the DB, Not in Code
+## The 16 Dimensions Live in the DB, Not in Code
 
 Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/taxonomy/` API.
 **Never add a Python enum for these.** New values are added by PLATFORM_ADMIN — no code change needed.
@@ -14,11 +14,19 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 | Delivery Method | `taxonomy_delivery_methods` | `taxonomy_repo.list_delivery_methods()` |
 | Pricing Model | `taxonomy_pricing_models` | `taxonomy_repo.list_pricing_models()` |
 | Product Criticality | `taxonomy_criticalities` | `taxonomy_repo.list_criticalities()` |
-| Dependency Type | `taxonomy_dependency_types` | `taxonomy_repo.list_dependency_types()` |
 | Embeddedness Indicator | `taxonomy_embeddedness_indicators` | `taxonomy_repo.list_embeddedness_indicators()` |
 | Usage Context | `taxonomy_usage_contexts` | `taxonomy_repo.list_usage_contexts()` |
 | Update Frequency | `taxonomy_update_frequencies` | `taxonomy_repo.list_update_frequencies()` |
+| Dependency Type | `taxonomy_dependency_types` | `taxonomy_repo.list_dependency_types()` |
+| Market Sector | `taxonomy_market_sectors` | `taxonomy_repo.list_market_sectors()` |
+| Region | `taxonomy_regions` | `taxonomy_repo.list_regions()` |
+| Rating Level | `taxonomy_rating_levels` | `taxonomy_repo.list_rating_levels()` |
+| Capability | `taxonomy_capabilities` | `taxonomy_repo.list_capabilities()` |
 | **Pricing Market** | **`taxonomy_pricing_markets`** | **`taxonomy_repo.list_pricing_markets()`** |
+
+**Note — Data Type (`taxonomy_data_types`):** Managed through the same taxonomy CRUD stack
+but defined in `shared/reference_data.py` as `DataType`, imported as `TaxonomyDataType`
+in `taxonomy/models.py`. Not counted as a standalone taxonomy domain dimension.
 
 **Pricing Market notes (migrations p97 + p98):**
 - Replaces the former `geography_regions` + `geographies` reference data tables.
@@ -171,7 +179,7 @@ When adding a new taxonomy value, follow the p51 pattern with `ON CONFLICT (code
 | `p97a1b2c3d4e5` | **Phase 1 taxonomy restructure — promotes `geographies` into taxonomy system.** Adds lifecycle columns (`region_code` FK → `taxonomy_regions.code`, `is_active`, `description`, `display_order`, `deleted_at`, `created_at`, `updated_at`) to `geographies`. Backfills `region_code` from `geography_regions` bridge. Fixes AMERICAS→GLOBAL drift (Brazil → LATIN_AMERICA). Drops `geography_regions` bridge table. Adds `/taxonomy/pricing-markets` CRUD API. | `geographies` *(structural)*, `geography_regions` *(dropped)* |
 | `p98a1b2c3d4e5` | **Phase 2 rename sweep — complete geography → pricing_market rename.** Renames table `geographies` → `taxonomy_pricing_markets`; columns `geography_id/code/name` → `id/code/label`. Renames `product_geography_coverages` → `product_market_coverages`; column `geography_id` → `pricing_market_id`. Renames `overlap_analyses.geography_overlap_pct` → `market_overlap_pct`. Adds `MARKET` to `overlapdimension` Postgres enum; migrates existing `GEOGRAPHY` rows to `MARKET`. `Geography` class fully removed from `shared/reference_data.py`; `TaxonomyPricingMarket` defined directly in `taxonomy/models.py`. | `taxonomy_pricing_markets` *(renamed)*, `product_market_coverages` *(renamed)*, `overlap_analyses`, `overlap_coverage_details`, `overlapdimension` *(enum extended)* |
 
-**Current totals (as of p98):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=7, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, **pricing_markets=9** (UK, Germany, Netherlands, Singapore, UAE, China, India, Brazil, US Midwest).
+**Current totals (as of p100):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=8, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, rating_levels=3, **pricing_markets=37** (9 original + 28 production-grade markets across 8 regions, p99).
 
 ---
 

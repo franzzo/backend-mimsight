@@ -583,13 +583,13 @@ async def add_market_coverage(
     )
 
 
-async def delete_geography_coverage(
+async def delete_market_coverage(
     session: AsyncSession,
     product_id: UUID,
     coverage_id: UUID,
     current_user: CurrentUser,
 ) -> None:
-    deleted = await repo.delete_geography_coverage(session, product_id, coverage_id)
+    deleted = await repo.delete_market_coverage(session, product_id, coverage_id)
     if not deleted:
         raise EntityNotFound("ProductMarketCoverage", coverage_id)
     await write_audit_log(

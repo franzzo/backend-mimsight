@@ -459,11 +459,11 @@ async def delete_commodity_coverage(
 
 
 @product_router.post(
-    "/{product_id}/coverage/geography",
+    "/{product_id}/coverage/market",
     response_model=MarketCoverageRead,
     status_code=201,
 )
-async def add_geography_coverage(
+async def add_market_coverage(
     product_id: UUID,
     body: MarketCoverageCreate,
     current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
@@ -474,14 +474,14 @@ async def add_geography_coverage(
     return cov
 
 
-@product_router.delete("/{product_id}/coverage/geography/{coverage_id}", response_model=MessageResponse)
-async def delete_geography_coverage(
+@product_router.delete("/{product_id}/coverage/market/{coverage_id}", response_model=MessageResponse)
+async def delete_market_coverage(
     product_id: UUID,
     coverage_id: UUID,
     current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
     session: AsyncSession = Depends(get_async_session),
 ):
-    await service.delete_geography_coverage(session, product_id, coverage_id, current_user)
+    await service.delete_market_coverage(session, product_id, coverage_id, current_user)
     await session.commit()
     return MessageResponse(detail="Market coverage removed")
 

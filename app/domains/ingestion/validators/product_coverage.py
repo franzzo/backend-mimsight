@@ -197,7 +197,7 @@ def _validate_product_coverage_row(
     if not item_name:
         _add_error(
             errors, row_number, "item_name", "REQUIRED",
-            "Name of the commodity, geography, or data type", "",
+            "Name of the commodity, pricing market, or data type", "",
             "item_name is required",
         )
     elif coverage_type in _VALID_COVERAGE_TYPES:

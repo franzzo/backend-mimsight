@@ -541,7 +541,7 @@ async def add_market_coverage(
     return result.scalar_one()
 
 
-async def delete_geography_coverage(
+async def delete_market_coverage(
     session: AsyncSession, product_id: UUID, coverage_id: UUID
 ) -> bool:
     result = await session.execute(
