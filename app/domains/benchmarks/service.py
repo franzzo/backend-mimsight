@@ -119,7 +119,7 @@ async def _get_subscription_product_data(
     """Fetch subscription + product coverage data needed to build a contribution.
 
     Returns a dict with cost data, seat counts, coverage counts for
-    per_commodity_cost / per_geography_cost normalisation, and contract term
+    per_commodity_cost / per_market_cost normalisation, and contract term
     data (escalation_rate) sourced from ContractEscalationTerm.
     """
     from app.domains.contracts.models import ContractEscalationTerm, Subscription
@@ -160,7 +160,7 @@ async def _get_subscription_product_data(
         (annual_cost_normalised / Decimal(commodity_count)).quantize(Decimal("0.01"))
         if commodity_count > 0 else None
     )
-    per_geography = (
+    per_market = (
         (annual_cost_normalised / Decimal(geo_count)).quantize(Decimal("0.01"))
         if geo_count > 0 else None
     )
@@ -200,7 +200,7 @@ async def _get_subscription_product_data(
         "per_seat_cost": per_seat,
         "seat_count": seat_count,
         "per_commodity_cost": per_commodity,
-        "per_geography_cost": per_geography,
+        "per_market_cost": per_market,
         "escalation_rate": escalation_rate,
         "contract_duration_months": contract_duration_months,
         "has_multi_year_discount": has_multi_year_discount,
@@ -260,7 +260,7 @@ async def normalise_per_coverage_unit(
     Returns a dict with keys:
       annual_cost_normalised  – subscription annual cost in USD
       per_commodity_cost      – annual_cost_normalised / commodity count (or None)
-      per_geography_cost      – annual_cost_normalised / geography count (or None)
+      per_market_cost         – annual_cost_normalised / pricing market count (or None)
 
     Delegates to ``_get_subscription_product_data`` so all currency normalisation
     and coverage-count logic lives in one place.
@@ -269,7 +269,7 @@ async def normalise_per_coverage_unit(
     return {
         "annual_cost_normalised": data["annual_cost_normalised"],
         "per_commodity_cost": data["per_commodity_cost"],
-        "per_geography_cost": data["per_geography_cost"],
+        "per_market_cost": data["per_market_cost"],
     }
 
 
@@ -467,7 +467,7 @@ async def compute_aggregates(
     escalation_rates = [c.escalation_rate for c in contributions if c.escalation_rate is not None]
     discount_rates = [c.discount_from_list for c in contributions if c.discount_from_list is not None]
     per_commodity = [c.per_commodity_cost for c in contributions if c.per_commodity_cost is not None]
-    per_geography = [c.per_geography_cost for c in contributions if c.per_geography_cost is not None]
+    per_market = [c.per_market_cost for c in contributions if c.per_market_cost is not None]
 
     contributor_count = len(contributions)
 
@@ -503,7 +503,7 @@ async def compute_aggregates(
         existing.avg_escalation_rate = avg_escalation
         existing.avg_discount_from_list = avg_discount
         existing.median_per_commodity_cost = _percentile(per_commodity, 50)
-        existing.median_per_geography_cost = _percentile(per_geography, 50)
+        existing.median_per_market_cost = _percentile(per_market, 50)
         existing.common_contract_terms = common_terms or None
         existing.computed_at = datetime.now(timezone.utc)
         await session.flush()
@@ -520,7 +520,7 @@ async def compute_aggregates(
         avg_escalation_rate=avg_escalation,
         avg_discount_from_list=avg_discount,
         median_per_commodity_cost=_percentile(per_commodity, 50),
-        median_per_geography_cost=_percentile(per_geography, 50),
+        median_per_market_cost=_percentile(per_market, 50),
         common_contract_terms=common_terms or None,
         computed_at=datetime.now(timezone.utc),
     )
@@ -622,7 +622,7 @@ async def get_tenant_position(
         tenant_per_seat_cost=contribution.per_seat_cost,
         tenant_annual_cost=contribution.annual_cost_normalised,
         tenant_per_commodity_cost=contribution.per_commodity_cost,
-        tenant_per_geography_cost=contribution.per_geography_cost,
+        tenant_per_market_cost=contribution.per_market_cost,
         market_median_per_seat=aggregate.median_per_seat_cost if has_benchmark and aggregate else None,
         market_p25_per_seat=aggregate.p25_per_seat_cost if has_benchmark and aggregate else None,
         market_p75_per_seat=aggregate.p75_per_seat_cost if has_benchmark and aggregate else None,
@@ -740,7 +740,7 @@ async def get_price_trend_benchmark(
             p75_per_seat_cost=agg.p75_per_seat_cost,
             median_annual_cost=agg.median_annual_cost,
             median_per_commodity_cost=agg.median_per_commodity_cost,
-            median_per_geography_cost=agg.median_per_geography_cost,
+            median_per_market_cost=agg.median_per_market_cost,
             contributor_count=agg.contributor_count,
         )
         for agg in aggregates

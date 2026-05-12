@@ -75,7 +75,7 @@ class BenchmarkContribution(SoftDeleteMixin, TimestampMixin, Base):
     per_commodity_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
-    per_geography_cost: Mapped[Decimal | None] = mapped_column(
+    per_market_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
     contributed_at: Mapped[datetime] = mapped_column(
@@ -161,7 +161,7 @@ class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
     median_per_commodity_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
-    median_per_geography_cost: Mapped[Decimal | None] = mapped_column(
+    median_per_market_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
     # JSONB: most common durations, payment frequencies

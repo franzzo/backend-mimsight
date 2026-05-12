@@ -84,7 +84,7 @@ class OverlapWeights:
     """Tenant-configurable weights and thresholds for overlap scoring."""
 
     commodity_weight: Decimal = Decimal("0.45")
-    geography_weight: Decimal = Decimal("0.30")
+    market_weight: Decimal = Decimal("0.30")
     datatype_weight: Decimal = Decimal("0.25")
     critical_threshold: int = 75
     high_threshold: int = 60
@@ -164,19 +164,19 @@ def compare_depth(
 
 def compute_composite_score(
     commodity_pct: Decimal,
-    geography_pct: Decimal,
+    market_pct: Decimal,
     datatype_pct: Decimal,
     config: OverlapWeights,
 ) -> Decimal:
     """Weighted composite overlap score.
 
     composite = commodity_weight * commodity_pct
-              + geography_weight * geography_pct
+              + market_weight    * market_pct
               + datatype_weight  * datatype_pct
     """
     score = (
         config.commodity_weight * commodity_pct
-        + config.geography_weight * geography_pct
+        + config.market_weight * market_pct
         + config.datatype_weight * datatype_pct
     )
     return score.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)

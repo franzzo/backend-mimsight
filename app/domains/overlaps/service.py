@@ -53,7 +53,7 @@ def _build_weights_from_config(config) -> OverlapWeights:
     """
     weight_sum = (
         config.overlap_commodity_weight
-        + config.overlap_geography_weight
+        + config.overlap_market_weight
         + config.overlap_datatype_weight
     )
     if not (Decimal("0.99") <= weight_sum <= Decimal("1.01")):
@@ -65,7 +65,7 @@ def _build_weights_from_config(config) -> OverlapWeights:
 
     return OverlapWeights(
         commodity_weight=config.overlap_commodity_weight,
-        geography_weight=config.overlap_geography_weight,
+        market_weight=config.overlap_market_weight,
         datatype_weight=config.overlap_datatype_weight,
         critical_threshold=config.overlap_critical_threshold,
         high_threshold=config.overlap_high_threshold,
@@ -928,7 +928,7 @@ async def _compute_unique_coverage_by_subscription(
         # Convert UUIDs to strings for JSONB serialization (Fix #3)
         unique_coverage[str(sub_id)] = {
             "commodities": [str(c) for c in unique_commodities],
-            "geographies": [str(g) for g in unique_geographies],
+            "markets": [str(g) for g in unique_geographies],
             "datatypes": [str(d) for d in unique_datatypes],
         }
 

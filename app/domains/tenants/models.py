@@ -237,7 +237,7 @@ class TenantConfiguration(TimestampMixin, Base):
     overlap_commodity_weight: Mapped[Decimal] = mapped_column(
         Numeric(3, 2), nullable=False, default=Decimal("0.45"),
     )
-    overlap_geography_weight: Mapped[Decimal] = mapped_column(
+    overlap_market_weight: Mapped[Decimal] = mapped_column(
         Numeric(3, 2), nullable=False, default=Decimal("0.30"),
     )
     overlap_datatype_weight: Mapped[Decimal] = mapped_column(

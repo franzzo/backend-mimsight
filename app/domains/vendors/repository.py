@@ -1057,7 +1057,7 @@ async def get_vendor_coverage_summary(
         .order_by(Commodity.commodity_name)
     )
 
-    # 2. Geographies (pricing markets)
+    # 2. Pricing markets
     geo_rows = await session.execute(
         select(TaxonomyPricingMarket.label)
         .join(ProductMarketCoverage, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
@@ -1099,7 +1099,7 @@ async def get_vendor_coverage_summary(
 
     return {
         "commodities": [r[0] for r in comm_rows],
-        "geographies": [r[0] for r in geo_rows],
+        "pricing_markets": [r[0] for r in geo_rows],
         "data_types": [r[0] for r in dt_rows],
         "delivery_methods": [r[0] for r in dm_rows],
         "capabilities": [r[0] for r in cap_rows],

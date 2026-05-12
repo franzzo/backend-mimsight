@@ -271,7 +271,7 @@ class VendorCoverageSummaryRead(ApiResponseModel):
 
     vendor_id: UUID
     commodities: list[str]       # distinct commodity_name values
-    geographies: list[str]       # distinct pricing market labels
+    pricing_markets: list[str]   # distinct taxonomy_pricing_markets.label values
     data_types: list[str]        # distinct taxonomy_data_types.label values
     delivery_methods: list[str]  # distinct taxonomy_delivery_methods.label values
     capabilities: list[str]      # distinct taxonomy_capabilities.label values

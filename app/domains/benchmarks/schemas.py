@@ -51,7 +51,7 @@ class BenchmarkContributionRead(ReadBaseModel):
     per_seat_cost: Decimal | None
     seat_count: int | None
     per_commodity_cost: Decimal | None
-    per_geography_cost: Decimal | None
+    per_market_cost: Decimal | None
     contributed_at: datetime
     is_active: bool
     is_opted_in: bool
@@ -83,7 +83,7 @@ class BenchmarkAggregateRead(ReadBaseModel):
     avg_discount_from_list: Decimal | None
     avg_escalation_rate: Decimal | None
     median_per_commodity_cost: Decimal | None
-    median_per_geography_cost: Decimal | None
+    median_per_market_cost: Decimal | None
     common_contract_terms: dict | None
     computed_at: datetime
 
@@ -106,7 +106,7 @@ class TenantPositionRead(ApiResponseModel):
     tenant_per_seat_cost: Decimal | None
     tenant_annual_cost: Decimal | None
     tenant_per_commodity_cost: Decimal | None
-    tenant_per_geography_cost: Decimal | None
+    tenant_per_market_cost: Decimal | None
     market_median_per_seat: Decimal | None
     market_p25_per_seat: Decimal | None
     market_p75_per_seat: Decimal | None
@@ -129,7 +129,7 @@ class BenchmarkTrendPointRead(ApiResponseModel):
     p75_per_seat_cost: Decimal | None
     median_annual_cost: Decimal | None
     median_per_commodity_cost: Decimal | None
-    median_per_geography_cost: Decimal | None
+    median_per_market_cost: Decimal | None
     contributor_count: int
 
 

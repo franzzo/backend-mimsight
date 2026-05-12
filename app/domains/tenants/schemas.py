@@ -93,7 +93,7 @@ class TenantConfigurationUpdate(BaseModel):
     dormant_threshold_months: int | None = Field(None, ge=1, le=12)
     usage_decline_alert_pct: int | None = Field(None, ge=10, le=50)
     overlap_commodity_weight: Decimal | None = Field(None, ge=Decimal("0.1"), le=Decimal("0.8"))
-    overlap_geography_weight: Decimal | None = Field(None, ge=Decimal("0.1"), le=Decimal("0.8"))
+    overlap_market_weight: Decimal | None = Field(None, ge=Decimal("0.1"), le=Decimal("0.8"))
     overlap_datatype_weight: Decimal | None = Field(None, ge=Decimal("0.1"), le=Decimal("0.8"))
     overlap_critical_threshold: int | None = Field(None, ge=1, le=100)
     overlap_high_threshold: int | None = Field(None, ge=1, le=100)
@@ -126,7 +126,7 @@ class TenantConfigurationUpdate(BaseModel):
         """
         weights = [
             self.overlap_commodity_weight,
-            self.overlap_geography_weight,
+            self.overlap_market_weight,
             self.overlap_datatype_weight,
         ]
         provided = [w for w in weights if w is not None]
@@ -150,7 +150,7 @@ class TenantConfigurationRead(ReadBaseModel):
     dormant_threshold_months: int
     usage_decline_alert_pct: int
     overlap_commodity_weight: Decimal
-    overlap_geography_weight: Decimal
+    overlap_market_weight: Decimal
     overlap_datatype_weight: Decimal
     overlap_critical_threshold: int
     overlap_high_threshold: int
