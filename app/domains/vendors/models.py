@@ -228,6 +228,11 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         return self.vendor.vendor_name
 
     @hybrid_property
+    def vendor_primary_region(self) -> str | None:
+        """Denormalized vendor primary region for API responses."""
+        return self.vendor.primary_region
+
+    @hybrid_property
     def commodity_coverage_count(self) -> int:
         """Count of commodity coverages."""
         return len(self.commodity_coverages) if self.commodity_coverages else 0

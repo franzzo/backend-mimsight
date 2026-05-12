@@ -363,6 +363,7 @@ async def get_product(
         {
             **product.__dict__,
             "vendor_name": product.vendor_name,
+            "vendor_primary_region": product.vendor_primary_region,
             "commodity_coverage_count": len(comm_rows),
             "market_coverage_count": len(geo_rows),
             "datatype_coverage_count": len(dt_rows),

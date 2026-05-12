@@ -244,6 +244,7 @@ class ProductRead(ReadBaseModel):
     pricing_model: str | None
     indicative_price_range: str | None
     product_url: str | None
+    vendor_primary_region: str | None
     is_active: bool
     created_at: datetime
     updated_at: datetime
