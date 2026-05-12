@@ -396,6 +396,8 @@ async def list_products(
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
     pricing_market_id: UUID | None = None,
+    segment_code: str | None = None,
+    subsegment_code: str | None = None,
 ) -> tuple[list[VendorProduct], int]:
     return await repo.list_products(
         session,
@@ -407,6 +409,8 @@ async def list_products(
         product_criticality=product_criticality,
         commodity_id=commodity_id,
         pricing_market_id=pricing_market_id,
+        segment_code=segment_code,
+        subsegment_code=subsegment_code,
     )
 
 

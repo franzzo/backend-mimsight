@@ -330,6 +330,8 @@ async def list_products(
     product_criticality: str | None = Query(None, description="Taxonomy criticality code e.g. CONTRACT_BENCHMARK"),
     commodity_id: UUID | None = None,
     pricing_market_id: UUID | None = None,
+    segment_code: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
+    subsegment_code: str | None = Query(None, description="Taxonomy subsegment code e.g. OIL_BENCHMARKS"),
 ):
     items, total = await service.list_products(
         session,
@@ -341,6 +343,8 @@ async def list_products(
         product_criticality=product_criticality,
         commodity_id=commodity_id,
         pricing_market_id=pricing_market_id,
+        segment_code=segment_code,
+        subsegment_code=subsegment_code,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

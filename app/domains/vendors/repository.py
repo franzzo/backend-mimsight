@@ -358,6 +358,8 @@ async def list_products(
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
     pricing_market_id: UUID | None = None,
+    segment_code: str | None = None,
+    subsegment_code: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[VendorProduct], int]:
@@ -379,6 +381,10 @@ async def list_products(
     if product_criticality:
         base = base.where(VendorProduct.product_criticality == product_criticality)
         count_q = count_q.where(VendorProduct.product_criticality == product_criticality)
+
+    if subsegment_code:
+        base = base.where(VendorProduct.product_subsegment == subsegment_code)
+        count_q = count_q.where(VendorProduct.product_subsegment == subsegment_code)
 
     if commodity_id:
         commodity_exists = exists(
@@ -402,12 +408,17 @@ async def list_products(
         base = base.where(pricing_market_exists)
         count_q = count_q.where(pricing_market_exists)
 
-    if search:
-        pattern = f"%{search}%"
-        # Combobox displays "vendor_name — product_name" so both must be searchable.
-        # vendor_id filter uses .where() (no JOIN), so joining Vendor here is safe.
+    # Join Vendor once when either segment or text search requires it.
+    if segment_code or search:
         base = base.join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
         count_q = count_q.join(Vendor, VendorProduct.vendor_id == Vendor.vendor_id)
+
+    if segment_code:
+        base = base.where(Vendor.primary_segment == segment_code)
+        count_q = count_q.where(Vendor.primary_segment == segment_code)
+
+    if search:
+        pattern = f"%{search}%"
         filt = or_(
             VendorProduct.product_name.ilike(pattern),
             Vendor.vendor_name.ilike(pattern),
