@@ -838,7 +838,7 @@ async def _csv_overlap_analysis(session: AsyncSession, file_path: Path) -> None:
     writer = csv.writer(output)
     writer.writerow([
         "overlap_id", "product_a", "product_b", "commodity_pct",
-        "geography_pct", "datatype_pct", "composite_score", "severity",
+        "market_pct", "datatype_pct", "composite_score", "severity",
         "combined_cost", "savings_low", "savings_high", "excluded",
     ])
     for row in rows:
@@ -1176,7 +1176,7 @@ async def _build_pdf_context(
                 "product_a_name": None,  # populated via explicit JOIN in reporting repo if needed
                 "product_b_name": None,
                 "commodity_pct": r.commodity_overlap_pct,
-                "geography_pct": r.geography_overlap_pct,
+                "market_pct": r.market_overlap_pct,
                 "datatype_pct": r.datatype_overlap_pct,
                 "composite_score": r.composite_overlap_score,
                 "severity": r.overlap_severity.value if hasattr(r.overlap_severity, "value") else str(r.overlap_severity),

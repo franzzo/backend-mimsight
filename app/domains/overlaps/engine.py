@@ -57,7 +57,7 @@ class CoverageSet:
     annual_cost: Decimal          # reporting-currency amount — caller must normalise
     currency_code: str = "USD"    # reporting currency of annual_cost (for reference only)
     commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
-    geography_ids: frozenset[UUID] = field(default_factory=frozenset)
+    market_ids: frozenset[UUID] = field(default_factory=frozenset)
     datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
     # Phase 4b: datatype depth mapping {datatype_id: DatatypeCoverageDepth}
     datatype_depths: dict[UUID, DatatypeCoverageDepth] = field(default_factory=dict)
@@ -102,7 +102,7 @@ class OverlapResult:
     product_a_id: UUID
     product_b_id: UUID
     commodity_overlap_pct: Decimal
-    geography_overlap_pct: Decimal
+    market_overlap_pct: Decimal
     datatype_overlap_pct: Decimal
     composite_overlap_score: Decimal
     overlap_severity: OverlapSeverity
@@ -111,7 +111,7 @@ class OverlapResult:
     potential_savings_high: Decimal | None
     # Phase 4b: Shared coverage items for detail storage
     shared_commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
-    shared_geography_ids: frozenset[UUID] = field(default_factory=frozenset)
+    shared_market_ids: frozenset[UUID] = field(default_factory=frozenset)
     shared_datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
     # Phase 4b: Datatype depth information
     datatype_depth_info: dict[UUID, tuple[DatatypeCoverageDepth | None, DatatypeCoverageDepth | None, DepthComparison]] = field(default_factory=dict)
@@ -355,7 +355,7 @@ def extract_coverage_set(
 ) -> CoverageSet:
     """Extract coverage IDs from a Subscription ORM object with eagerly loaded product.
 
-    Expects subscription.product with commodity_coverages, geography_coverages,
+    Expects subscription.product with commodity_coverages, market_coverages,
     and datatype_coverages already loaded (lazy='selectin').
 
     ``normalised_cost`` must be the subscription's annual_cost already converted
@@ -368,8 +368,8 @@ def extract_coverage_set(
     commodity_ids = frozenset(
         cov.commodity_id for cov in (product.commodity_coverages or [])
     )
-    geography_ids = frozenset(
-        cov.geography_id for cov in (product.geography_coverages or [])
+    market_ids = frozenset(
+        cov.pricing_market_id for cov in (product.market_coverages or [])
     )
     datatype_ids = frozenset(
         cov.data_type_id for cov in (product.datatype_coverages or [])
@@ -385,7 +385,7 @@ def extract_coverage_set(
         annual_cost=normalised_cost if normalised_cost is not None else subscription.annual_cost,
         currency_code=reporting_currency,
         commodity_ids=commodity_ids,
-        geography_ids=geography_ids,
+        market_ids=market_ids,
         datatype_ids=datatype_ids,
         datatype_depths=datatype_depths,
         product_criticality=getattr(product, "product_criticality", None),
@@ -420,7 +420,7 @@ def compute_all_pairs(
 
         # Compute shared coverage items (Phase 4b)
         shared_commodity_ids = a.commodity_ids & b.commodity_ids
-        shared_geography_ids = a.geography_ids & b.geography_ids
+        shared_market_ids = a.market_ids & b.market_ids
         shared_datatype_ids = a.datatype_ids & b.datatype_ids
 
         # Compute depth comparison for shared datatypes (Phase 4b)
@@ -432,11 +432,11 @@ def compute_all_pairs(
             datatype_depth_info[dt_id] = (depth_a, depth_b, comparison)
 
         commodity_pct = compute_jaccard(a.commodity_ids, b.commodity_ids)
-        geography_pct = compute_jaccard(a.geography_ids, b.geography_ids)
+        market_pct = compute_jaccard(a.market_ids, b.market_ids)
         datatype_pct = compute_jaccard(a.datatype_ids, b.datatype_ids)
 
         raw_composite = compute_composite_score(
-            commodity_pct, geography_pct, datatype_pct, config
+            commodity_pct, market_pct, datatype_pct, config
         )
 
         # Phase 2B: Adjust composite score for product criticality and embeddedness
@@ -462,7 +462,7 @@ def compute_all_pairs(
                 product_a_id=a.product_id,
                 product_b_id=b.product_id,
                 commodity_overlap_pct=commodity_pct,
-                geography_overlap_pct=geography_pct,
+                market_overlap_pct=market_pct,
                 datatype_overlap_pct=datatype_pct,
                 composite_overlap_score=composite,
                 overlap_severity=severity,
@@ -470,7 +470,7 @@ def compute_all_pairs(
                 potential_savings_low=savings_low,
                 potential_savings_high=savings_high,
                 shared_commodity_ids=shared_commodity_ids,
-                shared_geography_ids=shared_geography_ids,
+                shared_market_ids=shared_market_ids,
                 shared_datatype_ids=shared_datatype_ids,
                 datatype_depth_info=datatype_depth_info,
             )

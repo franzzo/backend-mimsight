@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.shared.enums import TemplateType
 from app.domains.taxonomy import repository as taxonomy_repo
-from app.shared.reference_data import Commodity, DataType, Geography
+from app.shared.reference_data import Commodity, DataType
+from app.domains.taxonomy.models import TaxonomyPricingMarket
 
 
 async def run_preflight_check(
@@ -126,7 +127,7 @@ async def _preflight_product_coverage(
     errors: list[str] = []
 
     commodity_names: set[str] = set()
-    geography_names: set[str] = set()
+    market_labels: set[str] = set()
     datatype_names: set[str] = set()
 
     for row in rows:
@@ -136,8 +137,8 @@ async def _preflight_product_coverage(
             continue
         if coverage_type == "COMMODITY":
             commodity_names.add(item_name.lower())
-        elif coverage_type == "GEOGRAPHY":
-            geography_names.add(item_name.lower())
+        elif coverage_type == "MARKET":
+            market_labels.add(item_name.lower())
         elif coverage_type == "DATATYPE":
             datatype_names.add(item_name.lower())
 
@@ -148,12 +149,12 @@ async def _preflight_product_coverage(
         if missing:
             errors.append(f"Unknown commodity names: {', '.join(sorted(missing))}")
 
-    if geography_names:
-        result = await session.execute(select(Geography.geography_name))
+    if market_labels:
+        result = await session.execute(select(TaxonomyPricingMarket.label))
         valid = {name.lower() for (name,) in result.all()}
-        missing = geography_names - valid
+        missing = market_labels - valid
         if missing:
-            errors.append(f"Unknown geography names: {', '.join(sorted(missing))}")
+            errors.append(f"Unknown market labels: {', '.join(sorted(missing))}")
 
     if datatype_names:
         result = await session.execute(select(DataType.label))

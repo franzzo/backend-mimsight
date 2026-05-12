@@ -46,6 +46,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyRegionCreate,
     TaxonomyRegionRead,
     TaxonomyRegionUpdate,
+    TaxonomyPricingMarketCreate,
+    TaxonomyPricingMarketRead,
+    TaxonomyPricingMarketUpdate,
     TaxonomySegmentCreate,
     TaxonomySegmentRead,
     TaxonomySegmentUpdate,
@@ -795,5 +798,54 @@ async def update_dependency_type(
     session: AsyncSession = Depends(get_async_session),
 ):
     obj = await service.update_dependency_type(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Pricing Markets ──────────────────────────────────────────────────────────
+
+pricing_market_router = APIRouter(prefix="/taxonomy/pricing-markets", tags=["taxonomy"])
+
+
+@pricing_market_router.get("", response_model=list[TaxonomyPricingMarketRead])
+async def list_pricing_markets(
+    include_inactive: bool = Query(False),
+    region_code: str | None = Query(None),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_pricing_markets(
+        session, include_inactive=include_inactive, region_code=region_code
+    )
+
+
+@pricing_market_router.post("", response_model=TaxonomyPricingMarketRead, status_code=201)
+async def create_pricing_market(
+    body: TaxonomyPricingMarketCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_pricing_market(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@pricing_market_router.get("/{id}", response_model=TaxonomyPricingMarketRead)
+async def get_pricing_market(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_pricing_market(session, id)
+
+
+@pricing_market_router.patch("/{id}", response_model=TaxonomyPricingMarketRead)
+async def update_pricing_market(
+    id: UUID,
+    body: TaxonomyPricingMarketUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_pricing_market(session, id, body, current_user)
     await session.commit()
     return obj

@@ -1001,7 +1001,7 @@ async def get_suggestions(
                 ),
                 coverage_gap_risk=(
                     f"Commodity: {ov.commodity_overlap_pct}%, "
-                    f"Geography: {ov.geography_overlap_pct}%, "
+                    f"Market: {ov.market_overlap_pct}%, "
                     f"Datatype: {ov.datatype_overlap_pct}%"
                 ),
                 target_vendor_id=target_vendor_id,

@@ -21,7 +21,7 @@ from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
     VendorProduct,
 )
 from app.shared.enums import DatatypeCoverageDepth, OverlapDimension, SubscriptionStatus
@@ -31,7 +31,7 @@ OVERLAP_SORT_COLUMNS = {
     "overlap_severity": OverlapAnalysis.overlap_severity,
     "combined_annual_cost": OverlapAnalysis.combined_annual_cost,
     "commodity_overlap_pct": OverlapAnalysis.commodity_overlap_pct,
-    "geography_overlap_pct": OverlapAnalysis.geography_overlap_pct,
+    "market_overlap_pct": OverlapAnalysis.market_overlap_pct,
     "datatype_overlap_pct": OverlapAnalysis.datatype_overlap_pct,
     "last_computed_at": OverlapAnalysis.last_computed_at,
     "created_at": OverlapAnalysis.created_at,
@@ -253,17 +253,17 @@ async def get_active_subscriptions_with_coverage(
     for row in comm_result.all():
         commodity_map.setdefault(row.product_id, set()).add(row.commodity_id)
 
-    # Fetch geography coverages for all products
+    # Fetch market coverages for all products
     geo_result = await session.execute(
-        select(ProductGeographyCoverage.product_id, ProductGeographyCoverage.geography_id)
+        select(ProductMarketCoverage.product_id, ProductMarketCoverage.pricing_market_id)
         .where(
-            ProductGeographyCoverage.product_id.in_(product_ids),
-            ProductGeographyCoverage.deleted_at.is_(None),
+            ProductMarketCoverage.product_id.in_(product_ids),
+            ProductMarketCoverage.deleted_at.is_(None),
         )
     )
-    geography_map: dict = {}
+    market_map: dict = {}
     for row in geo_result.all():
-        geography_map.setdefault(row.product_id, set()).add(row.geography_id)
+        market_map.setdefault(row.product_id, set()).add(row.pricing_market_id)
 
     # Fetch datatype coverages for all products
     dt_result = await session.execute(
@@ -293,7 +293,7 @@ async def get_active_subscriptions_with_coverage(
             annual_cost=row.annual_cost,
             currency_code=row.currency_code,
             commodity_ids=frozenset(commodity_map.get(pid, set())),
-            geography_ids=frozenset(geography_map.get(pid, set())),
+            market_ids=frozenset(market_map.get(pid, set())),
             datatype_ids=frozenset(dt_depths.keys()),
             datatype_depths=dt_depths,
             product_criticality=row.product_criticality,
@@ -620,7 +620,7 @@ async def get_subscriptions_with_coverage(
             "annual_cost": cs.annual_cost,
             "currency_code": cs.currency_code,
             "commodity_ids": list(cs.commodity_ids),
-            "geography_ids": list(cs.geography_ids),
+            "market_ids": list(cs.market_ids),
             "datatype_ids": list(cs.datatype_ids),
         }
         for cs in coverage_sets

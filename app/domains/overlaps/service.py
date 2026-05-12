@@ -85,7 +85,8 @@ async def _store_overlap_details(
     Creates detail records for each shared commodity, geography, and datatype,
     including depth comparison information for datatypes.
     """
-    from app.shared.reference_data import Commodity, DataType, Geography
+    from app.shared.reference_data import Commodity, DataType
+    from app.domains.taxonomy.models import TaxonomyPricingMarket
 
     details: list[OverlapCoverageDetail] = []
 
@@ -105,19 +106,19 @@ async def _store_overlap_details(
                 )
             )
 
-    # Store shared geographies
-    if result.shared_geography_ids:
-        geography_names_q = sa_select(
-            Geography.geography_id, Geography.geography_name
-        ).where(Geography.geography_id.in_(result.shared_geography_ids))
-        geography_result = await session.execute(geography_names_q)
-        for geography_id, geography_name in geography_result.all():
+    # Store shared markets
+    if result.shared_market_ids:
+        market_names_q = sa_select(
+            TaxonomyPricingMarket.id, TaxonomyPricingMarket.label
+        ).where(TaxonomyPricingMarket.id.in_(result.shared_market_ids))
+        market_result = await session.execute(market_names_q)
+        for pricing_market_id, market_label in market_result.all():
             details.append(
                 OverlapCoverageDetail(
                     overlap_id=overlap_id,
-                    dimension=OverlapDimension.GEOGRAPHY,
-                    item_id=geography_id,
-                    item_name=geography_name,
+                    dimension=OverlapDimension.MARKET,
+                    item_id=pricing_market_id,
+                    item_name=market_label,
                 )
             )
 
@@ -193,7 +194,7 @@ async def compute_overlaps(
             annual_cost=(cs.annual_cost * fx_map.get(cs.currency_code, Decimal("1"))).quantize(Decimal("0.01")),
             currency_code=reporting_currency,
             commodity_ids=cs.commodity_ids,
-            geography_ids=cs.geography_ids,
+            market_ids=cs.market_ids,
             datatype_ids=cs.datatype_ids,
             datatype_depths=cs.datatype_depths,
             product_criticality=cs.product_criticality,
@@ -290,7 +291,7 @@ async def compute_overlaps(
                 subscription_a_id=r.subscription_a_id,
                 subscription_b_id=r.subscription_b_id,
                 commodity_overlap_pct=r.commodity_overlap_pct,
-                geography_overlap_pct=r.geography_overlap_pct,
+                market_overlap_pct=r.market_overlap_pct,
                 datatype_overlap_pct=r.datatype_overlap_pct,
                 composite_overlap_score=r.composite_overlap_score,
                 overlap_severity=adjusted_severity,
@@ -399,7 +400,7 @@ def _overlap_to_read(
         subscription_a_id=overlap.subscription_a_id,
         subscription_b_id=overlap.subscription_b_id,
         commodity_overlap_pct=overlap.commodity_overlap_pct,
-        geography_overlap_pct=overlap.geography_overlap_pct,
+        market_overlap_pct=overlap.market_overlap_pct,
         datatype_overlap_pct=overlap.datatype_overlap_pct,
         composite_overlap_score=overlap.composite_overlap_score,
         overlap_severity=overlap.overlap_severity,
@@ -478,7 +479,7 @@ async def get_overlap_detail(
     # Build coverage breakdown from eagerly-loaded coverage relations
     coverage_breakdown = None
     shared_commodities: list[str] = []
-    shared_geographies: list[str] = []
+    shared_markets: list[str] = []
     shared_data_types: list[str] = []
 
     if product_a and product_b:
@@ -488,11 +489,11 @@ async def get_overlap_detail(
         b_commodity_ids = frozenset(
             c.commodity_id for c in (product_b.commodity_coverages or [])
         )
-        a_geography_ids = frozenset(
-            c.geography_id for c in (product_a.geography_coverages or [])
+        a_market_ids = frozenset(
+            c.pricing_market_id for c in (product_a.market_coverages or [])
         )
-        b_geography_ids = frozenset(
-            c.geography_id for c in (product_b.geography_coverages or [])
+        b_market_ids = frozenset(
+            c.pricing_market_id for c in (product_b.market_coverages or [])
         )
         a_datatype_ids = frozenset(
             c.data_type_id for c in (product_a.datatype_coverages or [])
@@ -502,23 +503,24 @@ async def get_overlap_detail(
         )
 
         shared_commodity_ids = sorted(a_commodity_ids & b_commodity_ids)
-        shared_geography_ids = sorted(a_geography_ids & b_geography_ids)
+        shared_market_ids = sorted(a_market_ids & b_market_ids)
         shared_datatype_ids = sorted(a_datatype_ids & b_datatype_ids)
 
         coverage_breakdown = CoverageBreakdown(
             shared_commodity_ids=shared_commodity_ids,
-            shared_geography_ids=shared_geography_ids,
+            shared_market_ids=shared_market_ids,
             shared_datatype_ids=shared_datatype_ids,
             product_a_commodity_count=len(a_commodity_ids),
-            product_a_geography_count=len(a_geography_ids),
+            product_a_market_count=len(a_market_ids),
             product_a_datatype_count=len(a_datatype_ids),
             product_b_commodity_count=len(b_commodity_ids),
-            product_b_geography_count=len(b_geography_ids),
+            product_b_market_count=len(b_market_ids),
             product_b_datatype_count=len(b_datatype_ids),
         )
 
         # Fetch names for frontend compatibility (flat arrays of strings)
-        from app.shared.reference_data import Commodity, DataType, Geography
+        from app.shared.reference_data import Commodity, DataType
+        from app.domains.taxonomy.models import TaxonomyPricingMarket
 
         if shared_commodity_ids:
             comm_result = await session.execute(
@@ -528,13 +530,13 @@ async def get_overlap_detail(
             )
             shared_commodities = [row[0] for row in comm_result.all()]
 
-        if shared_geography_ids:
+        if shared_market_ids:
             geo_result = await session.execute(
-                sa_select(Geography.geography_name)
-                .where(Geography.geography_id.in_(shared_geography_ids))
-                .order_by(Geography.geography_name)
+                sa_select(TaxonomyPricingMarket.label)
+                .where(TaxonomyPricingMarket.id.in_(shared_market_ids))
+                .order_by(TaxonomyPricingMarket.label)
             )
-            shared_geographies = [row[0] for row in geo_result.all()]
+            shared_markets = [row[0] for row in geo_result.all()]
 
         if shared_datatype_ids:
             dt_result = await session.execute(
@@ -574,7 +576,7 @@ async def get_overlap_detail(
         "vendor_a_name": product_a.vendor_name if product_a else None,
         "vendor_b_name": product_b.vendor_name if product_b else None,
         "shared_commodities": shared_commodities,
-        "shared_geographies": shared_geographies,
+        "shared_markets": shared_markets,
         "shared_data_types": shared_data_types,
         "coverage_breakdown": coverage_breakdown.model_dump() if coverage_breakdown else None,
         "previous_overlap_id": previous_overlap_id,
@@ -707,7 +709,7 @@ async def get_overlap_trend(
             computed_at=overlap.last_computed_at,
             composite_overlap_score=overlap.composite_overlap_score,
             commodity_overlap_pct=overlap.commodity_overlap_pct,
-            geography_overlap_pct=overlap.geography_overlap_pct,
+            market_overlap_pct=overlap.market_overlap_pct,
             datatype_overlap_pct=overlap.datatype_overlap_pct,
         )
         for overlap in overlaps
@@ -903,7 +905,7 @@ async def _compute_unique_coverage_by_subscription(
     for i, sub in enumerate(subscriptions):
         sub_id = sub["subscription_id"]
         sub_commodities = set(sub["commodity_ids"])
-        sub_geographies = set(sub["geography_ids"])
+        sub_geographies = set(sub["market_ids"])
         sub_datatypes = set(sub["datatype_ids"])
 
         # Get coverage from all other subscriptions in cluster
@@ -915,7 +917,7 @@ async def _compute_unique_coverage_by_subscription(
             if i == j:
                 continue
             other_commodities.update(other_sub["commodity_ids"])
-            other_geographies.update(other_sub["geography_ids"])
+            other_geographies.update(other_sub["market_ids"])
             other_datatypes.update(other_sub["datatype_ids"])
 
         # Compute unique coverage (what this sub provides that others don't)
@@ -1024,7 +1026,7 @@ async def _find_minimum_cost_subset(
     all_datatypes = set()
     for sub in subscriptions:
         all_commodities.update(sub["commodity_ids"])
-        all_geographies.update(sub["geography_ids"])
+        all_geographies.update(sub["market_ids"])
         all_datatypes.update(sub["datatype_ids"])
 
     # Greedy selection
@@ -1036,14 +1038,14 @@ async def _find_minimum_cost_subset(
     for sub in sorted_subs:
         # Check if this subscription adds new coverage
         new_commodities = set(sub["commodity_ids"]) - covered_commodities
-        new_geographies = set(sub["geography_ids"]) - covered_geographies
+        new_geographies = set(sub["market_ids"]) - covered_geographies
         new_datatypes = set(sub["datatype_ids"]) - covered_datatypes
 
         if new_commodities or new_geographies or new_datatypes:
             # This subscription adds value, include it
             selected_cost += _cost(sub)
             covered_commodities.update(sub["commodity_ids"])
-            covered_geographies.update(sub["geography_ids"])
+            covered_geographies.update(sub["market_ids"])
             covered_datatypes.update(sub["datatype_ids"])
 
         # Check if we have full coverage

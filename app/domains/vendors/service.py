@@ -32,7 +32,7 @@ from app.domains.vendors.models import (
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
     ProductDeliveryMethod,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
     TenantVendorNote,
     Vendor,
     VendorContact,
@@ -45,8 +45,8 @@ from app.domains.vendors.schemas import (
     CommodityCoverageRead,
     DatatypeCoverageCreate,
     DatatypeCoverageRead,
-    GeographyCoverageCreate,
-    GeographyCoverageRead,
+    MarketCoverageCreate,
+    MarketCoverageRead,
     ProductCapabilityCreate,
     ProductCapabilityUpdate,
     ProductCreate,
@@ -395,7 +395,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
-    geography_id: UUID | None = None,
+    pricing_market_id: UUID | None = None,
 ) -> tuple[list[VendorProduct], int]:
     return await repo.list_products(
         session,
@@ -406,7 +406,7 @@ async def list_products(
         product_category=product_category,
         product_criticality=product_criticality,
         commodity_id=commodity_id,
-        geography_id=geography_id,
+        pricing_market_id=pricing_market_id,
     )
 
 
@@ -548,38 +548,38 @@ async def delete_commodity_coverage(
     )
 
 
-async def add_geography_coverage(
+async def add_market_coverage(
     session: AsyncSession,
     product_id: UUID,
-    data: GeographyCoverageCreate,
+    data: MarketCoverageCreate,
     current_user: CurrentUser,
-) -> GeographyCoverageRead:
+) -> MarketCoverageRead:
     await get_product(session, product_id)
     # Check for duplicate
-    existing = await repo.get_geography_coverage(session, product_id, data.geography_id)
+    existing = await repo.get_market_coverage(session, product_id, data.pricing_market_id)
     if existing:
         raise BusinessRuleViolation(
             "COVERAGE-DUP",
-            f"Geography coverage already exists for product {product_id} and geography {data.geography_id}",
+            f"Market coverage already exists for product {product_id} and pricing market {data.pricing_market_id}",
         )
-    coverage = ProductGeographyCoverage(
+    coverage = ProductMarketCoverage(
         product_id=product_id,
-        geography_id=data.geography_id,
+        pricing_market_id=data.pricing_market_id,
         coverage_depth=data.coverage_depth,
     )
-    coverage = await repo.add_geography_coverage(session, coverage)
+    coverage = await repo.add_market_coverage(session, coverage)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
         user_id=current_user.user_id,
         action="product_coverage.create",
-        entity_type="PRODUCT_GEOGRAPHY_COVERAGE",
+        entity_type="PRODUCT_MARKET_COVERAGE",
         entity_id=coverage.id,
         new_values=model_to_dict(coverage),
     )
-    row = await repo.get_geography_coverage_with_names(session, coverage.id)
-    return GeographyCoverageRead.model_validate(
-        {**coverage.__dict__, "geography_name": row["geography_name"], "region_name": row["region_name"]}
+    row = await repo.get_market_coverage_with_names(session, coverage.id)
+    return MarketCoverageRead.model_validate(
+        {**coverage.__dict__, "market_label": row["market_label"], "region_name": row["region_name"]}
     )
 
 
@@ -591,13 +591,13 @@ async def delete_geography_coverage(
 ) -> None:
     deleted = await repo.delete_geography_coverage(session, product_id, coverage_id)
     if not deleted:
-        raise EntityNotFound("ProductGeographyCoverage", coverage_id)
+        raise EntityNotFound("ProductMarketCoverage", coverage_id)
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
         user_id=current_user.user_id,
         action="product_coverage.delete",
-        entity_type="PRODUCT_GEOGRAPHY_COVERAGE",
+        entity_type="PRODUCT_MARKET_COVERAGE",
         entity_id=coverage_id,
     )
 

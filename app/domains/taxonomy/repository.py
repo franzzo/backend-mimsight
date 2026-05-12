@@ -7,12 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.taxonomy.models import (
     TaxonomyCapability,
+    TaxonomyCategory,
     TaxonomyCriticality,
     TaxonomyDataType,
     TaxonomyDependencyType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
     TaxonomyMarketSector,
+    TaxonomyPricingMarket,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomyRatingLevel,
@@ -21,7 +23,6 @@ from app.domains.taxonomy.models import (
     TaxonomySubsegment,
     TaxonomyUpdateFrequency,
     TaxonomyUsageContext,
-    TaxonomyCategory,
 )
 
 
@@ -955,5 +956,74 @@ async def update_rating_level(
     await session.flush()
     result = await session.execute(
         select(TaxonomyRatingLevel).where(TaxonomyRatingLevel.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyPricingMarket ────────────────────────────────────────────────────
+
+
+async def list_pricing_markets(
+    session: AsyncSession,
+    *,
+    include_inactive: bool = False,
+    region_code: str | None = None,
+) -> list[TaxonomyPricingMarket]:
+    q = select(TaxonomyPricingMarket).where(TaxonomyPricingMarket.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyPricingMarket.is_active.is_(True))
+    if region_code:
+        q = q.where(TaxonomyPricingMarket.region_code == region_code)
+    q = q.order_by(TaxonomyPricingMarket.display_order, TaxonomyPricingMarket.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_pricing_market_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyPricingMarket | None:
+    result = await session.execute(
+        select(TaxonomyPricingMarket).where(
+            TaxonomyPricingMarket.code == code,
+            TaxonomyPricingMarket.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_pricing_market_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyPricingMarket | None:
+    result = await session.execute(
+        select(TaxonomyPricingMarket).where(
+            TaxonomyPricingMarket.id == id,
+            TaxonomyPricingMarket.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_pricing_market(
+    session: AsyncSession, obj: TaxonomyPricingMarket
+) -> TaxonomyPricingMarket:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyPricingMarket).where(
+            TaxonomyPricingMarket.id == obj.id
+        )
+    )
+    return result.scalar_one()
+
+
+async def update_pricing_market(
+    session: AsyncSession, obj: TaxonomyPricingMarket, updates: dict
+) -> TaxonomyPricingMarket:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyPricingMarket).where(
+            TaxonomyPricingMarket.id == obj.id
+        )
     )
     return result.scalar_one()

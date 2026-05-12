@@ -2,7 +2,7 @@
 
 Writes to three shared catalog tables (no tenant_id, no RLS):
   - product_commodity_coverages  (coverage_type == COMMODITY)
-  - product_geography_coverages  (coverage_type == GEOGRAPHY)
+  - product_market_coverages     (coverage_type == MARKET)
   - product_datatype_coverages   (coverage_type == DATATYPE)
 
 Requires PLATFORM_ADMIN role — checked before any DB writes.
@@ -25,12 +25,12 @@ from app.domains.ingestion.row_models.product_coverage import ValidatedProductCo
 from app.domains.vendors.models import (
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
 )
 from app.shared.enums import (
     CommodityCoverageDepth,
     DatatypeCoverageDepth,
-    GeographyCoverageDepth,
+    MarketCoverageDepth,
     IngestionMode,
 )
 from app.shared.models import utcnow
@@ -91,11 +91,11 @@ async def load_product_coverage(
         for cov in result.scalars().all():
             cov.deleted_at = now
 
-        # Geography coverages
+        # Market coverages
         result = await session.execute(
-            select(ProductGeographyCoverage).where(
-                ProductGeographyCoverage.product_id.in_(product_ids),
-                ProductGeographyCoverage.deleted_at.is_(None),
+            select(ProductMarketCoverage).where(
+                ProductMarketCoverage.product_id.in_(product_ids),
+                ProductMarketCoverage.deleted_at.is_(None),
             )
         )
         for cov in result.scalars().all():
@@ -145,12 +145,12 @@ async def load_product_coverage(
                     existing.notes = row.notes
                 existing.updated_by = user_id
 
-            elif row.coverage_type == "GEOGRAPHY":
-                existing = await session.get(ProductGeographyCoverage, row.existing_coverage_id)
+            elif row.coverage_type == "MARKET":
+                existing = await session.get(ProductMarketCoverage, row.existing_coverage_id)
                 if existing is None:
                     coverages_skipped += 1
                     continue
-                existing.coverage_depth = GeographyCoverageDepth(row.coverage_depth)
+                existing.coverage_depth = MarketCoverageDepth(row.coverage_depth)
                 existing.updated_by = user_id
 
             else:  # DATATYPE
@@ -186,11 +186,11 @@ def _insert_coverage(
             created_by=user_id,
             updated_by=user_id,
         )
-    elif row.coverage_type == "GEOGRAPHY":
-        cov = ProductGeographyCoverage(
+    elif row.coverage_type == "MARKET":
+        cov = ProductMarketCoverage(
             product_id=row.product_id,
-            geography_id=row.item_id,
-            coverage_depth=GeographyCoverageDepth(row.coverage_depth),
+            pricing_market_id=row.item_id,
+            coverage_depth=MarketCoverageDepth(row.coverage_depth),
             created_by=user_id,
             updated_by=user_id,
         )

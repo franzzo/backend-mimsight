@@ -1,6 +1,6 @@
 # Taxonomy Domain — Architecture Rules
 
-## The 11 Dimensions Live in the DB, Not in Code
+## The 12 Dimensions Live in the DB, Not in Code
 
 Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/taxonomy/` API.
 **Never add a Python enum for these.** New values are added by PLATFORM_ADMIN — no code change needed.
@@ -18,6 +18,15 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 | Embeddedness Indicator | `taxonomy_embeddedness_indicators` | `taxonomy_repo.list_embeddedness_indicators()` |
 | Usage Context | `taxonomy_usage_contexts` | `taxonomy_repo.list_usage_contexts()` |
 | Update Frequency | `taxonomy_update_frequencies` | `taxonomy_repo.list_update_frequencies()` |
+| **Pricing Market** | **`taxonomy_pricing_markets`** | **`taxonomy_repo.list_pricing_markets()`** |
+
+**Pricing Market notes (migrations p97 + p98):**
+- Replaces the former `geography_regions` + `geographies` reference data tables.
+- Model: `TaxonomyPricingMarket` defined directly in `taxonomy/models.py`. `Geography` class fully removed.
+- `region_code` FK → `taxonomy_regions.code` — replaces the dropped `geography_regions` bridge table.
+- Downstream coverage refs use UUID (`product_market_coverages.pricing_market_id`) not `code` — deactivation guard intentionally omitted.
+- Coverage junction: `product_market_coverages` (renamed from `product_geography_coverages`). Column `pricing_market_id` FK → `taxonomy_pricing_markets.id`.
+- `OverlapDimension.MARKET` (renamed from `GEOGRAPHY`). `overlap_analyses.market_overlap_pct` (renamed from `geography_overlap_pct`).
 
 Only remaining enum: `SwitchingDifficulty` (no taxonomy table, used in schema validation).
 
@@ -159,8 +168,10 @@ When adding a new taxonomy value, follow the p51 pattern with `ON CONFLICT (code
 | `p81a1b2c3d4e5` | Phase 1d: `tenant_criticality_weight_overrides` table (tenant-scope, RLS) — sparse tenant overrides for criticality scoring weights | `tenant_criticality_weight_overrides` *(new)* |
 | `p82a1b2c3d4e5` | Phase 1e: adds nullable `criticality_override` VARCHAR FK → `taxonomy_criticalities` column to `subscriptions` | `subscriptions` |
 | `p86a1b2c3d4e5` | Captures 8 taxonomy labels changed via /taxonomy/ API but missing from migration chain: 5 segment labels (FUNDAMENTAL_ENERGY→"Fundamental Data", FLOWS_PHYSICAL_INTELLIGENCE→"Physical Flows", ALTERNATIVE_SATELLITE→"Satellite Analytics", DERIVATIVES_RISK_ANALYTICS→"Derivatives & Risk", NICHE_REGIONAL→"Specialised/Alternative"); 3 vendor category labels (PURE_PLAY_COMMODITY→"Pure Commodity Play", NICHE_SPECIALIST→"Niche/Specialized", EXCHANGE→"Exchanges (Direct Data)") | `taxonomy_segments`, `taxonomy_categories` |
+| `p97a1b2c3d4e5` | **Phase 1 taxonomy restructure — promotes `geographies` into taxonomy system.** Adds lifecycle columns (`region_code` FK → `taxonomy_regions.code`, `is_active`, `description`, `display_order`, `deleted_at`, `created_at`, `updated_at`) to `geographies`. Backfills `region_code` from `geography_regions` bridge. Fixes AMERICAS→GLOBAL drift (Brazil → LATIN_AMERICA). Drops `geography_regions` bridge table. Adds `/taxonomy/pricing-markets` CRUD API. | `geographies` *(structural)*, `geography_regions` *(dropped)* |
+| `p98a1b2c3d4e5` | **Phase 2 rename sweep — complete geography → pricing_market rename.** Renames table `geographies` → `taxonomy_pricing_markets`; columns `geography_id/code/name` → `id/code/label`. Renames `product_geography_coverages` → `product_market_coverages`; column `geography_id` → `pricing_market_id`. Renames `overlap_analyses.geography_overlap_pct` → `market_overlap_pct`. Adds `MARKET` to `overlapdimension` Postgres enum; migrates existing `GEOGRAPHY` rows to `MARKET`. `Geography` class fully removed from `shared/reference_data.py`; `TaxonomyPricingMarket` defined directly in `taxonomy/models.py`. | `taxonomy_pricing_markets` *(renamed)*, `product_market_coverages` *(renamed)*, `overlap_analyses`, `overlap_coverage_details`, `overlapdimension` *(enum extended)* |
 
-**Current totals (as of p95):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=7, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14.
+**Current totals (as of p98):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=7, criticalities=9, pricing_models=11, delivery_methods=12, embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, **pricing_markets=9** (UK, Germany, Netherlands, Singapore, UAE, China, India, Brazil, US Midwest).
 
 ---
 

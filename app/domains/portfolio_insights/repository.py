@@ -103,7 +103,7 @@ class NarrativeContext:
     region_a: str | None         # taxonomy_regions.label e.g. "Europe"
     region_b: str | None         # taxonomy_regions.label e.g. "Middle East"
     overlap_pct: int             # composite 0–100
-    geo_overlap_pct: int         # geography dimension 0–100
+    market_overlap_pct: int      # market dimension 0–100
     commodity_overlap_pct: int   # commodity dimension 0–100
     has_pricing_benchmark: bool  # PRICING_BENCHMARK dependency on either subscription
     has_regulatory: bool         # REGULATORY_REQUIREMENT dependency on either subscription
@@ -176,20 +176,20 @@ def _generate_narrative(ctx: NarrativeContext) -> str:
         and ctx.region_a != ctx.region_b
         and "Global" not in (ctx.region_a, ctx.region_b)
     )
-    geo_differentiated = ctx.geo_overlap_pct < 40
+    geo_differentiated = ctx.market_overlap_pct < 40
 
     if (distinct_regions or geo_differentiated) and not ctx.has_regulatory:
         r_a = ctx.region_a or ""
         r_b = ctx.region_b or ""
         if distinct_regions:
             parts.append(
-                f"Geography overlap is low ({ctx.geo_overlap_pct}%). "
+                f"Market coverage overlap is low ({ctx.market_overlap_pct}%). "
                 f"Consider a regional split: assign {ctx.vendor_a} to {r_a} "
                 f"and {ctx.vendor_b} to {r_b}."
             )
         else:
             parts.append(
-                f"Geography overlap is low ({ctx.geo_overlap_pct}%) despite high commodity overlap. "
+                f"Market coverage overlap is low ({ctx.market_overlap_pct}%) despite high commodity overlap. "
                 "A regional split strategy may preserve coverage while reducing cost."
             )
     elif both_pra:
@@ -1997,7 +1997,7 @@ async def get_risk_panel_data(
                     COALESCE(tr_a.label, v_a.primary_region)     AS region_a,
                     COALESCE(tr_b.label, v_b.primary_region)     AS region_b,
                     oa.composite_overlap_score                   AS overlap_pct,
-                    oa.geography_overlap_pct                     AS geo_overlap_pct,
+                    oa.market_overlap_pct                        AS market_overlap_pct,
                     oa.commodity_overlap_pct                     AS commodity_overlap_pct,
                     sa.subscription_id                           AS sub_a_id,
                     sb.subscription_id                           AS sub_b_id,
@@ -2048,7 +2048,7 @@ async def get_risk_panel_data(
             SELECT
                 tp.vendor_a, tp.vendor_b, tp.sector,
                 tp.segment_a, tp.segment_b, tp.region_a, tp.region_b,
-                tp.overlap_pct, tp.geo_overlap_pct, tp.commodity_overlap_pct,
+                tp.overlap_pct, tp.market_overlap_pct, tp.commodity_overlap_pct,
                 tp.combined_spend,
                 COALESCE(ds.has_pricing_benchmark, false) AS has_pricing_benchmark,
                 COALESCE(ds.has_regulatory, false)         AS has_regulatory,
@@ -2073,7 +2073,7 @@ async def get_risk_panel_data(
             region_a=top["region_a"],
             region_b=top["region_b"],
             overlap_pct=round(float(top["overlap_pct"])),
-            geo_overlap_pct=round(float(top["geo_overlap_pct"] or 0)),
+            market_overlap_pct=round(float(top["market_overlap_pct"] or 0)),
             commodity_overlap_pct=round(float(top["commodity_overlap_pct"] or 0)),
             has_pricing_benchmark=bool(top["has_pricing_benchmark"]),
             has_regulatory=bool(top["has_regulatory"]),

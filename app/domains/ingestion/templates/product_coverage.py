@@ -1,12 +1,12 @@
 """Column definitions and examples for the PRODUCT_COVERAGE template.
 
-This template upserts commodity, geography, and datatype coverage records
+This template upserts commodity, market, and datatype coverage records
 for vendor products in the shared catalog tables:
   - product_commodity_coverages
-  - product_geography_coverages
+  - product_market_coverages
   - product_datatype_coverages
 
-One row = one coverage mapping (product ↔ commodity | geography | data_type).
+One row = one coverage mapping (product ↔ commodity | market | data_type).
 Requires PLATFORM_ADMIN role (shared catalog, not tenant-scoped).
 """
 
@@ -14,18 +14,18 @@ from app.domains.ingestion.templates.base import TEMPLATE_REGISTRY, ColumnDef
 from app.shared.enums import (
     CommodityCoverageDepth,
     DatatypeCoverageDepth,
-    GeographyCoverageDepth,
+    MarketCoverageDepth,
     TemplateType,
 )
 
 _COMMODITY_DEPTHS = [e.value for e in CommodityCoverageDepth]
-_GEOGRAPHY_DEPTHS = [e.value for e in GeographyCoverageDepth]
+_MARKET_DEPTHS = [e.value for e in MarketCoverageDepth]
 _DATATYPE_DEPTHS = [e.value for e in DatatypeCoverageDepth]
 
 # All unique depth values across all coverage types (for description row)
-_ALL_DEPTHS = list(dict.fromkeys(_COMMODITY_DEPTHS + _GEOGRAPHY_DEPTHS + _DATATYPE_DEPTHS))
+_ALL_DEPTHS = list(dict.fromkeys(_COMMODITY_DEPTHS + _MARKET_DEPTHS + _DATATYPE_DEPTHS))
 
-_COVERAGE_TYPES = ("COMMODITY", "GEOGRAPHY", "DATATYPE")
+_COVERAGE_TYPES = ("COMMODITY", "MARKET", "DATATYPE")
 
 _PRODUCT_COVERAGE_COLUMNS: list[ColumnDef] = [
     # ── Product Identity ──────────────────────────────────────────────────────
@@ -42,16 +42,16 @@ _PRODUCT_COVERAGE_COLUMNS: list[ColumnDef] = [
     # ── Coverage Dimension ────────────────────────────────────────────────────
     ColumnDef(
         "coverage_type", True, "text",
-        "COMMODITY, GEOGRAPHY, or DATATYPE — determines which coverage table is written to",
+        "COMMODITY, MARKET, or DATATYPE — determines which coverage table is written to",
         label="Coverage Type",
         enum_values=_COVERAGE_TYPES,
     ),
     ColumnDef(
         "item_name", True, "text",
         (
-            "Name of the commodity, geography, or data type to cover. "
+            "Name of the commodity, market, or data type to cover. "
             "For COMMODITY: commodity_name (e.g. 'Crude Oil'). "
-            "For GEOGRAPHY: geography_name (e.g. 'North Sea'). "
+            "For MARKET: pricing market label (e.g. 'North Sea'). "
             "For DATATYPE: data type name (e.g. 'Price Assessment')."
         ),
         label="Item Name",
@@ -61,7 +61,7 @@ _PRODUCT_COVERAGE_COLUMNS: list[ColumnDef] = [
         (
             "Depth of coverage. Valid values depend on coverage_type: "
             f"COMMODITY — {', '.join(_COMMODITY_DEPTHS)}. "
-            f"GEOGRAPHY — {', '.join(_GEOGRAPHY_DEPTHS)}. "
+            f"MARKET — {', '.join(_MARKET_DEPTHS)}. "
             f"DATATYPE — {', '.join(_DATATYPE_DEPTHS)}."
         ),
         label="Coverage Depth",
@@ -72,7 +72,7 @@ _PRODUCT_COVERAGE_COLUMNS: list[ColumnDef] = [
         (
             "Free-text notes about this coverage mapping. "
             "COMMODITY only — stored in product_commodity_coverages.notes. "
-            "Ignored for GEOGRAPHY and DATATYPE rows (those tables have no notes column)."
+            "Ignored for MARKET and DATATYPE rows (those tables have no notes column)."
         ),
         label="Notes",
     ),
@@ -90,7 +90,7 @@ _PRODUCT_COVERAGE_EXAMPLES: list[dict[str, str]] = [
     {
         "vendor_name": "Argus Media",
         "product_name": "Argus Crude",
-        "coverage_type": "GEOGRAPHY",
+        "coverage_type": "MARKET",
         "item_name": "North Sea",
         "coverage_depth": "DEEP",
         "notes": "",

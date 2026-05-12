@@ -16,11 +16,12 @@ from app.domains.vendors.models import (  # cross-domain JOIN dependency — rep
     VendorProduct,
     ProductCapability,
     ProductCommodityCoverage,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
     ProductDatatypeCoverage,
 )
 from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
-from app.shared.reference_data import Commodity, DataType, Geography  # cross-domain JOIN dependency
+from app.shared.reference_data import Commodity, DataType  # cross-domain JOIN dependency
+from app.domains.taxonomy.models import TaxonomyPricingMarket  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapDimension
 from app.domains.overlaps.schemas import (
     CancellationImpactRead,
@@ -84,7 +85,7 @@ async def compute_cancellation_impact(
 
     # Pre-fetch coverage item names in three batch queries (no N+1).
     commodity_ids = {c.dimension_id for c in sub_data.commodity_coverages}
-    geography_ids = {g.dimension_id for g in sub_data.geography_coverages}
+    market_ids = {g.dimension_id for g in sub_data.market_coverages}
     data_type_ids = {d.dimension_id for d in sub_data.datatype_coverages}
 
     commodity_name_map: dict[UUID, str] = {}
@@ -95,13 +96,13 @@ async def compute_cancellation_impact(
         )
         commodity_name_map = {row.commodity_id: row.commodity_name for row in rows}
 
-    geography_name_map: dict[UUID, str] = {}
-    if geography_ids:
+    market_label_map: dict[UUID, str] = {}
+    if market_ids:
         rows = await session.execute(
-            select(Geography.geography_id, Geography.geography_name)
-            .where(Geography.geography_id.in_(geography_ids))
+            select(TaxonomyPricingMarket.id, TaxonomyPricingMarket.label)
+            .where(TaxonomyPricingMarket.id.in_(market_ids))
         )
-        geography_name_map = {row.geography_id: row.geography_name for row in rows}
+        market_label_map = {row.id: row.label for row in rows}
 
     data_type_name_map: dict[UUID, str] = {}
     if data_type_ids:
@@ -127,9 +128,9 @@ async def compute_cancellation_impact(
             coverage_items_maintained,
         )
 
-    # Analyze geographies
-    for coverage in sub_data.geography_coverages:
-        item_name = geography_name_map.get(coverage.dimension_id, "")
+    # Analyze geographies (pricing markets)
+    for coverage in sub_data.market_coverages:
+        item_name = market_label_map.get(coverage.dimension_id, "")
         impact_item = _analyze_geography_impact(coverage, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
@@ -351,7 +352,7 @@ class _SubscriptionCoverageData:
     """Pre-fetched coverage data for one subscription, ready for the analysis loops."""
     subscription: Subscription
     commodity_coverages: list[_CoverageItem]
-    geography_coverages: list[_CoverageItem]
+    market_coverages: list[_CoverageItem]
     datatype_coverages: list[_CoverageItem]
 
 
@@ -364,8 +365,8 @@ async def _fetch_coverage_for_subscription(
         .where(ProductCommodityCoverage.product_id == product_id)
     )
     geography_rows = await session.execute(
-        select(ProductGeographyCoverage.geography_id, ProductGeographyCoverage.coverage_depth)
-        .where(ProductGeographyCoverage.product_id == product_id)
+        select(ProductMarketCoverage.pricing_market_id, ProductMarketCoverage.coverage_depth)
+        .where(ProductMarketCoverage.product_id == product_id)
     )
     datatype_rows = await session.execute(
         select(ProductDatatypeCoverage.data_type_id, ProductDatatypeCoverage.coverage_depth)
@@ -373,7 +374,7 @@ async def _fetch_coverage_for_subscription(
     )
     return (
         [_CoverageItem(r.commodity_id, r.coverage_depth) for r in commodity_rows],
-        [_CoverageItem(r.geography_id, r.coverage_depth) for r in geography_rows],
+        [_CoverageItem(r.pricing_market_id, r.coverage_depth) for r in geography_rows],
         [_CoverageItem(r.data_type_id, r.coverage_depth) for r in datatype_rows],
     )
 
@@ -402,7 +403,7 @@ async def _get_subscription_with_coverage(
     return _SubscriptionCoverageData(
         subscription=subscription,
         commodity_coverages=commodities,
-        geography_coverages=geographies,
+        market_coverages=geographies,
         datatype_coverages=datatypes,
     )
 
@@ -439,11 +440,11 @@ async def _get_other_active_subscriptions(
     )
     geography_rows = await session.execute(
         select(
-            ProductGeographyCoverage.product_id,
-            ProductGeographyCoverage.geography_id,
-            ProductGeographyCoverage.coverage_depth,
+            ProductMarketCoverage.product_id,
+            ProductMarketCoverage.pricing_market_id,
+            ProductMarketCoverage.coverage_depth,
         )
-        .where(ProductGeographyCoverage.product_id.in_(product_ids))
+        .where(ProductMarketCoverage.product_id.in_(product_ids))
     )
     datatype_rows = await session.execute(
         select(
@@ -463,7 +464,7 @@ async def _get_other_active_subscriptions(
     geography_map: dict[UUID, list[_CoverageItem]] = {}
     for r in geography_rows:
         geography_map.setdefault(r.product_id, []).append(
-            _CoverageItem(r.geography_id, r.coverage_depth)
+            _CoverageItem(r.pricing_market_id, r.coverage_depth)
         )
     datatype_map: dict[UUID, list[_CoverageItem]] = {}
     for r in datatype_rows:
@@ -475,7 +476,7 @@ async def _get_other_active_subscriptions(
         _SubscriptionCoverageData(
             subscription=s,
             commodity_coverages=commodity_map.get(s.product_id, []),
-            geography_coverages=geography_map.get(s.product_id, []),
+            market_coverages=geography_map.get(s.product_id, []),
             datatype_coverages=datatype_map.get(s.product_id, []),
         )
         for s in subs
@@ -516,10 +517,10 @@ def _analyze_geography_impact(
     covered_elsewhere = any(
         g.dimension_id == coverage.dimension_id
         for other in other_subscriptions
-        for g in other.geography_coverages
+        for g in other.market_coverages
     )
     return CoverageImpactItem(
-        dimension=OverlapDimension.GEOGRAPHY,
+        dimension=OverlapDimension.MARKET,
         item_id=coverage.dimension_id,
         item_name=item_name,
         current_depth=coverage.coverage_depth or None,
@@ -636,7 +637,7 @@ def _extract_coverage_profile(sub_data: _SubscriptionCoverageData) -> dict:
     """Extract coverage profile from pre-fetched _SubscriptionCoverageData."""
     return {
         "commodity_ids": {c.dimension_id for c in sub_data.commodity_coverages},
-        "geography_ids": {g.dimension_id for g in sub_data.geography_coverages},
+        "market_ids": {g.dimension_id for g in sub_data.market_coverages},
         "datatype_ids": {d.dimension_id for d in sub_data.datatype_coverages},
     }
 
@@ -645,7 +646,7 @@ def _extract_product_coverage_profile(product: VendorProduct) -> dict:
     """Extract coverage profile from a product."""
     return {
         "commodity_ids": {c.commodity_id for c in product.commodity_coverages},
-        "geography_ids": {g.geography_id for g in product.geography_coverages},
+        "market_ids": {g.pricing_market_id for g in product.market_coverages},
         "datatype_ids": {d.data_type_id for d in product.datatype_coverages},
     }
 
@@ -693,7 +694,7 @@ def _calculate_coverage_match(
         current_coverage["commodity_ids"] & product_coverage["commodity_ids"]
     )
     geography_match = len(
-        current_coverage["geography_ids"] & product_coverage["geography_ids"]
+        current_coverage["market_ids"] & product_coverage["market_ids"]
     )
     datatype_match = len(
         current_coverage["datatype_ids"] & product_coverage["datatype_ids"]
@@ -701,7 +702,7 @@ def _calculate_coverage_match(
 
     # Count totals for each dimension
     commodity_total = len(current_coverage["commodity_ids"])
-    geography_total = len(current_coverage["geography_ids"])
+    market_total = len(current_coverage["market_ids"])
     datatype_total = len(current_coverage["datatype_ids"])
 
     # Calculate match percentages for each dimension
@@ -711,8 +712,8 @@ def _calculate_coverage_match(
         else Decimal(0)
     )
     geography_pct = (
-        Decimal(geography_match) / Decimal(geography_total) * Decimal(100)
-        if geography_total > 0
+        Decimal(geography_match) / Decimal(market_total) * Decimal(100)
+        if market_total > 0
         else Decimal(0)
     )
     datatype_pct = (
@@ -726,7 +727,7 @@ def _calculate_coverage_match(
     dimensions_to_consider = []
     if commodity_total > 0:
         dimensions_to_consider.append(commodity_pct)
-    if geography_total > 0:
+    if market_total > 0:
         dimensions_to_consider.append(geography_pct)
     if datatype_total > 0:
         dimensions_to_consider.append(datatype_pct)

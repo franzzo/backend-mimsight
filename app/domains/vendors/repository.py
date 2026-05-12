@@ -9,12 +9,11 @@ from uuid import UUID
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domains.taxonomy.models import TaxonomyRegion, TaxonomyPricingMarket  # cross-domain JOIN dependency
 from app.shared.reference_data import (  # cross-domain JOIN dependency
     Commodity,
     CommodityCategory,
     DataType,
-    Geography,
-    GeographyRegion,
 )
 from app.domains.tenants.models import UserAccount  # cross-domain JOIN dependency
 from app.domains.vendors.models import (
@@ -22,7 +21,7 @@ from app.domains.vendors.models import (
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
     ProductDeliveryMethod,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
     TenantVendorNote,
     Vendor,
     VendorContact,
@@ -358,7 +357,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
-    geography_id: UUID | None = None,
+    pricing_market_id: UUID | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[VendorProduct], int]:
@@ -392,16 +391,16 @@ async def list_products(
         base = base.where(commodity_exists)
         count_q = count_q.where(commodity_exists)
 
-    if geography_id:
-        geography_exists = exists(
-            select(ProductGeographyCoverage.id).where(
-                ProductGeographyCoverage.product_id == VendorProduct.product_id,
-                ProductGeographyCoverage.geography_id == geography_id,
-                ProductGeographyCoverage.deleted_at.is_(None),
+    if pricing_market_id:
+        pricing_market_exists = exists(
+            select(ProductMarketCoverage.id).where(
+                ProductMarketCoverage.product_id == VendorProduct.product_id,
+                ProductMarketCoverage.pricing_market_id == pricing_market_id,
+                ProductMarketCoverage.deleted_at.is_(None),
             )
         )
-        base = base.where(geography_exists)
-        count_q = count_q.where(geography_exists)
+        base = base.where(pricing_market_exists)
+        count_q = count_q.where(pricing_market_exists)
 
     if search:
         pattern = f"%{search}%"
@@ -478,15 +477,15 @@ async def get_commodity_coverage(
     return result.scalar_one_or_none()
 
 
-async def get_geography_coverage(
-    session: AsyncSession, product_id: UUID, geography_id: UUID
-) -> ProductGeographyCoverage | None:
-    """Check if a product+geography coverage mapping already exists (non-deleted)."""
+async def get_market_coverage(
+    session: AsyncSession, product_id: UUID, pricing_market_id: UUID
+) -> ProductMarketCoverage | None:
+    """Check if a product+pricing_market coverage mapping already exists (non-deleted)."""
     result = await session.execute(
-        select(ProductGeographyCoverage).where(
-            ProductGeographyCoverage.product_id == product_id,
-            ProductGeographyCoverage.geography_id == geography_id,
-            ProductGeographyCoverage.deleted_at.is_(None),
+        select(ProductMarketCoverage).where(
+            ProductMarketCoverage.product_id == product_id,
+            ProductMarketCoverage.pricing_market_id == pricing_market_id,
+            ProductMarketCoverage.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -533,12 +532,12 @@ async def delete_commodity_coverage(
     return False
 
 
-async def add_geography_coverage(
-    session: AsyncSession, coverage: ProductGeographyCoverage
-) -> ProductGeographyCoverage:
+async def add_market_coverage(
+    session: AsyncSession, coverage: ProductMarketCoverage
+) -> ProductMarketCoverage:
     session.add(coverage)
     await session.flush()
-    result = await session.execute(select(ProductGeographyCoverage).where(ProductGeographyCoverage.id == coverage.id))
+    result = await session.execute(select(ProductMarketCoverage).where(ProductMarketCoverage.id == coverage.id))
     return result.scalar_one()
 
 
@@ -546,10 +545,10 @@ async def delete_geography_coverage(
     session: AsyncSession, product_id: UUID, coverage_id: UUID
 ) -> bool:
     result = await session.execute(
-        select(ProductGeographyCoverage).where(
-            ProductGeographyCoverage.id == coverage_id,
-            ProductGeographyCoverage.product_id == product_id,
-            ProductGeographyCoverage.deleted_at.is_(None),
+        select(ProductMarketCoverage).where(
+            ProductMarketCoverage.id == coverage_id,
+            ProductMarketCoverage.product_id == product_id,
+            ProductMarketCoverage.deleted_at.is_(None),
         )
     )
     item = result.scalar_one_or_none()
@@ -638,47 +637,47 @@ async def get_commodity_coverages_for_product_with_names(
     ]
 
 
-async def get_geography_coverage_with_names(
+async def get_market_coverage_with_names(
     session: AsyncSession, coverage_id: UUID
 ) -> dict | None:
-    """Return geography coverage row with geography_name and region_name via JOIN."""
+    """Return market coverage row with market_label and region_name via JOIN."""
     result = await session.execute(
         select(
-            ProductGeographyCoverage,
-            Geography.geography_name,
-            GeographyRegion.region_name,
+            ProductMarketCoverage,
+            TaxonomyPricingMarket.label,
+            TaxonomyRegion.label,
         )
-        .join(Geography, ProductGeographyCoverage.geography_id == Geography.geography_id)
-        .join(GeographyRegion, Geography.region_id == GeographyRegion.region_id)
-        .where(ProductGeographyCoverage.id == coverage_id)
+        .join(TaxonomyPricingMarket, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
+        .join(TaxonomyRegion, TaxonomyPricingMarket.region_code == TaxonomyRegion.code)
+        .where(ProductMarketCoverage.id == coverage_id)
     )
     row = result.one_or_none()
     if row is None:
         return None
-    cov, geography_name, region_name = row
-    return {"coverage": cov, "geography_name": geography_name, "region_name": region_name}
+    cov, market_label, region_name = row
+    return {"coverage": cov, "market_label": market_label, "region_name": region_name}
 
 
-async def get_geography_coverages_for_product_with_names(
+async def get_market_coverages_for_product_with_names(
     session: AsyncSession, product_id: UUID
 ) -> list[dict]:
-    """Return all geography coverages for a product with joined names."""
+    """Return all market coverages for a product with joined names."""
     result = await session.execute(
         select(
-            ProductGeographyCoverage,
-            Geography.geography_name,
-            GeographyRegion.region_name,
+            ProductMarketCoverage,
+            TaxonomyPricingMarket.label,
+            TaxonomyRegion.label,
         )
-        .join(Geography, ProductGeographyCoverage.geography_id == Geography.geography_id)
-        .join(GeographyRegion, Geography.region_id == GeographyRegion.region_id)
+        .join(TaxonomyPricingMarket, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
+        .join(TaxonomyRegion, TaxonomyPricingMarket.region_code == TaxonomyRegion.code)
         .where(
-            ProductGeographyCoverage.product_id == product_id,
-            ProductGeographyCoverage.deleted_at.is_(None),
+            ProductMarketCoverage.product_id == product_id,
+            ProductMarketCoverage.deleted_at.is_(None),
         )
-        .order_by(Geography.geography_name)
+        .order_by(TaxonomyPricingMarket.label)
     )
     return [
-        {"coverage": row[0], "geography_name": row[1], "region_name": row[2]}
+        {"coverage": row[0], "market_label": row[1], "region_name": row[2]}
         for row in result.all()
     ]
 
@@ -1058,14 +1057,14 @@ async def get_vendor_coverage_summary(
         .order_by(Commodity.commodity_name)
     )
 
-    # 2. Geographies
+    # 2. Geographies (pricing markets)
     geo_rows = await session.execute(
-        select(Geography.geography_name)
-        .join(ProductGeographyCoverage, ProductGeographyCoverage.geography_id == Geography.geography_id)
-        .join(VendorProduct, VendorProduct.product_id == ProductGeographyCoverage.product_id)
-        .where(*active_products, ProductGeographyCoverage.deleted_at.is_(None))
+        select(TaxonomyPricingMarket.label)
+        .join(ProductMarketCoverage, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
+        .join(VendorProduct, VendorProduct.product_id == ProductMarketCoverage.product_id)
+        .where(*active_products, ProductMarketCoverage.deleted_at.is_(None))
         .distinct()
-        .order_by(Geography.geography_name)
+        .order_by(TaxonomyPricingMarket.label)
     )
 
     # 3. Data types

@@ -8,7 +8,7 @@ No RLS is applied to these tables.
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import Boolean, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -182,6 +182,27 @@ class TaxonomyRatingLevel(TimestampMixin, SoftDeleteMixin, Base):
 # taxonomy management fields (is_active, display_order, timestamps, soft-delete).
 # Imported here as TaxonomyDataType so the taxonomy CRUD stack can use it uniformly.
 from app.shared.reference_data import DataType as TaxonomyDataType  # noqa: E402
+
+class TaxonomyPricingMarket(TimestampMixin, SoftDeleteMixin, Base):
+    """Commodity and financial pricing market — taxonomy dimension for product coverage scope.
+
+    Promoted from the former geographies + geography_regions reference tables (Phase 1 / p97).
+    Table and column names finalised in Phase 2 / p98.
+    region_code FK → taxonomy_regions.code replaces the dropped geography_regions bridge.
+    Downstream coverage refs use pricing_market_id (UUID) not code — deactivation guard
+    intentionally omitted (UUID FK cannot produce orphans via code change).
+    """
+    __tablename__ = "taxonomy_pricing_markets"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    region_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_regions.code", ondelete="RESTRICT"), nullable=False,
+    )
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
 class TaxonomyDependencyType(TimestampMixin, SoftDeleteMixin, Base):

@@ -10,7 +10,7 @@ from app.shared.enums import (
     CommodityCoverageDepth,
     ContactRole,
     DatatypeCoverageDepth,
-    GeographyCoverageDepth,
+    MarketCoverageDepth,
     StrategicImportance,
     VendorNoteType,
 )
@@ -271,7 +271,7 @@ class VendorCoverageSummaryRead(ApiResponseModel):
 
     vendor_id: UUID
     commodities: list[str]       # distinct commodity_name values
-    geographies: list[str]       # distinct geography_name values
+    geographies: list[str]       # distinct pricing market labels
     data_types: list[str]        # distinct taxonomy_data_types.label values
     delivery_methods: list[str]  # distinct taxonomy_delivery_methods.label values
     capabilities: list[str]      # distinct taxonomy_capabilities.label values
@@ -301,19 +301,19 @@ class CommodityCoverageRead(ReadBaseModel):
     updated_by: UUID | None
 
 
-class GeographyCoverageCreate(BaseModel):
-    geography_id: UUID
-    coverage_depth: GeographyCoverageDepth = GeographyCoverageDepth.STANDARD
+class MarketCoverageCreate(BaseModel):
+    pricing_market_id: UUID
+    coverage_depth: MarketCoverageDepth = MarketCoverageDepth.STANDARD
 
 
-class GeographyCoverageRead(ReadBaseModel):
+class MarketCoverageRead(ReadBaseModel):
 
     id: UUID
     product_id: UUID
-    geography_id: UUID
-    geography_name: str
+    pricing_market_id: UUID
+    market_label: str
     region_name: str
-    coverage_depth: GeographyCoverageDepth
+    coverage_depth: MarketCoverageDepth
     created_at: datetime
     updated_at: datetime
     created_by: UUID | None
@@ -340,7 +340,7 @@ class DatatypeCoverageRead(ReadBaseModel):
 
 class ProductCoverageRead(ReadBaseModel):
     commodity_coverages: list[CommodityCoverageRead] = []
-    geography_coverages: list[GeographyCoverageRead] = []
+    market_coverages: list[MarketCoverageRead] = []
     datatype_coverages: list[DatatypeCoverageRead] = []
 
 
@@ -348,10 +348,10 @@ class ProductDetailRead(ProductRead):
     """Product with embedded coverage."""
 
     commodity_coverage_count: int
-    geography_coverage_count: int
+    market_coverage_count: int
     datatype_coverage_count: int
     commodity_coverages: list[CommodityCoverageRead] = []
-    geography_coverages: list[GeographyCoverageRead] = []
+    market_coverages: list[MarketCoverageRead] = []
     datatype_coverages: list[DatatypeCoverageRead] = []
     # delivery_coverages is already included via ProductRead inheritance
 

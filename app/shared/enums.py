@@ -38,7 +38,7 @@ class CommodityCoverageDepth(str, enum.Enum):
     COMPREHENSIVE = "COMPREHENSIVE"
 
 
-class GeographyCoverageDepth(str, enum.Enum):
+class MarketCoverageDepth(str, enum.Enum):
     HEADLINE_ONLY = "HEADLINE_ONLY"
     STANDARD = "STANDARD"
     DEEP = "DEEP"
@@ -481,7 +481,7 @@ class ReportStatus(str, enum.Enum):
 class OverlapDimension(str, enum.Enum):
     """Overlap analysis dimension."""
     COMMODITY = "COMMODITY"
-    GEOGRAPHY = "GEOGRAPHY"
+    MARKET = "MARKET"
     DATATYPE = "DATATYPE"
 
 

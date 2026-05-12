@@ -34,7 +34,7 @@ class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
     commodity_overlap_pct: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), nullable=False,
     )
-    geography_overlap_pct: Mapped[Decimal] = mapped_column(
+    market_overlap_pct: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), nullable=False,
     )
     datatype_overlap_pct: Mapped[Decimal] = mapped_column(

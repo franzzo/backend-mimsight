@@ -1,7 +1,10 @@
-"""CRUD endpoints for system-managed reference data (commodities, geographies, data types).
+"""CRUD endpoints for system-managed reference data (commodities, data types).
 
 Read endpoints are open to all authenticated users.
 Create/Update endpoints require PLATFORM_ADMIN role.
+
+Pricing markets (formerly /reference/geographies) are now managed via
+/taxonomy/pricing-markets — see app/domains/taxonomy/router.py.
 """
 
 from uuid import UUID
@@ -18,8 +21,6 @@ from app.shared.reference_data import (
     Commodity,
     CommodityCategory,
     DataType,
-    Geography,
-    GeographyRegion,
 )
 from app.shared.schemas import ApiResponseModel
 
@@ -51,19 +52,6 @@ class CommodityRead(ApiResponseModel):
     commodity_name: str
     commodity_code: str
     category_name: str
-
-
-class GeographyRegionRead(ApiResponseModel):
-    region_id: UUID
-    region_code: str
-    region_name: str
-
-
-class GeographyRead(ApiResponseModel):
-    geography_id: UUID
-    geography_name: str
-    geography_code: str
-    region_name: str
 
 
 class DataTypeRead(ApiResponseModel):
@@ -99,26 +87,6 @@ class CommodityCreate(BaseModel):
 class CommodityUpdate(BaseModel):
     commodity_name: str | None = Field(None, max_length=255)
     category_code: str | None = Field(None, max_length=50, description="Existing category_code")
-
-
-class GeographyRegionCreate(BaseModel):
-    region_code: str = Field(..., min_length=1, max_length=50)
-    region_name: str = Field(..., min_length=1, max_length=255)
-
-
-class GeographyRegionUpdate(BaseModel):
-    region_name: str | None = Field(None, max_length=255)
-
-
-class GeographyCreate(BaseModel):
-    geography_code: str = Field(..., min_length=1, max_length=50)
-    geography_name: str = Field(..., min_length=1, max_length=255)
-    region_code: str = Field(..., min_length=1, max_length=50, description="Existing region_code")
-
-
-class GeographyUpdate(BaseModel):
-    geography_name: str | None = Field(None, max_length=255)
-    region_code: str | None = Field(None, max_length=50, description="Existing region_code")
 
 
 class DataTypeCreate(BaseModel):
@@ -351,178 +319,6 @@ async def update_commodity(
     return CommodityRead(
         commodity_id=obj.commodity_id, commodity_name=obj.commodity_name,
         commodity_code=obj.commodity_code, category_name=obj.category.category_name,
-    )
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  GEOGRAPHY REGIONS
-# ══════════════════════════════════════════════════════════════════════════════
-
-
-@router.get("/geography-regions", response_model=list[GeographyRegionRead])
-async def list_geography_regions(
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    result = await session.execute(
-        select(GeographyRegion).order_by(GeographyRegion.region_name)
-    )
-    return [
-        GeographyRegionRead(
-            region_id=r.region_id, region_code=r.region_code, region_name=r.region_name
-        )
-        for r in result.scalars().all()
-    ]
-
-
-@router.post("/geography-regions", response_model=GeographyRegionRead, status_code=201)
-async def create_geography_region(
-    body: GeographyRegionCreate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    _require_platform_admin(current_user, "Creating geography regions")
-    existing = await session.execute(
-        select(GeographyRegion).where(GeographyRegion.region_code == body.region_code)
-    )
-    if existing.scalar_one_or_none():
-        raise BusinessRuleViolation(
-            "DUPLICATE_CODE", f"Geography region with code '{body.region_code}' already exists"
-        )
-    obj = GeographyRegion(region_code=body.region_code, region_name=body.region_name)
-    session.add(obj)
-    await session.flush()
-    result = await session.execute(
-        select(GeographyRegion).where(GeographyRegion.region_id == obj.region_id)
-    )
-    created = result.scalar_one()
-    await session.commit()
-    return GeographyRegionRead(
-        region_id=created.region_id, region_code=created.region_code, region_name=created.region_name
-    )
-
-
-@router.patch("/geography-regions/{region_id}", response_model=GeographyRegionRead)
-async def update_geography_region(
-    region_id: UUID,
-    body: GeographyRegionUpdate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    _require_platform_admin(current_user, "Updating geography regions")
-    obj = await session.get(GeographyRegion, region_id)
-    if not obj:
-        raise EntityNotFound("GeographyRegion", region_id)
-    updates = body.model_dump(exclude_unset=True)
-    if not updates:
-        return GeographyRegionRead(
-            region_id=obj.region_id, region_code=obj.region_code, region_name=obj.region_name
-        )
-    for key, value in updates.items():
-        setattr(obj, key, value)
-    await session.flush()
-    await session.refresh(obj)
-    await session.commit()
-    return GeographyRegionRead(
-        region_id=obj.region_id, region_code=obj.region_code, region_name=obj.region_name
-    )
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  GEOGRAPHIES
-# ══════════════════════════════════════════════════════════════════════════════
-
-
-@router.get("/geographies", response_model=list[GeographyRead])
-async def list_geographies(
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    result = await session.execute(
-        select(Geography)
-        .join(GeographyRegion, Geography.region_id == GeographyRegion.region_id)
-        .order_by(GeographyRegion.region_name, Geography.geography_name)
-    )
-    return [
-        GeographyRead(
-            geography_id=g.geography_id, geography_name=g.geography_name,
-            geography_code=g.geography_code, region_name=g.region.region_name,
-        )
-        for g in result.scalars().all()
-    ]
-
-
-@router.post("/geographies", response_model=GeographyRead, status_code=201)
-async def create_geography(
-    body: GeographyCreate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    _require_platform_admin(current_user, "Creating geographies")
-    existing = await session.execute(
-        select(Geography).where(Geography.geography_code == body.geography_code)
-    )
-    if existing.scalar_one_or_none():
-        raise BusinessRuleViolation(
-            "DUPLICATE_CODE", f"Geography with code '{body.geography_code}' already exists"
-        )
-    reg = await session.execute(
-        select(GeographyRegion).where(GeographyRegion.region_code == body.region_code)
-    )
-    region = reg.scalar_one_or_none()
-    if not region:
-        raise EntityNotFound("GeographyRegion", body.region_code)
-    obj = Geography(
-        geography_code=body.geography_code,
-        geography_name=body.geography_name,
-        region_id=region.region_id,
-    )
-    session.add(obj)
-    await session.flush()
-    result = await session.execute(
-        select(Geography).where(Geography.geography_id == obj.geography_id)
-    )
-    created = result.scalar_one()
-    await session.commit()
-    return GeographyRead(
-        geography_id=created.geography_id, geography_name=created.geography_name,
-        geography_code=created.geography_code, region_name=created.region.region_name,
-    )
-
-
-@router.patch("/geographies/{geography_id}", response_model=GeographyRead)
-async def update_geography(
-    geography_id: UUID,
-    body: GeographyUpdate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    _require_platform_admin(current_user, "Updating geographies")
-    obj = await session.get(Geography, geography_id)
-    if not obj:
-        raise EntityNotFound("Geography", geography_id)
-    updates = body.model_dump(exclude_unset=True)
-    if not updates:
-        return GeographyRead(
-            geography_id=obj.geography_id, geography_name=obj.geography_name,
-            geography_code=obj.geography_code, region_name=obj.region.region_name,
-        )
-    if "region_code" in updates:
-        reg = await session.execute(
-            select(GeographyRegion).where(GeographyRegion.region_code == updates.pop("region_code"))
-        )
-        region = reg.scalar_one_or_none()
-        if not region:
-            raise EntityNotFound("GeographyRegion", body.region_code)
-        obj.region_id = region.region_id
-    for key, value in updates.items():
-        setattr(obj, key, value)
-    await session.flush()
-    await session.refresh(obj)
-    await session.commit()
-    return GeographyRead(
-        geography_id=obj.geography_id, geography_name=obj.geography_name,
-        geography_code=obj.geography_code, region_name=obj.region.region_name,
     )
 
 

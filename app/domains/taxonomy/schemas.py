@@ -447,4 +447,36 @@ class TaxonomyCapabilityUpdate(BaseModel):
     label: str | None = Field(None, max_length=255)
     description: str | None = None
     display_order: int | None = None
+
+
+# ─── Taxonomy Pricing Market ───────────────────────────────────────────────────
+# Replaces geography_regions + geographies reference data (migration p97).
+# id/code/label map via Geography property aliases to geography_id/geography_code/geography_name.
+# Table renamed to taxonomy_pricing_markets in Phase 2.
+
+class TaxonomyPricingMarketRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    region_code: str
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyPricingMarketCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    region_code: str = Field(..., min_length=1, max_length=100)
+    display_order: int = 0
+
+
+class TaxonomyPricingMarketUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    region_code: str | None = Field(None, max_length=100)
+    display_order: int | None = None
     is_active: bool | None = None

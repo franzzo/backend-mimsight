@@ -15,8 +15,6 @@ from app.shared.reference_data import (  # noqa: F401
     Commodity,
     CommodityCategory,
     DataType,
-    Geography,
-    GeographyRegion,
 )
 from app.domains.tenants.models import (  # noqa: F401
     BusinessUnit,
@@ -28,7 +26,7 @@ from app.domains.tenants.models import (  # noqa: F401
 from app.domains.vendors.models import (  # noqa: F401
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
     TenantVendorNote,
     Vendor,
     VendorProduct,

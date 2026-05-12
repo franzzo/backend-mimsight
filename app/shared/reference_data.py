@@ -1,12 +1,15 @@
-"""System-managed reference data: Commodity, Geography, DataType (taxonomy_data_types).
+"""System-managed reference data: Commodity, DataType (taxonomy_data_types).
 
 These are SHARED across tenants (system-managed), with tenant-level extension
 capability for Commodity via the optional tenant_id FK.
+
+TaxonomyPricingMarket (formerly Geography) is now defined directly in
+app/domains/taxonomy/models.py and managed via /taxonomy/pricing-markets.
 """
 
 import uuid
 
-from sqlalchemy import Boolean, Integer, ForeignKey, String, Text, Uuid
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -57,52 +60,6 @@ class Commodity(Base):
 
     category: Mapped["CommodityCategory"] = relationship(
         back_populates="commodities",
-        lazy="selectin",
-    )
-
-
-# ─── Geography ───────────────────────────────────────────────────────────────
-
-class GeographyRegion(Base):
-    __tablename__ = "geography_regions"
-
-    region_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, primary_key=True, default=new_uuid,
-    )
-    region_code: Mapped[str] = mapped_column(
-        String(50), unique=True, nullable=False,
-    )
-    region_name: Mapped[str] = mapped_column(
-        String(255), nullable=False,
-    )
-    # FK to taxonomy_regions.code — enforced NOT NULL (Fix 2, migration p52).
-    taxonomy_region_code: Mapped[str] = mapped_column(
-        String(100), ForeignKey("taxonomy_regions.code", ondelete="RESTRICT"), nullable=False,
-    )
-
-    geographies: Mapped[list["Geography"]] = relationship(
-        back_populates="region", lazy="selectin",
-    )
-
-
-class Geography(Base):
-    __tablename__ = "geographies"
-
-    geography_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, primary_key=True, default=new_uuid,
-    )
-    region_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("geography_regions.region_id"), nullable=False,
-    )
-    geography_name: Mapped[str] = mapped_column(
-        String(255), nullable=False,
-    )
-    geography_code: Mapped[str] = mapped_column(
-        String(50), unique=True, nullable=False,
-    )
-
-    region: Mapped["GeographyRegion"] = relationship(
-        back_populates="geographies",
         lazy="selectin",
     )
 

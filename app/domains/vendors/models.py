@@ -14,7 +14,7 @@ from app.shared.enums import (
     CommodityCoverageDepth,
     ContactRole,
     DatatypeCoverageDepth,
-    GeographyCoverageDepth,
+    MarketCoverageDepth,
     StrategicImportance,
     VendorNoteType,
 )
@@ -206,10 +206,10 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         lazy="selectin",
         primaryjoin="and_(VendorProduct.product_id == ProductCommodityCoverage.product_id, ProductCommodityCoverage.deleted_at == None)",
     )
-    geography_coverages: Mapped[list["ProductGeographyCoverage"]] = relationship(
+    market_coverages: Mapped[list["ProductMarketCoverage"]] = relationship(
         back_populates="product",
         lazy="selectin",
-        primaryjoin="and_(VendorProduct.product_id == ProductGeographyCoverage.product_id, ProductGeographyCoverage.deleted_at == None)",
+        primaryjoin="and_(VendorProduct.product_id == ProductMarketCoverage.product_id, ProductMarketCoverage.deleted_at == None)",
     )
     datatype_coverages: Mapped[list["ProductDatatypeCoverage"]] = relationship(
         back_populates="product",
@@ -233,9 +233,9 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
         return len(self.commodity_coverages) if self.commodity_coverages else 0
 
     @hybrid_property
-    def geography_coverage_count(self) -> int:
-        """Count of geography coverages."""
-        return len(self.geography_coverages) if self.geography_coverages else 0
+    def market_coverage_count(self) -> int:
+        """Count of market coverages."""
+        return len(self.market_coverages) if self.market_coverages else 0
 
     @hybrid_property
     def datatype_coverage_count(self) -> int:
@@ -276,8 +276,8 @@ class ProductCommodityCoverage(SoftDeleteMixin, TimestampMixin, Base):
     )
 
 
-class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
-    __tablename__ = "product_geography_coverages"
+class ProductMarketCoverage(SoftDeleteMixin, TimestampMixin, Base):
+    __tablename__ = "product_market_coverages"
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=new_uuid,
@@ -285,11 +285,11 @@ class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
     product_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
     )
-    geography_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("geographies.geography_id"), nullable=False, index=True,
+    pricing_market_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("taxonomy_pricing_markets.id"), nullable=False, index=True,
     )
-    coverage_depth: Mapped[GeographyCoverageDepth] = mapped_column(
-        nullable=False, default=GeographyCoverageDepth.STANDARD,
+    coverage_depth: Mapped[MarketCoverageDepth] = mapped_column(
+        nullable=False, default=MarketCoverageDepth.STANDARD,
     )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
@@ -299,7 +299,7 @@ class ProductGeographyCoverage(SoftDeleteMixin, TimestampMixin, Base):
     )
 
     product: Mapped["VendorProduct"] = relationship(
-        back_populates="geography_coverages",
+        back_populates="market_coverages",
         lazy="selectin",
     )
 

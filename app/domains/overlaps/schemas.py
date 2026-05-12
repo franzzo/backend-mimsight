@@ -28,7 +28,7 @@ class OverlapRead(ReadBaseModel):
     subscription_a_id: UUID
     subscription_b_id: UUID
     commodity_overlap_pct: Decimal
-    geography_overlap_pct: Decimal
+    market_overlap_pct: Decimal
     datatype_overlap_pct: Decimal
     composite_overlap_score: Decimal
     overlap_severity: OverlapSeverity
@@ -47,13 +47,13 @@ class CoverageBreakdown(BaseModel):
     """Coverage items shared between two overlapping products."""
 
     shared_commodity_ids: list[UUID] = []
-    shared_geography_ids: list[UUID] = []
+    shared_market_ids: list[UUID] = []
     shared_datatype_ids: list[UUID] = []
     product_a_commodity_count: int = 0
-    product_a_geography_count: int = 0
+    product_a_market_count: int = 0
     product_a_datatype_count: int = 0
     product_b_commodity_count: int = 0
-    product_b_geography_count: int = 0
+    product_b_market_count: int = 0
     product_b_datatype_count: int = 0
 
 
@@ -66,7 +66,7 @@ class OverlapDetailRead(OverlapRead):
     vendor_b_name: str | None = None
     # Flat shared coverage arrays (frontend compatibility - names not IDs)
     shared_commodities: list[str] = []
-    shared_geographies: list[str] = []
+    shared_markets: list[str] = []
     shared_data_types: list[str] = []
     # Detailed breakdown (backend native format - includes IDs and counts)
     coverage_breakdown: CoverageBreakdown | None = None
@@ -176,7 +176,7 @@ class OverlapTrendPoint(BaseModel):
     computed_at: datetime
     composite_overlap_score: Decimal
     commodity_overlap_pct: Decimal
-    geography_overlap_pct: Decimal
+    market_overlap_pct: Decimal
     datatype_overlap_pct: Decimal
 
 

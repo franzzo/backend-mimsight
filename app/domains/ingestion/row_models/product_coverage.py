@@ -13,7 +13,7 @@ class ValidatedProductCoverageRow(BaseModel):
     product_name: str           # kept for error messages
     vendor_id: UUID             # resolved during validation
     product_id: UUID            # resolved during validation
-    coverage_type: str          # COMMODITY | GEOGRAPHY | DATATYPE
+    coverage_type: str          # COMMODITY | MARKET | DATATYPE
     item_name: str              # commodity_name, geography_name, or type_name
     item_id: UUID               # resolved commodity_id, geography_id, or data_type_id
     coverage_depth: str         # depth enum value (varies by coverage_type)

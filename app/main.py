@@ -51,6 +51,7 @@ from app.domains.taxonomy.router import (
     delivery_method_router,
     embeddedness_router,
     market_sector_router,
+    pricing_market_router,
     pricing_model_router,
     product_category_router,
     rating_levels_router,
@@ -216,6 +217,7 @@ def create_app() -> FastAPI:
     app.include_router(data_type_router)
     app.include_router(market_sector_router)
     app.include_router(region_router)
+    app.include_router(pricing_market_router)
     app.include_router(taxonomy_capability_router)
 
     # Vendor & Product catalogue (shared data)

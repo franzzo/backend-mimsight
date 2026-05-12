@@ -1858,7 +1858,7 @@ async def get_overlap_analysis_rows(session: AsyncSession):
     """Return overlap analysis rows for CSV export and report context.
 
     Columns (in order): overlap_id, product_a_name, product_b_name,
-    commodity_overlap_pct, geography_overlap_pct, datatype_overlap_pct,
+    commodity_overlap_pct, market_overlap_pct, datatype_overlap_pct,
     composite_overlap_score, overlap_severity, combined_annual_cost,
     potential_savings_low, potential_savings_high, is_excluded.
     """
@@ -1870,7 +1870,7 @@ async def get_overlap_analysis_rows(session: AsyncSession):
             product_a.c.product_name.label("product_a_name"),
             product_b.c.product_name.label("product_b_name"),
             OverlapAnalysis.commodity_overlap_pct,
-            OverlapAnalysis.geography_overlap_pct,
+            OverlapAnalysis.market_overlap_pct,
             OverlapAnalysis.datatype_overlap_pct,
             OverlapAnalysis.composite_overlap_score,
             OverlapAnalysis.overlap_severity,

@@ -18,7 +18,7 @@ from app.domains.benchmarks.models import (
 from app.domains.benchmarks.utils import _percentile  # re-exported; implementation lives in utils.py
 from app.domains.vendors.models import (
     ProductCommodityCoverage,
-    ProductGeographyCoverage,
+    ProductMarketCoverage,
     Vendor,
     VendorProduct,
 )  # cross-domain JOIN dependency
@@ -293,9 +293,9 @@ async def get_product_coverage_counts(
     commodity_count = commodity_count_result.scalar_one() or 0
 
     geo_count_result = await session.execute(
-        select(func.count(ProductGeographyCoverage.id)).where(
-            ProductGeographyCoverage.product_id == product_id,
-            ProductGeographyCoverage.deleted_at.is_(None),
+        select(func.count(ProductMarketCoverage.id)).where(
+            ProductMarketCoverage.product_id == product_id,
+            ProductMarketCoverage.deleted_at.is_(None),
         )
     )
     geo_count = geo_count_result.scalar_one() or 0

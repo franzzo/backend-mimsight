@@ -2,10 +2,10 @@
 
 Validates coverage mapping rows for three shared catalog tables:
   - product_commodity_coverages  (coverage_type == COMMODITY)
-  - product_geography_coverages  (coverage_type == GEOGRAPHY)
+  - product_market_coverages     (coverage_type == MARKET)
   - product_datatype_coverages   (coverage_type == DATATYPE)
 
-Pre-loads vendor/product/commodity/geography/data_type lookups once per batch
+Pre-loads vendor/product/commodity/market/data_type lookups once per batch
 to avoid N+1 queries.
 """
 
@@ -16,14 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.ingestion.row_models.product_coverage import ValidatedProductCoverageRow
 from app.domains.ingestion.validators.base import _add_error, _build_lookup_cache
-from app.domains.vendors.models import ProductCommodityCoverage, ProductDatatypeCoverage, ProductGeographyCoverage
-from app.shared.enums import CommodityCoverageDepth, DatatypeCoverageDepth, GeographyCoverageDepth
-from app.shared.reference_data import Commodity, DataType, Geography
+from app.domains.vendors.models import ProductCommodityCoverage, ProductDatatypeCoverage, ProductMarketCoverage
+from app.domains.taxonomy.models import TaxonomyPricingMarket
+from app.shared.enums import CommodityCoverageDepth, DatatypeCoverageDepth, MarketCoverageDepth
+from app.shared.reference_data import Commodity, DataType
 
-_VALID_COVERAGE_TYPES = frozenset({"COMMODITY", "GEOGRAPHY", "DATATYPE"})
+_VALID_COVERAGE_TYPES = frozenset({"COMMODITY", "MARKET", "DATATYPE"})
 
 _VALID_COMMODITY_DEPTHS = frozenset(e.value for e in CommodityCoverageDepth)
-_VALID_GEOGRAPHY_DEPTHS = frozenset(e.value for e in GeographyCoverageDepth)
+_VALID_MARKET_DEPTHS = frozenset(e.value for e in MarketCoverageDepth)
 _VALID_DATATYPE_DEPTHS = frozenset(e.value for e in DatatypeCoverageDepth)
 
 
@@ -38,12 +39,12 @@ async def _build_commodity_cache(
     return {name.lower(): cid for name, cid in result.all()}
 
 
-async def _build_geography_cache(
+async def _build_market_cache(
     session: AsyncSession,
 ) -> dict[str, UUID]:
-    """Pre-load all geographies keyed by lower-cased geography_name."""
-    result = await session.execute(select(Geography.geography_name, Geography.geography_id))
-    return {name.lower(): gid for name, gid in result.all()}
+    """Pre-load all pricing markets keyed by lower-cased label."""
+    result = await session.execute(select(TaxonomyPricingMarket.label, TaxonomyPricingMarket.id))
+    return {name.lower(): mid for name, mid in result.all()}
 
 
 async def _build_datatype_cache(
@@ -68,18 +69,18 @@ async def _build_existing_commodity_coverage_cache(
     return {(pid, cid): rid for pid, cid, rid in result.all()}
 
 
-async def _build_existing_geography_coverage_cache(
+async def _build_existing_market_coverage_cache(
     session: AsyncSession,
 ) -> dict[tuple[UUID, UUID], UUID]:
-    """Pre-load non-deleted geography coverages keyed by (product_id, geography_id)."""
+    """Pre-load non-deleted market coverages keyed by (product_id, pricing_market_id)."""
     result = await session.execute(
         select(
-            ProductGeographyCoverage.product_id,
-            ProductGeographyCoverage.geography_id,
-            ProductGeographyCoverage.id,
-        ).where(ProductGeographyCoverage.deleted_at.is_(None))
+            ProductMarketCoverage.product_id,
+            ProductMarketCoverage.pricing_market_id,
+            ProductMarketCoverage.id,
+        ).where(ProductMarketCoverage.deleted_at.is_(None))
     )
-    return {(pid, gid): rid for pid, gid, rid in result.all()}
+    return {(pid, mid): rid for pid, mid, rid in result.all()}
 
 
 async def _build_existing_datatype_coverage_cache(
@@ -104,10 +105,10 @@ def _validate_product_coverage_row(
     row_number: int,
     cache,  # _LookupCache
     commodity_cache: dict[str, UUID],
-    geography_cache: dict[str, UUID],
+    market_cache: dict[str, UUID],
     datatype_cache: dict[str, UUID],
     existing_commodity_cache: dict[tuple[UUID, UUID], UUID],
-    existing_geography_cache: dict[tuple[UUID, UUID], UUID],
+    existing_market_cache: dict[tuple[UUID, UUID], UUID],
     existing_datatype_cache: dict[tuple[UUID, UUID], UUID],
     errors: list[dict],
 ) -> ValidatedProductCoverageRow | None:
@@ -178,13 +179,13 @@ def _validate_product_coverage_row(
     if not coverage_type:
         _add_error(
             errors, row_number, "coverage_type", "REQUIRED",
-            "COMMODITY, GEOGRAPHY, or DATATYPE", "",
+            "COMMODITY, MARKET, or DATATYPE", "",
             "coverage_type is required",
         )
     elif coverage_type not in _VALID_COVERAGE_TYPES:
         _add_error(
             errors, row_number, "coverage_type", "VALIDATION",
-            "COMMODITY, GEOGRAPHY, or DATATYPE", coverage_type,
+            "COMMODITY, MARKET, or DATATYPE", coverage_type,
             f"Invalid coverage_type: '{coverage_type}'",
         )
     else:
@@ -209,13 +210,13 @@ def _validate_product_coverage_row(
                     "Existing commodity_name in the commodities reference table", item_name,
                     f"Commodity '{item_name}' not found in the reference data.",
                 )
-        elif coverage_type == "GEOGRAPHY":
-            item_id = geography_cache.get(item_name.lower())
+        elif coverage_type == "MARKET":
+            item_id = market_cache.get(item_name.lower())
             if item_id is None:
                 _add_error(
                     errors, row_number, "item_name", "REFERENTIAL_INTEGRITY",
-                    "Existing geography_name in the geographies reference table", item_name,
-                    f"Geography '{item_name}' not found in the reference data.",
+                    "Existing label in the taxonomy_pricing_markets reference table", item_name,
+                    f"Pricing market '{item_name}' not found in the reference data.",
                 )
         else:  # DATATYPE
             item_id = datatype_cache.get(item_name.lower())
@@ -240,8 +241,8 @@ def _validate_product_coverage_row(
     elif coverage_type in _VALID_COVERAGE_TYPES:
         if coverage_type == "COMMODITY":
             valid_depths = _VALID_COMMODITY_DEPTHS
-        elif coverage_type == "GEOGRAPHY":
-            valid_depths = _VALID_GEOGRAPHY_DEPTHS
+        elif coverage_type == "MARKET":
+            valid_depths = _VALID_MARKET_DEPTHS
         else:  # DATATYPE
             valid_depths = _VALID_DATATYPE_DEPTHS
 
@@ -262,8 +263,8 @@ def _validate_product_coverage_row(
     if product_id is not None and item_id is not None and coverage_type in _VALID_COVERAGE_TYPES:
         if coverage_type == "COMMODITY":
             existing_coverage_id = existing_commodity_cache.get((product_id, item_id))
-        elif coverage_type == "GEOGRAPHY":
-            existing_coverage_id = existing_geography_cache.get((product_id, item_id))
+        elif coverage_type == "MARKET":
+            existing_coverage_id = existing_market_cache.get((product_id, item_id))
         else:  # DATATYPE
             existing_coverage_id = existing_datatype_cache.get((product_id, item_id))
     validated["existing_coverage_id"] = existing_coverage_id
@@ -283,7 +284,7 @@ async def validate_product_coverage_rows(
 ) -> tuple[list[ValidatedProductCoverageRow], list[dict]]:
     """Validate all PRODUCT_COVERAGE rows.
 
-    Pre-loads vendor/product lookup cache and commodity/geography/data_type
+    Pre-loads vendor/product lookup cache and commodity/market/data_type
     reference caches to batch all DB lookups before per-row validation.
 
     Returns:
@@ -291,10 +292,10 @@ async def validate_product_coverage_rows(
     """
     cache = await _build_lookup_cache(session)
     commodity_cache = await _build_commodity_cache(session)
-    geography_cache = await _build_geography_cache(session)
+    market_cache = await _build_market_cache(session)
     datatype_cache = await _build_datatype_cache(session)
     existing_commodity_cache = await _build_existing_commodity_coverage_cache(session)
-    existing_geography_cache = await _build_existing_geography_coverage_cache(session)
+    existing_market_cache = await _build_existing_market_coverage_cache(session)
     existing_datatype_cache = await _build_existing_datatype_coverage_cache(session)
 
     validated_rows: list[ValidatedProductCoverageRow] = []
@@ -304,8 +305,8 @@ async def validate_product_coverage_rows(
         row_number = idx + 1
         result = _validate_product_coverage_row(
             row, row_number, cache,
-            commodity_cache, geography_cache, datatype_cache,
-            existing_commodity_cache, existing_geography_cache, existing_datatype_cache,
+            commodity_cache, market_cache, datatype_cache,
+            existing_commodity_cache, existing_market_cache, existing_datatype_cache,
             errors,
         )
         if result is not None:

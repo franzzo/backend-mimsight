@@ -16,8 +16,8 @@ from app.domains.vendors.schemas import (
     CommodityCoverageRead,
     DatatypeCoverageCreate,
     DatatypeCoverageRead,
-    GeographyCoverageCreate,
-    GeographyCoverageRead,
+    MarketCoverageCreate,
+    MarketCoverageRead,
     ProductCapabilityCreate,
     ProductCapabilityRead,
     ProductCapabilityUpdate,
@@ -329,7 +329,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = Query(None, description="Taxonomy criticality code e.g. CONTRACT_BENCHMARK"),
     commodity_id: UUID | None = None,
-    geography_id: UUID | None = None,
+    pricing_market_id: UUID | None = None,
 ):
     items, total = await service.list_products(
         session,
@@ -340,7 +340,7 @@ async def list_products(
         product_category=product_category,
         product_criticality=product_criticality,
         commodity_id=commodity_id,
-        geography_id=geography_id,
+        pricing_market_id=pricing_market_id,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
@@ -353,21 +353,21 @@ async def get_product(
 ):
     product = await service.get_product(session, product_id)
     comm_rows = await repository.get_commodity_coverages_for_product_with_names(session, product_id)
-    geo_rows = await repository.get_geography_coverages_for_product_with_names(session, product_id)
+    geo_rows = await repository.get_market_coverages_for_product_with_names(session, product_id)
     dt_rows = await repository.get_datatype_coverages_for_product_with_names(session, product_id)
     return ProductDetailRead.model_validate(
         {
             **product.__dict__,
             "vendor_name": product.vendor_name,
             "commodity_coverage_count": len(comm_rows),
-            "geography_coverage_count": len(geo_rows),
+            "market_coverage_count": len(geo_rows),
             "datatype_coverage_count": len(dt_rows),
             "commodity_coverages": [
                 CommodityCoverageRead.model_validate({**r["coverage"].__dict__, "commodity_name": r["commodity_name"], "category_name": r["category_name"]})
                 for r in comm_rows
             ],
-            "geography_coverages": [
-                GeographyCoverageRead.model_validate({**r["coverage"].__dict__, "geography_name": r["geography_name"], "region_name": r["region_name"]})
+            "market_coverages": [
+                MarketCoverageRead.model_validate({**r["coverage"].__dict__, "market_label": r["market_label"], "region_name": r["region_name"]})
                 for r in geo_rows
             ],
             "datatype_coverages": [
@@ -409,15 +409,15 @@ async def get_product_coverage(
 ):
     await service.get_product(session, product_id)  # validate product exists
     comm_rows = await repository.get_commodity_coverages_for_product_with_names(session, product_id)
-    geo_rows = await repository.get_geography_coverages_for_product_with_names(session, product_id)
+    geo_rows = await repository.get_market_coverages_for_product_with_names(session, product_id)
     dt_rows = await repository.get_datatype_coverages_for_product_with_names(session, product_id)
     return ProductCoverageRead(
         commodity_coverages=[
             CommodityCoverageRead.model_validate({**r["coverage"].__dict__, "commodity_name": r["commodity_name"], "category_name": r["category_name"]})
             for r in comm_rows
         ],
-        geography_coverages=[
-            GeographyCoverageRead.model_validate({**r["coverage"].__dict__, "geography_name": r["geography_name"], "region_name": r["region_name"]})
+        market_coverages=[
+            MarketCoverageRead.model_validate({**r["coverage"].__dict__, "market_label": r["market_label"], "region_name": r["region_name"]})
             for r in geo_rows
         ],
         datatype_coverages=[
@@ -460,16 +460,16 @@ async def delete_commodity_coverage(
 
 @product_router.post(
     "/{product_id}/coverage/geography",
-    response_model=GeographyCoverageRead,
+    response_model=MarketCoverageRead,
     status_code=201,
 )
 async def add_geography_coverage(
     product_id: UUID,
-    body: GeographyCoverageCreate,
+    body: MarketCoverageCreate,
     current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
     session: AsyncSession = Depends(get_async_session),
 ):
-    cov = await service.add_geography_coverage(session, product_id, body, current_user)
+    cov = await service.add_market_coverage(session, product_id, body, current_user)
     await session.commit()
     return cov
 
@@ -483,7 +483,7 @@ async def delete_geography_coverage(
 ):
     await service.delete_geography_coverage(session, product_id, coverage_id, current_user)
     await session.commit()
-    return MessageResponse(detail="Geography coverage removed")
+    return MessageResponse(detail="Market coverage removed")
 
 
 @product_router.post(
