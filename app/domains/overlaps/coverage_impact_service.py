@@ -47,7 +47,7 @@ async def compute_cancellation_impact(
     """Compute what-if impact of cancelling a subscription.
 
     Algorithm:
-    1. Get the subscription's product coverage (commodities, geographies, datatypes)
+    1. Get the subscription's product coverage (commodities, pricing markets, datatypes)
     2. For each coverage item:
        a. Check if ANY other active subscription covers it
        b. If yes, compare depth (for datatypes)
@@ -128,10 +128,10 @@ async def compute_cancellation_impact(
             coverage_items_maintained,
         )
 
-    # Analyze geographies (pricing markets)
+    # Analyze pricing markets
     for coverage in sub_data.market_coverages:
         item_name = market_label_map.get(coverage.dimension_id, "")
-        impact_item = _analyze_geography_impact(coverage, item_name, other_subscriptions, ctx)
+        impact_item = _analyze_market_coverage_impact(coverage, item_name, other_subscriptions, ctx)
         _categorize_impact_item(
             impact_item,
             coverage_items_lost,
@@ -328,7 +328,7 @@ class _ImpactContext:
     """Pre-fetched context shared across all per-item coverage analyzers.
 
     Today this holds a subscription-level MC flag only, because
-    SubscriptionDependency has no item-FK columns (commodity_id / geography_id /
+    SubscriptionDependency has no item-FK columns (commodity_id / pricing_market_id /
     data_type_id).  When those columns are added via migration, extend this
     dataclass (e.g. mc_commodity_ids: frozenset[UUID]) and update the check
     inside each analyzer — no function signatures need to change.
@@ -359,12 +359,12 @@ class _SubscriptionCoverageData:
 async def _fetch_coverage_for_subscription(
     session: AsyncSession, product_id: UUID
 ) -> tuple[list[_CoverageItem], list[_CoverageItem], list[_CoverageItem]]:
-    """Fetch commodity, geography, and datatype coverages for one product via SQL JOINs."""
+    """Fetch commodity, pricing market, and datatype coverages for one product via SQL JOINs."""
     commodity_rows = await session.execute(
         select(ProductCommodityCoverage.commodity_id, ProductCommodityCoverage.coverage_depth)
         .where(ProductCommodityCoverage.product_id == product_id)
     )
-    geography_rows = await session.execute(
+    market_rows = await session.execute(
         select(ProductMarketCoverage.pricing_market_id, ProductMarketCoverage.coverage_depth)
         .where(ProductMarketCoverage.product_id == product_id)
     )
@@ -374,7 +374,7 @@ async def _fetch_coverage_for_subscription(
     )
     return (
         [_CoverageItem(r.commodity_id, r.coverage_depth) for r in commodity_rows],
-        [_CoverageItem(r.pricing_market_id, r.coverage_depth) for r in geography_rows],
+        [_CoverageItem(r.pricing_market_id, r.coverage_depth) for r in market_rows],
         [_CoverageItem(r.data_type_id, r.coverage_depth) for r in datatype_rows],
     )
 
@@ -397,13 +397,13 @@ async def _get_subscription_with_coverage(
     if not subscription:
         raise EntityNotFound("Subscription", subscription_id)
 
-    commodities, geographies, datatypes = await _fetch_coverage_for_subscription(
+    commodities, markets, datatypes = await _fetch_coverage_for_subscription(
         session, subscription.product_id
     )
     return _SubscriptionCoverageData(
         subscription=subscription,
         commodity_coverages=commodities,
-        market_coverages=geographies,
+        market_coverages=markets,
         datatype_coverages=datatypes,
     )
 
@@ -438,7 +438,7 @@ async def _get_other_active_subscriptions(
         )
         .where(ProductCommodityCoverage.product_id.in_(product_ids))
     )
-    geography_rows = await session.execute(
+    market_rows = await session.execute(
         select(
             ProductMarketCoverage.product_id,
             ProductMarketCoverage.pricing_market_id,
@@ -461,9 +461,9 @@ async def _get_other_active_subscriptions(
         commodity_map.setdefault(r.product_id, []).append(
             _CoverageItem(r.commodity_id, r.coverage_depth)
         )
-    geography_map: dict[UUID, list[_CoverageItem]] = {}
-    for r in geography_rows:
-        geography_map.setdefault(r.product_id, []).append(
+    market_map: dict[UUID, list[_CoverageItem]] = {}
+    for r in market_rows:
+        market_map.setdefault(r.product_id, []).append(
             _CoverageItem(r.pricing_market_id, r.coverage_depth)
         )
     datatype_map: dict[UUID, list[_CoverageItem]] = {}
@@ -476,7 +476,7 @@ async def _get_other_active_subscriptions(
         _SubscriptionCoverageData(
             subscription=s,
             commodity_coverages=commodity_map.get(s.product_id, []),
-            market_coverages=geography_map.get(s.product_id, []),
+            market_coverages=market_map.get(s.product_id, []),
             datatype_coverages=datatype_map.get(s.product_id, []),
         )
         for s in subs
@@ -507,13 +507,13 @@ def _analyze_commodity_impact(
     )
 
 
-def _analyze_geography_impact(
+def _analyze_market_coverage_impact(
     coverage: _CoverageItem,
     item_name: str,
     other_subscriptions: list[_SubscriptionCoverageData],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
-    """Analyze geography coverage impact — operates on plain _CoverageItem dataclasses."""
+    """Analyze pricing market coverage impact — operates on plain _CoverageItem dataclasses."""
     covered_elsewhere = any(
         g.dimension_id == coverage.dimension_id
         for other in other_subscriptions
@@ -680,7 +680,7 @@ def _calculate_coverage_match(
     Calculates what percentage of the current coverage is matched by the product.
     Uses a weighted average across all three dimensions.
 
-    IMPORTANT: All three dimensions (commodity, geography, datatype) are considered
+    IMPORTANT: All three dimensions (commodity, pricing market, datatype) are considered
     equally important. If the current subscription has coverage in a dimension but
     the alternative product has 0% match in that dimension, it penalizes the overall
     match score. This prevents products with missing critical dimensions from
@@ -693,7 +693,7 @@ def _calculate_coverage_match(
     commodity_match = len(
         current_coverage["commodity_ids"] & product_coverage["commodity_ids"]
     )
-    geography_match = len(
+    market_match = len(
         current_coverage["market_ids"] & product_coverage["market_ids"]
     )
     datatype_match = len(
@@ -711,8 +711,8 @@ def _calculate_coverage_match(
         if commodity_total > 0
         else Decimal(0)
     )
-    geography_pct = (
-        Decimal(geography_match) / Decimal(market_total) * Decimal(100)
+    market_pct = (
+        Decimal(market_match) / Decimal(market_total) * Decimal(100)
         if market_total > 0
         else Decimal(0)
     )
@@ -728,7 +728,7 @@ def _calculate_coverage_match(
     if commodity_total > 0:
         dimensions_to_consider.append(commodity_pct)
     if market_total > 0:
-        dimensions_to_consider.append(geography_pct)
+        dimensions_to_consider.append(market_pct)
     if datatype_total > 0:
         dimensions_to_consider.append(datatype_pct)
 

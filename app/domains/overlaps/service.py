@@ -82,7 +82,7 @@ async def _store_overlap_details(
 ) -> None:
     """Store OverlapCoverageDetail records for granular analysis (Phase 4b).
 
-    Creates detail records for each shared commodity, geography, and datatype,
+    Creates detail records for each shared commodity, pricing market, and datatype,
     including depth comparison information for datatypes.
     """
     from app.shared.reference_data import Commodity, DataType
@@ -905,31 +905,31 @@ async def _compute_unique_coverage_by_subscription(
     for i, sub in enumerate(subscriptions):
         sub_id = sub["subscription_id"]
         sub_commodities = set(sub["commodity_ids"])
-        sub_geographies = set(sub["market_ids"])
-        sub_datatypes = set(sub["datatype_ids"])
+        sub_markets    = set(sub["market_ids"])
+        sub_datatypes  = set(sub["datatype_ids"])
 
         # Get coverage from all other subscriptions in cluster
         other_commodities = set()
-        other_geographies = set()
-        other_datatypes = set()
+        other_markets    = set()
+        other_datatypes  = set()
 
         for j, other_sub in enumerate(subscriptions):
             if i == j:
                 continue
             other_commodities.update(other_sub["commodity_ids"])
-            other_geographies.update(other_sub["market_ids"])
+            other_markets.update(other_sub["market_ids"])
             other_datatypes.update(other_sub["datatype_ids"])
 
         # Compute unique coverage (what this sub provides that others don't)
         unique_commodities = sub_commodities - other_commodities
-        unique_geographies = sub_geographies - other_geographies
-        unique_datatypes = sub_datatypes - other_datatypes
+        unique_markets     = sub_markets     - other_markets
+        unique_datatypes   = sub_datatypes   - other_datatypes
 
         # Convert UUIDs to strings for JSONB serialization (Fix #3)
         unique_coverage[str(sub_id)] = {
             "commodities": [str(c) for c in unique_commodities],
-            "markets": [str(g) for g in unique_geographies],
-            "datatypes": [str(d) for d in unique_datatypes],
+            "markets":     [str(g) for g in unique_markets],
+            "datatypes":   [str(d) for d in unique_datatypes],
         }
 
     return unique_coverage
@@ -1022,36 +1022,36 @@ async def _find_minimum_cost_subset(
 
     # Track total coverage needed
     all_commodities = set()
-    all_geographies = set()
-    all_datatypes = set()
+    all_markets     = set()
+    all_datatypes   = set()
     for sub in subscriptions:
         all_commodities.update(sub["commodity_ids"])
-        all_geographies.update(sub["market_ids"])
+        all_markets.update(sub["market_ids"])
         all_datatypes.update(sub["datatype_ids"])
 
     # Greedy selection
     selected_cost = Decimal("0.00")
     covered_commodities = set()
-    covered_geographies = set()
-    covered_datatypes = set()
+    covered_markets     = set()
+    covered_datatypes   = set()
 
     for sub in sorted_subs:
         # Check if this subscription adds new coverage
         new_commodities = set(sub["commodity_ids"]) - covered_commodities
-        new_geographies = set(sub["market_ids"]) - covered_geographies
-        new_datatypes = set(sub["datatype_ids"]) - covered_datatypes
+        new_markets     = set(sub["market_ids"])     - covered_markets
+        new_datatypes   = set(sub["datatype_ids"])   - covered_datatypes
 
-        if new_commodities or new_geographies or new_datatypes:
+        if new_commodities or new_markets or new_datatypes:
             # This subscription adds value, include it
             selected_cost += _cost(sub)
             covered_commodities.update(sub["commodity_ids"])
-            covered_geographies.update(sub["market_ids"])
+            covered_markets.update(sub["market_ids"])
             covered_datatypes.update(sub["datatype_ids"])
 
         # Check if we have full coverage
         if (
             covered_commodities >= all_commodities
-            and covered_geographies >= all_geographies
+            and covered_markets >= all_markets
             and covered_datatypes >= all_datatypes
         ):
             break

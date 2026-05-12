@@ -155,7 +155,7 @@ async def check_reference_data_references(
         "commodity": [
             (ProductCommodityCoverage, ProductCommodityCoverage.commodity_id, "commodity_id"),
         ],
-        "geography": [
+        "pricing_market": [
             (ProductMarketCoverage, ProductMarketCoverage.pricing_market_id, "pricing_market_id"),
         ],
         "data_type": [

@@ -202,7 +202,7 @@ async def get_vendor_coverage_summary(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Aggregated commodity, geography, data type, delivery method, and capability
+    """Aggregated commodity, pricing market, data type, delivery method, and capability
     coverage across all active products for a vendor.  Used by the Coverage Breakdown
     card on the Vendor Profile page."""
     return await service.get_vendor_coverage_summary(session, vendor_id)

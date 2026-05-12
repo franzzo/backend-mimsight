@@ -279,7 +279,7 @@ async def get_all_benchmarked_product_ids(session: AsyncSession) -> list[UUID]:
 async def get_product_coverage_counts(
     session: AsyncSession, product_id: UUID
 ) -> tuple[int, int]:
-    """Return (commodity_count, geography_count) for a product.
+    """Return (commodity_count, market_count) for a product.
 
     Used by service layer for per-coverage-unit cost normalisation.
     Vendor model imports are top-level (cross-domain JOIN dependency).

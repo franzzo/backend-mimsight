@@ -152,7 +152,7 @@ async def _get_subscription_product_data(
         if per_seat_raw is not None else None
     )
 
-    # Count commodities and geographies covered by this product
+    # Count commodities and pricing markets covered by this product
     # Delegated to repository layer where vendor model imports are permitted
     commodity_count, geo_count = await repo.get_product_coverage_counts(session, product_id)
 
@@ -250,10 +250,10 @@ async def _normalise_to_usd(
 async def normalise_per_coverage_unit(
     session: AsyncSession, tenant_id: UUID, subscription_id: UUID
 ) -> dict:
-    """Compute per-commodity and per-geography USD costs for one subscription.
+    """Compute per-commodity and per-pricing-market USD costs for one subscription.
 
     Divides the USD-normalised annual cost by the number of commodities and
-    geographies covered by the product — exposing vendors that charge a premium
+    pricing markets covered by the product — exposing vendors that charge a premium
     for thin coverage (e.g. a product covering 3 commodities at a high price
     versus one covering 15 at a similar price).
 

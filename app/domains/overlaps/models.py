@@ -95,7 +95,7 @@ class OverlapCoverageDetail(SoftDeleteMixin, TimestampMixin, Base):
     """Granular overlap details by dimension.
 
     Stores detailed overlap information for each shared item (commodity,
-    geography, or datatype) in an overlap analysis. Enables depth comparison
+    pricing market, or datatype) in an overlap analysis. Enables depth comparison
     and historical trending.
 
     History retention: NOT cascade-deleted when new overlaps are computed.
