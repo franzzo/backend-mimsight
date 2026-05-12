@@ -75,6 +75,7 @@ async def list_overlaps(
     vendor_id: UUID | None = None,
     subscription_id: UUID | None = None,
     contract_id: UUID | None = None,
+    pricing_market_id: UUID | None = None,
     include_excluded: bool = False,
     sort_by: str | None = None,
     sort_dir: str = "desc",
@@ -129,6 +130,20 @@ async def list_overlaps(
         )
         base = base.where(contract_filter)
         count_q = count_q.where(contract_filter)
+
+    if pricing_market_id is not None:
+        # Both products must cover the pricing market — the overlap is only
+        # meaningful in this market's context when both sides have coverage there.
+        products_in_market = select(ProductMarketCoverage.product_id).where(
+            ProductMarketCoverage.pricing_market_id == pricing_market_id,
+            ProductMarketCoverage.deleted_at.is_(None),
+        )
+        market_filter = (
+            OverlapAnalysis.product_a_id.in_(products_in_market)
+            & OverlapAnalysis.product_b_id.in_(products_in_market)
+        )
+        base = base.where(market_filter)
+        count_q = count_q.where(market_filter)
 
     sort_col = OVERLAP_SORT_COLUMNS.get(sort_by) if sort_by else None
     if sort_col is not None:
