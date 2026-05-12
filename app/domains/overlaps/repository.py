@@ -373,15 +373,30 @@ async def get_overlap_summary(
     *,
     reporting_currency: str,
     tenant_id: "UUID | None" = None,
+    pricing_market_id: "UUID | None" = None,
 ) -> dict:
     """Aggregate overlap statistics for the tenant dashboard.
 
     Returns counts by severity, total potential savings range normalised to
     reporting_currency (R-CST-01), and the number of excluded pairs.
+    When pricing_market_id is given, all counts are scoped to pairs where
+    both products cover that pricing market.
     """
     # Bug 10 fix: only aggregate the latest computation per subscription pair
     latest_ids = _latest_per_pair_subquery()
     latest_filter = OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id))
+
+    # Optional pricing market scope — same semantics as list_overlaps filter.
+    market_filter = None
+    if pricing_market_id is not None:
+        products_in_market = select(ProductMarketCoverage.product_id).where(
+            ProductMarketCoverage.pricing_market_id == pricing_market_id,
+            ProductMarketCoverage.deleted_at.is_(None),
+        )
+        market_filter = (
+            OverlapAnalysis.product_a_id.in_(products_in_market)
+            & OverlapAnalysis.product_b_id.in_(products_in_market)
+        )
 
     # Severity counts (non-excluded only)
     severity_q = (
@@ -392,6 +407,8 @@ async def get_overlap_summary(
         .where(OverlapAnalysis.is_excluded.is_(False), latest_filter)
         .group_by(OverlapAnalysis.overlap_severity)
     )
+    if market_filter is not None:
+        severity_q = severity_q.where(market_filter)
     severity_result = await session.execute(severity_q)
     severity_counts = {row[0]: row[1] for row in severity_result.all()}
 
@@ -416,11 +433,15 @@ async def get_overlap_summary(
             latest_filter,
         )
     )
+    if market_filter is not None:
+        savings_q = savings_q.where(market_filter)
     savings_result = await session.execute(savings_q)
     savings_row = savings_result.one()
 
     # Total overlap count and excluded count (latest per pair only)
     total_q = select(func.count()).select_from(OverlapAnalysis).where(latest_filter)
+    if market_filter is not None:
+        total_q = total_q.where(market_filter)
     total_count = (await session.execute(total_q)).scalar_one()
 
     excluded_q = (
@@ -428,12 +449,16 @@ async def get_overlap_summary(
         .select_from(OverlapAnalysis)
         .where(OverlapAnalysis.is_excluded.is_(True), latest_filter)
     )
+    if market_filter is not None:
+        excluded_q = excluded_q.where(market_filter)
     excluded_count = (await session.execute(excluded_q)).scalar_one()
 
     # Average composite score (non-excluded only)
     avg_q = select(
         func.coalesce(func.avg(OverlapAnalysis.composite_overlap_score), 0)
     ).where(OverlapAnalysis.is_excluded.is_(False), latest_filter)
+    if market_filter is not None:
+        avg_q = avg_q.where(market_filter)
     avg_score = (await session.execute(avg_q)).scalar_one()
 
     return {

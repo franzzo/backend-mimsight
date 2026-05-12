@@ -665,7 +665,11 @@ async def exclude_overlap(
 # ─── Summary ──────────────────────────────────────────────────────────────
 
 
-async def get_summary(session: AsyncSession, current_user: CurrentUser) -> "OverlapSummaryRead":
+async def get_summary(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    pricing_market_id: UUID | None = None,
+) -> "OverlapSummaryRead":
     """Return aggregate overlap statistics normalised to the tenant's reporting currency."""
     from app.domains.overlaps.schemas import OverlapSummaryRead
     from app.domains.tenants.service import get_tenant
@@ -675,6 +679,7 @@ async def get_summary(session: AsyncSession, current_user: CurrentUser) -> "Over
         session,
         reporting_currency=tenant.reporting_currency,
         tenant_id=current_user.tenant_id,
+        pricing_market_id=pricing_market_id,
     )
     return OverlapSummaryRead(**result)
 

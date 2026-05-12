@@ -86,9 +86,10 @@ async def list_overlaps(
 async def get_overlap_summary(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
+    pricing_market_id: UUID | None = Query(None, description="Scope summary to pairs where both products cover this pricing market"),
 ):
     """Get aggregate overlap statistics for the tenant dashboard."""
-    return await service.get_summary(session, current_user)
+    return await service.get_summary(session, current_user, pricing_market_id=pricing_market_id)
 
 
 # ─── Phase 4b: Clusters (must come before /{overlap_id}) ──────────────────
