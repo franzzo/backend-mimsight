@@ -8,6 +8,7 @@ from app.core.exceptions import BusinessRuleViolation, DomainException, EntityNo
 from app.core.security import CurrentUser
 from app.domains.taxonomy import repository as repo
 from app.domains.taxonomy.models import (
+    TaxonomyBenchmarkAccreditation,
     TaxonomyCapability,
     TaxonomyCategory,
     TaxonomyCriticality,
@@ -15,18 +16,22 @@ from app.domains.taxonomy.models import (
     TaxonomyDependencyType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
+    TaxonomyLicenseStructure,
     TaxonomyMarketSector,
     TaxonomyPricingMarket,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomyRatingLevel,
     TaxonomyRegion,
+    TaxonomyRegulatoryRelevance,
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUpdateFrequency,
     TaxonomyUsageContext,
 )
 from app.domains.taxonomy.schemas import (
+    TaxonomyBenchmarkAccreditationCreate,
+    TaxonomyBenchmarkAccreditationUpdate,
     TaxonomyCapabilityCreate,
     TaxonomyCapabilityUpdate,
     TaxonomyCriticalityCreate,
@@ -39,6 +44,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomyDeliveryMethodUpdate,
     TaxonomyEmbeddednessCreate,
     TaxonomyEmbeddednessUpdate,
+    TaxonomyLicenseStructureCreate,
+    TaxonomyLicenseStructureUpdate,
     TaxonomyMarketSectorCreate,
     TaxonomyMarketSectorUpdate,
     TaxonomyPricingModelCreate,
@@ -49,6 +56,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomyRatingLevelUpdate,
     TaxonomyRegionCreate,
     TaxonomyRegionUpdate,
+    TaxonomyRegulatoryRelevanceCreate,
+    TaxonomyRegulatoryRelevanceUpdate,
     TaxonomySegmentCreate,
     TaxonomySegmentUpdate,
     TaxonomySubsegmentCreate,
@@ -964,6 +973,159 @@ async def update_pricing_market(
     # _guard_deactivation intentionally omitted: product_market_coverages refs use
     # pricing_market_id (UUID), not code — deactivation cannot orphan FK references.
     return await repo.update_pricing_market(session, obj, updates)
+
+
+# ─── TaxonomyLicenseStructure ─────────────────────────────────────────────────
+
+async def list_license_structures(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyLicenseStructure]:
+    return await repo.list_license_structures(session, include_inactive=include_inactive)
+
+
+async def get_license_structure(session: AsyncSession, id: UUID) -> TaxonomyLicenseStructure:
+    obj = await repo.get_license_structure_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyLicenseStructure", str(id))
+    return obj
+
+
+async def create_license_structure(
+    session: AsyncSession,
+    data: TaxonomyLicenseStructureCreate,
+    current_user: CurrentUser,
+) -> TaxonomyLicenseStructure:
+    _require_platform_admin(current_user, "Creating taxonomy license structures")
+    existing = await repo.get_license_structure_by_code(session, data.code)
+    if existing:
+        raise DomainException(
+            "DUPLICATE_CODE",
+            f"License structure code '{data.code}' already exists",
+        )
+    obj = TaxonomyLicenseStructure(
+        code=data.code,
+        label=data.label,
+        description=data.description,
+        display_order=data.display_order,
+    )
+    return await repo.create_license_structure(session, obj)
+
+
+async def update_license_structure(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyLicenseStructureUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyLicenseStructure:
+    _require_platform_admin(current_user, "Updating taxonomy license structures")
+    obj = await get_license_structure(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "license_structures", obj, updates)
+    return await repo.update_license_structure(session, obj, updates)
+
+
+# ─── TaxonomyRegulatoryRelevance ──────────────────────────────────────────────
+
+async def list_regulatory_relevance(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyRegulatoryRelevance]:
+    return await repo.list_regulatory_relevance(session, include_inactive=include_inactive)
+
+
+async def get_regulatory_relevance(session: AsyncSession, id: UUID) -> TaxonomyRegulatoryRelevance:
+    obj = await repo.get_regulatory_relevance_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyRegulatoryRelevance", str(id))
+    return obj
+
+
+async def create_regulatory_relevance(
+    session: AsyncSession,
+    data: TaxonomyRegulatoryRelevanceCreate,
+    current_user: CurrentUser,
+) -> TaxonomyRegulatoryRelevance:
+    _require_platform_admin(current_user, "Creating taxonomy regulatory relevance")
+    existing = await repo.get_regulatory_relevance_by_code(session, data.code)
+    if existing:
+        raise DomainException(
+            "DUPLICATE_CODE",
+            f"Regulatory relevance code '{data.code}' already exists",
+        )
+    obj = TaxonomyRegulatoryRelevance(
+        code=data.code,
+        label=data.label,
+        description=data.description,
+        display_order=data.display_order,
+    )
+    return await repo.create_regulatory_relevance(session, obj)
+
+
+async def update_regulatory_relevance(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyRegulatoryRelevanceUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyRegulatoryRelevance:
+    _require_platform_admin(current_user, "Updating taxonomy regulatory relevance")
+    obj = await get_regulatory_relevance(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "regulatory_relevance", obj, updates)
+    return await repo.update_regulatory_relevance(session, obj, updates)
+
+
+# ─── TaxonomyBenchmarkAccreditation ──────────────────────────────────────────
+
+async def list_benchmark_accreditations(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyBenchmarkAccreditation]:
+    return await repo.list_benchmark_accreditations(session, include_inactive=include_inactive)
+
+
+async def get_benchmark_accreditation(session: AsyncSession, id: UUID) -> TaxonomyBenchmarkAccreditation:
+    obj = await repo.get_benchmark_accreditation_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyBenchmarkAccreditation", str(id))
+    return obj
+
+
+async def create_benchmark_accreditation(
+    session: AsyncSession,
+    data: TaxonomyBenchmarkAccreditationCreate,
+    current_user: CurrentUser,
+) -> TaxonomyBenchmarkAccreditation:
+    _require_platform_admin(current_user, "Creating taxonomy benchmark accreditations")
+    existing = await repo.get_benchmark_accreditation_by_code(session, data.code)
+    if existing:
+        raise DomainException(
+            "DUPLICATE_CODE",
+            f"Benchmark accreditation code '{data.code}' already exists",
+        )
+    obj = TaxonomyBenchmarkAccreditation(
+        code=data.code,
+        label=data.label,
+        description=data.description,
+        display_order=data.display_order,
+    )
+    return await repo.create_benchmark_accreditation(session, obj)
+
+
+async def update_benchmark_accreditation(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyBenchmarkAccreditationUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyBenchmarkAccreditation:
+    _require_platform_admin(current_user, "Updating taxonomy benchmark accreditations")
+    obj = await get_benchmark_accreditation(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    await _guard_deactivation(session, "benchmark_accreditations", obj, updates)
+    return await repo.update_benchmark_accreditation(session, obj, updates)
 
 
 # ─── Named wrappers for callers that must not import taxonomy models ──────────

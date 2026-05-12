@@ -101,6 +101,7 @@ async def _create_subscription(
     commodity_focus: str | None = None,
     cost_allocation_method: str | None = None,
     business_justification: str | None = None,
+    regulatory_relevance: str | None = None,
 ) -> Subscription:
     # Fix 5: store commodity_focus in notes if no dedicated column
     notes = f"Commodity focus: {commodity_focus}" if commodity_focus else None
@@ -126,6 +127,7 @@ async def _create_subscription(
             else CostAllocationMethod.DIRECT
         ),
         business_justification=business_justification,
+        regulatory_relevance=regulatory_relevance,
         created_by=user_id,
     )
     session.add(sub)
@@ -179,6 +181,7 @@ async def _update_subscription(
     contract_notes: str | None = None,
     backup_owner_id: UUID | None = None,
     ownership_role: str | None = None,
+    regulatory_relevance: str | None = None,
 ) -> Subscription:
     old = model_to_dict(sub)
     old_cost = sub.annual_cost
@@ -196,6 +199,8 @@ async def _update_subscription(
         sub.cost_allocation_method = CostAllocationMethod(cost_allocation_method)
     if business_justification is not None:
         sub.business_justification = business_justification
+    if regulatory_relevance is not None:
+        sub.regulatory_relevance = regulatory_relevance
 
     # Update contract fields via parent contract relationship
     if sub.contract is not None:
@@ -383,6 +388,7 @@ async def _load_subscriptions(
                         contract_notes=row.contract_notes,
                         backup_owner_id=row.backup_owner_id,
                         ownership_role=row.ownership_role,
+                        regulatory_relevance=row.regulatory_relevance,
                     )
                     subs_updated += 1
                     continue
@@ -408,6 +414,7 @@ async def _load_subscriptions(
                         contract_notes=row.contract_notes,
                         backup_owner_id=row.backup_owner_id,
                         ownership_role=row.ownership_role,
+                        regulatory_relevance=row.regulatory_relevance,
                     )
                     subs_updated += 1
                     continue
@@ -426,6 +433,7 @@ async def _load_subscriptions(
                 commodity_focus=row.commodity_focus,
                 cost_allocation_method=row.cost_allocation_method,
                 business_justification=row.business_justification,
+                regulatory_relevance=row.regulatory_relevance,
             )
             subs_created += 1
 

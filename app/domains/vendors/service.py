@@ -17,9 +17,11 @@ from app.core.security import CurrentUser
 from app.domains.vendors import repository as repo
 from app.domains.taxonomy import service as taxonomy_service
 from app.domains.taxonomy.models import (
+    TaxonomyBenchmarkAccreditation,
     TaxonomyCapability,
     TaxonomyCriticality,
     TaxonomyDeliveryMethod,
+    TaxonomyLicenseStructure,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomySegment,
@@ -439,6 +441,14 @@ async def create_product(
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyCriticality, data.product_criticality, "product_criticality"
         )
+    if data.license_structure is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
+        )
+    if data.benchmark_accreditation is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyBenchmarkAccreditation, data.benchmark_accreditation, "benchmark_accreditation"
+        )
     product = VendorProduct(**data.model_dump())
     product = await repo.create_product(session, product)
     await write_audit_log(
@@ -475,6 +485,14 @@ async def update_product(
     if data.product_criticality is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyCriticality, data.product_criticality, "product_criticality"
+        )
+    if data.license_structure is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
+        )
+    if data.benchmark_accreditation is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyBenchmarkAccreditation, data.benchmark_accreditation, "benchmark_accreditation"
         )
     criticality_changed = "product_criticality" in updates
     product = await repo.update_product(session, product, updates)

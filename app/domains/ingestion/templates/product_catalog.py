@@ -18,6 +18,8 @@ def _build_product_catalog_columns(
     product_criticalities = valid_taxonomy.get("product_criticalities", [])
     vendor_subsegments = valid_taxonomy.get("vendor_subsegments", [])
     update_frequency_values = valid_taxonomy.get("update_frequencies", [])
+    license_structures = valid_taxonomy.get("license_structures", [])
+    benchmark_accreditations = valid_taxonomy.get("benchmark_accreditations", [])
 
     return [
         # ── Identity ─────────────────────────────────────────────────────────────
@@ -92,6 +94,18 @@ def _build_product_catalog_columns(
             ),
             label="Product Subsegment",
             enum_values=tuple(vendor_subsegments),
+        ),
+        ColumnDef(
+            "license_structure", False, "text",
+            ", ".join(license_structures),
+            label="License Structure",
+            enum_values=tuple(license_structures),
+        ),
+        ColumnDef(
+            "benchmark_accreditation", False, "text",
+            ", ".join(benchmark_accreditations),
+            label="Benchmark Accreditation",
+            enum_values=tuple(benchmark_accreditations),
         ),
         # ── Status ───────────────────────────────────────────────────────────────
         ColumnDef(

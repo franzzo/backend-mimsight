@@ -16,6 +16,7 @@ from app.domains.ingestion.validators.base import (
     _parse_decimal,
     _parse_int,
 )
+from app.domains.taxonomy import repository as taxonomy_repo
 from app.shared.enums import CostAllocationMethod, OwnershipRole, PaymentFrequency
 
 _VALID_PAYMENT_FREQUENCIES = frozenset(e.value for e in PaymentFrequency)
@@ -28,6 +29,7 @@ def _validate_subscription_row(
     row_number: int,
     cache: _LookupCache,
     errors: list[dict],
+    valid_regulatory_relevance: frozenset[str] = frozenset(),
 ) -> ValidatedSubscriptionRow | None:
     """Validate a single subscription row.
 
@@ -383,6 +385,20 @@ def _validate_subscription_row(
     else:
         validated["ownership_role"] = OwnershipRole.RESPONSIBLE.value
 
+    # ── Optional: regulatory_relevance ───────────────────────────────────────
+    rr_raw = row.get("regulatory_relevance", "").strip().upper()
+    if rr_raw:
+        if rr_raw not in valid_regulatory_relevance:
+            _add_error(
+                errors, row_number, "regulatory_relevance", "VALIDATION",
+                f"One of: {', '.join(sorted(valid_regulatory_relevance))}", rr_raw,
+                f"Invalid regulatory_relevance: '{rr_raw}'",
+            )
+        else:
+            validated["regulatory_relevance"] = rr_raw
+    else:
+        validated["regulatory_relevance"] = None
+
     # Return validated row only if no errors were added
     if len(errors) > row_errors_before:
         return None
@@ -403,12 +419,19 @@ async def validate_subscription_rows(
     """
     cache = await _build_lookup_cache(session)
 
+    # Pre-load regulatory relevance codes from DB once per batch (Pattern B)
+    valid_regulatory_relevance = frozenset(
+        r.code for r in await taxonomy_repo.list_regulatory_relevance(session)
+    )
+
     validated_rows: list[ValidatedSubscriptionRow] = []
     errors: list[dict] = []
 
     for idx, row in enumerate(rows):
         row_number = idx + 1  # 1-indexed for user display
-        result = _validate_subscription_row(row, row_number, cache, errors)
+        result = _validate_subscription_row(
+            row, row_number, cache, errors, valid_regulatory_relevance
+        )
         if result is not None:
             validated_rows.append(result)
 

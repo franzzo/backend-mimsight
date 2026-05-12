@@ -192,6 +192,10 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     criticality_override: Mapped[str | None] = mapped_column(
         String(100), ForeignKey("taxonomy_criticalities.code", ondelete="SET NULL"), nullable=True,
     )
+    # p104: regulatory relevance — what compliance obligation this subscription serves for the tenant
+    regulatory_relevance: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_regulatory_relevance.code", ondelete="RESTRICT"), nullable=True,
+    )
 
     contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
     cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(

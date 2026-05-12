@@ -480,3 +480,84 @@ class TaxonomyPricingMarketUpdate(BaseModel):
     region_code: str | None = Field(None, max_length=100)
     display_order: int | None = None
     is_active: bool | None = None
+
+
+# ─── Taxonomy LicenseStructure ────────────────────────────────────────────────
+
+class TaxonomyLicenseStructureRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyLicenseStructureCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyLicenseStructureUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy RegulatoryRelevance ─────────────────────────────────────────────
+
+class TaxonomyRegulatoryRelevanceRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyRegulatoryRelevanceCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyRegulatoryRelevanceUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None
+
+
+# ─── Taxonomy BenchmarkAccreditation ─────────────────────────────────────────
+
+class TaxonomyBenchmarkAccreditationRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    description: str | None
+    is_active: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyBenchmarkAccreditationCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    display_order: int = 0
+
+
+class TaxonomyBenchmarkAccreditationUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    description: str | None = None
+    display_order: int | None = None
+    is_active: bool | None = None

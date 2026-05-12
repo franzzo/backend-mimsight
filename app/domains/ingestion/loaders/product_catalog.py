@@ -71,6 +71,8 @@ async def load_product_catalog(
                 product_category=row.product_category,
                 update_frequency=row.update_frequency or None,
                 pricing_model=row.pricing_model,
+                license_structure=row.license_structure,
+                benchmark_accreditation=row.benchmark_accreditation,
                 indicative_price_range=row.indicative_price_range,
                 product_url=row.product_url,
                 product_description=row.product_description,
@@ -111,6 +113,10 @@ async def load_product_catalog(
                 update["target_user_group"] = row.target_user_group
             if row.pricing_model is not None:
                 update["pricing_model"] = row.pricing_model
+            if row.license_structure is not None:
+                update["license_structure"] = row.license_structure
+            if row.benchmark_accreditation is not None:
+                update["benchmark_accreditation"] = row.benchmark_accreditation
             if row.indicative_price_range is not None:
                 update["indicative_price_range"] = row.indicative_price_range
             if row.product_url is not None:

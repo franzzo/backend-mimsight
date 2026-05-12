@@ -36,3 +36,5 @@ class ValidatedSubscriptionRow(BaseModel):
     backup_owner_email: str | None = None
     backup_owner_id: UUID | None = None
     ownership_role: str | None = None
+    # p104 — tenant-scope regulatory relevance classification
+    regulatory_relevance: str | None = None

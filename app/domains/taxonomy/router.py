@@ -13,6 +13,9 @@ from app.core.database import get_async_session
 from app.core.security import CurrentUser, get_current_user
 from app.domains.taxonomy import service
 from app.domains.taxonomy.schemas import (
+    TaxonomyBenchmarkAccreditationCreate,
+    TaxonomyBenchmarkAccreditationRead,
+    TaxonomyBenchmarkAccreditationUpdate,
     TaxonomyCapabilityCreate,
     TaxonomyCapabilityRead,
     TaxonomyCapabilityUpdate,
@@ -31,6 +34,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyEmbeddednessCreate,
     TaxonomyEmbeddednessRead,
     TaxonomyEmbeddednessUpdate,
+    TaxonomyLicenseStructureCreate,
+    TaxonomyLicenseStructureRead,
+    TaxonomyLicenseStructureUpdate,
     TaxonomyMarketSectorCreate,
     TaxonomyMarketSectorRead,
     TaxonomyMarketSectorUpdate,
@@ -46,6 +52,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyRegionCreate,
     TaxonomyRegionRead,
     TaxonomyRegionUpdate,
+    TaxonomyRegulatoryRelevanceCreate,
+    TaxonomyRegulatoryRelevanceRead,
+    TaxonomyRegulatoryRelevanceUpdate,
     TaxonomyPricingMarketCreate,
     TaxonomyPricingMarketRead,
     TaxonomyPricingMarketUpdate,
@@ -849,3 +858,142 @@ async def update_pricing_market(
     obj = await service.update_pricing_market(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+# ─── License Structures ───────────────────────────────────────────────────────
+
+license_structure_router = APIRouter(prefix="/taxonomy/license-structures", tags=["taxonomy"])
+
+
+@license_structure_router.get("", response_model=list[TaxonomyLicenseStructureRead])
+async def list_license_structures(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_license_structures(session, include_inactive=include_inactive)
+
+
+@license_structure_router.post("", response_model=TaxonomyLicenseStructureRead, status_code=201)
+async def create_license_structure(
+    body: TaxonomyLicenseStructureCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_license_structure(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@license_structure_router.get("/{id}", response_model=TaxonomyLicenseStructureRead)
+async def get_license_structure(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_license_structure(session, id)
+
+
+@license_structure_router.patch("/{id}", response_model=TaxonomyLicenseStructureRead)
+async def update_license_structure(
+    id: UUID,
+    body: TaxonomyLicenseStructureUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_license_structure(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Regulatory Relevance ─────────────────────────────────────────────────────
+
+regulatory_relevance_router = APIRouter(prefix="/taxonomy/regulatory-relevance", tags=["taxonomy"])
+
+
+@regulatory_relevance_router.get("", response_model=list[TaxonomyRegulatoryRelevanceRead])
+async def list_regulatory_relevance(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_regulatory_relevance(session, include_inactive=include_inactive)
+
+
+@regulatory_relevance_router.post("", response_model=TaxonomyRegulatoryRelevanceRead, status_code=201)
+async def create_regulatory_relevance(
+    body: TaxonomyRegulatoryRelevanceCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_regulatory_relevance(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@regulatory_relevance_router.get("/{id}", response_model=TaxonomyRegulatoryRelevanceRead)
+async def get_regulatory_relevance(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_regulatory_relevance(session, id)
+
+
+@regulatory_relevance_router.patch("/{id}", response_model=TaxonomyRegulatoryRelevanceRead)
+async def update_regulatory_relevance(
+    id: UUID,
+    body: TaxonomyRegulatoryRelevanceUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_regulatory_relevance(session, id, body, current_user)
+    await session.commit()
+    return obj
+
+
+# ─── Benchmark Accreditations ─────────────────────────────────────────────────
+
+benchmark_accreditation_router = APIRouter(prefix="/taxonomy/benchmark-accreditations", tags=["taxonomy"])
+
+
+@benchmark_accreditation_router.get("", response_model=list[TaxonomyBenchmarkAccreditationRead])
+async def list_benchmark_accreditations(
+    include_inactive: bool = Query(False),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_benchmark_accreditations(session, include_inactive=include_inactive)
+
+
+@benchmark_accreditation_router.post("", response_model=TaxonomyBenchmarkAccreditationRead, status_code=201)
+async def create_benchmark_accreditation(
+    body: TaxonomyBenchmarkAccreditationCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_benchmark_accreditation(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@benchmark_accreditation_router.get("/{id}", response_model=TaxonomyBenchmarkAccreditationRead)
+async def get_benchmark_accreditation(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_benchmark_accreditation(session, id)
+
+
+@benchmark_accreditation_router.patch("/{id}", response_model=TaxonomyBenchmarkAccreditationRead)
+async def update_benchmark_accreditation(
+    id: UUID,
+    body: TaxonomyBenchmarkAccreditationUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_benchmark_accreditation(session, id, body, current_user)
+    await session.commit()
+    return obj
+

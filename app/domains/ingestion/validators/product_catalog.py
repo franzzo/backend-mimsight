@@ -43,6 +43,8 @@ def _validate_product_catalog_row(
     valid_product_criticalities: frozenset[str],
     valid_vendor_subsegments: frozenset[str],
     valid_update_frequencies: frozenset[str],
+    valid_license_structures: frozenset[str],
+    valid_benchmark_accreditations: frozenset[str],
 ) -> ValidatedProductCatalogRow | None:
     """Validate a single PRODUCT_CATALOG row.
 
@@ -183,6 +185,34 @@ def _validate_product_catalog_row(
     else:
         validated["product_subsegment"] = None
 
+    # ── Optional: license_structure ──────────────────────────────────────────
+    ls_raw = row.get("license_structure", "").strip().upper()
+    if ls_raw:
+        if ls_raw not in valid_license_structures:
+            _add_error(
+                errors, row_number, "license_structure", "VALIDATION",
+                f"One of: {', '.join(sorted(valid_license_structures))}", ls_raw,
+                f"Invalid license_structure: '{ls_raw}'",
+            )
+        else:
+            validated["license_structure"] = ls_raw
+    else:
+        validated["license_structure"] = None
+
+    # ── Optional: benchmark_accreditation ────────────────────────────────────
+    ba_raw = row.get("benchmark_accreditation", "").strip().upper()
+    if ba_raw:
+        if ba_raw not in valid_benchmark_accreditations:
+            _add_error(
+                errors, row_number, "benchmark_accreditation", "VALIDATION",
+                f"One of: {', '.join(sorted(valid_benchmark_accreditations))}", ba_raw,
+                f"Invalid benchmark_accreditation: '{ba_raw}'",
+            )
+        else:
+            validated["benchmark_accreditation"] = ba_raw
+    else:
+        validated["benchmark_accreditation"] = None
+
     # ── Optional: is_active ───────────────────────────────────────────────────
     is_active_raw = row.get("is_active", "").strip()
     if is_active_raw:
@@ -241,6 +271,12 @@ async def validate_product_catalog_rows(
     valid_update_frequencies = frozenset(
         row.code for row in await taxonomy_repo.list_update_frequencies(session)
     )
+    valid_license_structures = frozenset(
+        row.code for row in await taxonomy_repo.list_license_structures(session)
+    )
+    valid_benchmark_accreditations = frozenset(
+        row.code for row in await taxonomy_repo.list_benchmark_accreditations(session)
+    )
 
     validated_rows: list[ValidatedProductCatalogRow] = []
     errors: list[dict] = []
@@ -252,6 +288,8 @@ async def validate_product_catalog_rows(
             valid_product_categories, valid_pricing_models,
             valid_product_criticalities, valid_vendor_subsegments,
             valid_update_frequencies,
+            valid_license_structures,
+            valid_benchmark_accreditations,
         )
         if result is not None:
             validated_rows.append(result)

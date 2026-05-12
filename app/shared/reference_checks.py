@@ -86,6 +86,18 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     "rating_levels": [
         (ProductEmbeddednessRating, ProductEmbeddednessRating.rating_code, "rating_code"),
     ],
+    # p103: license_structures — vendor_products.license_structure
+    "license_structures": [
+        (VendorProduct, VendorProduct.license_structure, "license_structure"),
+    ],
+    # p104: regulatory_relevance — subscriptions.regulatory_relevance (tenant-scoped)
+    "regulatory_relevance": [
+        (Subscription, Subscription.regulatory_relevance, "regulatory_relevance"),
+    ],
+    # p105: benchmark_accreditations — vendor_products.benchmark_accreditation
+    "benchmark_accreditations": [
+        (VendorProduct, VendorProduct.benchmark_accreditation, "benchmark_accreditation"),
+    ],
 }
 
 # ARRAY columns: (Model, array_column_attribute, column_name)

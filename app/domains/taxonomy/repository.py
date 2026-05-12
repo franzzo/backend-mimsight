@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.taxonomy.models import (
+    TaxonomyBenchmarkAccreditation,
     TaxonomyCapability,
     TaxonomyCategory,
     TaxonomyCriticality,
@@ -13,12 +14,14 @@ from app.domains.taxonomy.models import (
     TaxonomyDependencyType,
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
+    TaxonomyLicenseStructure,
     TaxonomyMarketSector,
     TaxonomyPricingMarket,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomyRatingLevel,
     TaxonomyRegion,
+    TaxonomyRegulatoryRelevance,
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUpdateFrequency,
@@ -1025,5 +1028,182 @@ async def update_pricing_market(
         select(TaxonomyPricingMarket).where(
             TaxonomyPricingMarket.id == obj.id
         )
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyLicenseStructure ─────────────────────────────────────────────────
+
+async def list_license_structures(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyLicenseStructure]:
+    q = select(TaxonomyLicenseStructure).where(TaxonomyLicenseStructure.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyLicenseStructure.is_active.is_(True))
+    q = q.order_by(TaxonomyLicenseStructure.display_order, TaxonomyLicenseStructure.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_license_structure_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyLicenseStructure | None:
+    result = await session.execute(
+        select(TaxonomyLicenseStructure).where(
+            TaxonomyLicenseStructure.code == code,
+            TaxonomyLicenseStructure.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_license_structure_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyLicenseStructure | None:
+    result = await session.execute(
+        select(TaxonomyLicenseStructure).where(
+            TaxonomyLicenseStructure.id == id,
+            TaxonomyLicenseStructure.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_license_structure(
+    session: AsyncSession, obj: TaxonomyLicenseStructure
+) -> TaxonomyLicenseStructure:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyLicenseStructure).where(TaxonomyLicenseStructure.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_license_structure(
+    session: AsyncSession, obj: TaxonomyLicenseStructure, updates: dict
+) -> TaxonomyLicenseStructure:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyLicenseStructure).where(TaxonomyLicenseStructure.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyRegulatoryRelevance ──────────────────────────────────────────────
+
+async def list_regulatory_relevance(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyRegulatoryRelevance]:
+    q = select(TaxonomyRegulatoryRelevance).where(TaxonomyRegulatoryRelevance.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyRegulatoryRelevance.is_active.is_(True))
+    q = q.order_by(TaxonomyRegulatoryRelevance.display_order, TaxonomyRegulatoryRelevance.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_regulatory_relevance_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyRegulatoryRelevance | None:
+    result = await session.execute(
+        select(TaxonomyRegulatoryRelevance).where(
+            TaxonomyRegulatoryRelevance.code == code,
+            TaxonomyRegulatoryRelevance.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_regulatory_relevance_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyRegulatoryRelevance | None:
+    result = await session.execute(
+        select(TaxonomyRegulatoryRelevance).where(
+            TaxonomyRegulatoryRelevance.id == id,
+            TaxonomyRegulatoryRelevance.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_regulatory_relevance(
+    session: AsyncSession, obj: TaxonomyRegulatoryRelevance
+) -> TaxonomyRegulatoryRelevance:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyRegulatoryRelevance).where(TaxonomyRegulatoryRelevance.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_regulatory_relevance(
+    session: AsyncSession, obj: TaxonomyRegulatoryRelevance, updates: dict
+) -> TaxonomyRegulatoryRelevance:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyRegulatoryRelevance).where(TaxonomyRegulatoryRelevance.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyBenchmarkAccreditation ──────────────────────────────────────────
+
+async def list_benchmark_accreditations(
+    session: AsyncSession, *, include_inactive: bool = False
+) -> list[TaxonomyBenchmarkAccreditation]:
+    q = select(TaxonomyBenchmarkAccreditation).where(TaxonomyBenchmarkAccreditation.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyBenchmarkAccreditation.is_active.is_(True))
+    q = q.order_by(TaxonomyBenchmarkAccreditation.display_order, TaxonomyBenchmarkAccreditation.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_benchmark_accreditation_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyBenchmarkAccreditation | None:
+    result = await session.execute(
+        select(TaxonomyBenchmarkAccreditation).where(
+            TaxonomyBenchmarkAccreditation.code == code,
+            TaxonomyBenchmarkAccreditation.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_benchmark_accreditation_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyBenchmarkAccreditation | None:
+    result = await session.execute(
+        select(TaxonomyBenchmarkAccreditation).where(
+            TaxonomyBenchmarkAccreditation.id == id,
+            TaxonomyBenchmarkAccreditation.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_benchmark_accreditation(
+    session: AsyncSession, obj: TaxonomyBenchmarkAccreditation
+) -> TaxonomyBenchmarkAccreditation:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyBenchmarkAccreditation).where(TaxonomyBenchmarkAccreditation.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_benchmark_accreditation(
+    session: AsyncSession, obj: TaxonomyBenchmarkAccreditation, updates: dict
+) -> TaxonomyBenchmarkAccreditation:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyBenchmarkAccreditation).where(TaxonomyBenchmarkAccreditation.id == obj.id)
     )
     return result.scalar_one()

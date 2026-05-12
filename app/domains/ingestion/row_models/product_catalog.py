@@ -22,5 +22,7 @@ class ValidatedProductCatalogRow(BaseModel):
     product_url: str | None = None
     product_criticality: str | None = None
     product_subsegment: str | None = None      # Taxonomy Layer B (Gap 1)
+    license_structure: str | None = None       # p103 — how access is granted
+    benchmark_accreditation: str | None = None # p105 — product benchmark accreditation status
     is_active: bool | None = None
     existing_product_id: UUID | None = None    # resolved during validation for upsert

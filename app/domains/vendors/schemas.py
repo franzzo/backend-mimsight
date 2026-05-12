@@ -209,6 +209,8 @@ class ProductCreate(BaseModel):
     update_frequency: str | None = None
     target_user_group: str | None = None
     pricing_model: str | None = None
+    license_structure: str | None = None
+    benchmark_accreditation: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
     product_url: str | None = Field(None, max_length=500)
 
@@ -223,6 +225,8 @@ class ProductUpdate(BaseModel):
     update_frequency: str | None = None
     target_user_group: str | None = None
     pricing_model: str | None = None
+    license_structure: str | None = None
+    benchmark_accreditation: str | None = None
     indicative_price_range: str | None = Field(None, max_length=100)
     product_url: str | None = Field(None, max_length=500)
     is_active: bool | None = None
@@ -242,6 +246,8 @@ class ProductRead(ReadBaseModel):
     update_frequency: str | None
     target_user_group: str | None
     pricing_model: str | None
+    license_structure: str | None
+    benchmark_accreditation: str | None
     indicative_price_range: str | None
     product_url: str | None
     vendor_primary_region: str | None

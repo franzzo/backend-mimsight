@@ -145,7 +145,10 @@ async def _fetch_valid_taxonomy(
     """
     taxonomy: dict[str, list[str]] = {}
 
-    if template_type == TemplateType.VENDOR_CATALOG:
+    if template_type == TemplateType.SUBSCRIPTIONS:
+        taxonomy["regulatory_relevance_codes"] = [r.code for r in await taxonomy_repo.list_regulatory_relevance(session)]
+
+    elif template_type == TemplateType.VENDOR_CATALOG:
         taxonomy["vendor_categories"] = [r.code for r in await taxonomy_repo.list_vendor_categories(session)]
         taxonomy["market_segments"] = [r.code for r in await taxonomy_repo.list_segments(session)]
         taxonomy["market_sectors"] = [r.code for r in await taxonomy_repo.list_market_sectors(session)]
@@ -158,6 +161,8 @@ async def _fetch_valid_taxonomy(
         taxonomy["product_criticalities"] = [r.code for r in await taxonomy_repo.list_criticalities(session)]
         taxonomy["vendor_subsegments"] = [r.code for r in await taxonomy_repo.list_subsegments(session)]
         taxonomy["update_frequencies"] = [r.code for r in await taxonomy_repo.list_update_frequencies(session)]
+        taxonomy["license_structures"] = [r.code for r in await taxonomy_repo.list_license_structures(session)]
+        taxonomy["benchmark_accreditations"] = [r.code for r in await taxonomy_repo.list_benchmark_accreditations(session)]
 
     return taxonomy
 

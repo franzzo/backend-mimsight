@@ -190,6 +190,20 @@ class VendorProduct(TimestampMixin, SoftDeleteMixin, Base):
     pricing_model: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )
+    # License structure dimension (p103) — how access is granted, distinct from pricing formula.
+    # FK enforced at DB layer: ON DELETE RESTRICT to taxonomy_license_structures.code.
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_license_structures.code", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    # Benchmark accreditation dimension (p105) — product's regulatory/industry benchmark status.
+    # FK enforced at DB layer: ON DELETE RESTRICT to taxonomy_benchmark_accreditations.code.
+    benchmark_accreditation: Mapped[str | None] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_benchmark_accreditations.code", ondelete="RESTRICT"),
+        nullable=True,
+    )
     indicative_price_range: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )

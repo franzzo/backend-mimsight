@@ -44,18 +44,21 @@ from app.domains.benchmarks.router import benchmark_router
 from app.domains.portfolio_insights.router import router as portfolio_insights_router
 from app.shared.reference_router import router as reference_router
 from app.domains.taxonomy.router import (
+    benchmark_accreditation_router,
     capability_router as taxonomy_capability_router,
     criticality_router,
     data_type_router,
     dependency_types_router,
     delivery_method_router,
     embeddedness_router,
+    license_structure_router,
     market_sector_router,
     pricing_market_router,
     pricing_model_router,
     product_category_router,
     rating_levels_router,
     region_router,
+    regulatory_relevance_router,
     segment_router,
     subsegment_router,
     update_frequency_router,
@@ -219,6 +222,9 @@ def create_app() -> FastAPI:
     app.include_router(region_router)
     app.include_router(pricing_market_router)
     app.include_router(taxonomy_capability_router)
+    app.include_router(license_structure_router)
+    app.include_router(regulatory_relevance_router)
+    app.include_router(benchmark_accreditation_router)
 
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)

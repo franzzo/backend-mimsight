@@ -215,6 +215,7 @@ class SubscriptionCreate(BaseModel):
     internal_owner_id: UUID | None = None
     business_justification: str | None = None
     notes: str | None = None
+    regulatory_relevance: str | None = None
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -239,6 +240,7 @@ class SubscriptionUpdate(BaseModel):
     business_justification: str | None = None
     notes: str | None = None
     criticality_override: str | None = None
+    regulatory_relevance: str | None = None
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -271,6 +273,7 @@ class SubscriptionRead(ReadBaseModel):
     business_justification: str | None
     notes: str | None
     criticality_override: str | None = None
+    regulatory_relevance: str | None = None
     highest_criticality: str | None = None
     highest_embeddedness_label: str | None = None
     created_at: datetime
