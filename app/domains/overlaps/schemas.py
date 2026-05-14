@@ -18,12 +18,12 @@ class OverlapRead(ReadBaseModel):
     overlap_id: UUID
     tenant_id: UUID
     product_a_id: UUID
-    product_a_name: str | None
-    vendor_a_name: str | None
+    product_a_name: str | None = None
+    vendor_a_name: str | None = None
     vendor_a_id: UUID | None = None
     product_b_id: UUID
-    product_b_name: str | None
-    vendor_b_name: str | None
+    product_b_name: str | None = None
+    vendor_b_name: str | None = None
     vendor_b_id: UUID | None = None
     subscription_a_id: UUID
     subscription_b_id: UUID
