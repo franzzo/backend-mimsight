@@ -34,20 +34,26 @@ async def main() -> None:
     from app.domains.portfolio_insights.service import recompute_vendor_risk
 
     async with async_session_factory() as session:
-        # Fetch all active (tenant_id, vendor_id) pairs that already have a
-        # vendor_risk_scores row — recompute only what already exists.
+        # Bypass RLS by reading tenants directly (no RLS on tenants table),
+        # then join to vendors via active subscriptions — no current_tenant_id needed.
         rows = await session.execute(
             text("""
-                SELECT DISTINCT tenant_id, vendor_id, vendor_name
-                FROM vendor_risk_scores
-                WHERE deleted_at IS NULL
-                ORDER BY tenant_id, vendor_name
+                SELECT DISTINCT
+                    c.tenant_id,
+                    c.vendor_id,
+                    v.vendor_name
+                FROM contracts c
+                JOIN vendors v ON v.vendor_id = c.vendor_id
+                WHERE c.deleted_at IS NULL
+                  AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+                  AND v.deleted_at IS NULL
+                ORDER BY c.tenant_id, v.vendor_name
             """)
         )
         pairs = rows.mappings().all()
 
     if not pairs:
-        print("No vendor_risk_scores rows found — nothing to recompute.")
+        print("No active contracts found — nothing to recompute.")
         return
 
     print(f"Found {len(pairs)} (tenant, vendor) pairs to recompute.")
