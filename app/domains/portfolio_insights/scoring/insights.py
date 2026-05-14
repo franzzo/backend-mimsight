@@ -53,6 +53,7 @@ class VendorRiskScoreSnapshot:
     usage_factor: Decimal
     governance_factor: Decimal
     spend_pct: Decimal        # % of tenant total spend (0–100)
+    switching_difficulty: Decimal = Decimal("0")  # 0–100 vendor-level spend-weighted avg
 
 
 @dataclass
@@ -922,6 +923,66 @@ class StrategicLockinRenewalRiskRule:
         return results
 
 
+class NoEasyExitRenewalRule:
+    """Fires when a vendor with high switching difficulty is auto-renewing imminently.
+
+    The combination of auto-renewal + high switching difficulty + imminent deadline
+    is the 'no-easy-exit trap': the contract locks in automatically and exit after
+    renewal is structurally expensive. Procurement must act before notice deadline.
+    """
+    code = "RENEWAL_NO_EASY_EXIT"
+    insight_type = "RENEWAL"
+
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        notice_threshold = params.renewal_no_exit_notice_days
+        sd_threshold = Decimal(str(params.renewal_no_exit_switch_difficulty))
+
+        sw_map = {vs.vendor_id: vs.switching_difficulty for vs in ctx.risk_scores}
+
+        results = []
+        for r in ctx.renewals:
+            if not r.auto_renewal:
+                continue
+            sw = sw_map.get(r.vendor_id, Decimal("0"))
+            if sw < sd_threshold:
+                continue
+            days_ref = r.notice_deadline_days if r.notice_deadline_days is not None else r.days_to_expiry
+            if days_ref is None or days_ref > notice_threshold:
+                continue
+
+            confidence = min(Decimal("100"), Decimal("50") + sw / Decimal("2"))
+            if confidence < _MIN_CONFIDENCE:
+                continue
+
+            results.append(RulePrimitiveResult(
+                rule_code=self.code,
+                severity=_severity(confidence),
+                confidence=confidence,
+                vendor_ids=[r.vendor_id],
+                subscription_ids=[r.subscription_id],
+                metric_json={
+                    "switching_difficulty": float(sw),
+                    "days_to_expiry": r.days_to_expiry,
+                    "notice_deadline_days": r.notice_deadline_days,
+                    "annual_cost": float(r.annual_cost),
+                },
+                message=(
+                    f"Auto-renewal trap: {r.vendor_name} auto-renews in "
+                    f"{days_ref} days — switching difficulty {sw:.0f}/100 means exit "
+                    f"is structurally expensive after renewal."
+                ),
+                suggested_action=(
+                    "Act before notice deadline: renegotiate terms, cap escalation, "
+                    "or initiate exit planning. Do NOT let this renew on standard terms."
+                ),
+            ))
+        return results
+
+
 class LowUsageHighEmbeddednessRule:
     """Flags subscriptions that are underutilised yet highly embedded — potential zombie spend."""
     code = "USAGE_LOW_UTILISATION_HIGH_EMBED"
@@ -1244,6 +1305,7 @@ _ALL_RULES: list[Rule] = [
     AutoRenewalNoticeMissedRule(),
     CriticalRenewal90DaysRule(),
     StrategicLockinRenewalRiskRule(),
+    NoEasyExitRenewalRule(),
     SingleVendorOverexposureRule(),
     SegmentConcentrationRule(),
     AboveMarketPricingRule(),

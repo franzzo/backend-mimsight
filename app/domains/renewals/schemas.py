@@ -146,6 +146,13 @@ class RiskScoreRead(ReadBaseModel):
     vendor_final_risk_score: Decimal | None = Field(
         None, description="0–100 composite vendor risk score"
     )
+    vendor_switching_difficulty: Decimal | None = Field(
+        None, description="0–100 vendor switching difficulty (spend-weighted avg across products)"
+    )
+    no_easy_exit: bool = Field(
+        False,
+        description="True when switching_difficulty ≥ 75 AND auto-renewal active AND notice/expiry ≤ 60 days",
+    )
 
 
 # ─── Upcoming Contracts ─────────────────────────────────────────────────────

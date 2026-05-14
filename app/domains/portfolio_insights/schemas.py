@@ -36,6 +36,8 @@ class InsightRuleParams(BaseModel):
     renewal_critical_days: int = 90
     renewal_strategic_lockin_days: int = 90
     renewal_cluster_window_days: int = 30
+    renewal_no_exit_switch_difficulty: int = 75   # switching_difficulty floor for no-easy-exit rule
+    renewal_no_exit_notice_days: int = 60         # notice/expiry days ceiling for the rule to fire
     concentration_single_vendor_pct: Decimal = Decimal("30")
     concentration_segment_threshold: Decimal = Decimal("55")
     pricing_above_market_pct: Decimal = Decimal("10")

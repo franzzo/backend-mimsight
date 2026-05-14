@@ -681,6 +681,13 @@ async def compute_risk_scores(
                 vendor_business_criticality=vendor_risk.business_criticality if vendor_risk else None,
                 vendor_embeddedness_rollup=vendor_risk.embeddedness_rollup if vendor_risk else None,
                 vendor_final_risk_score=vendor_risk.final_score if vendor_risk else None,
+                vendor_switching_difficulty=vendor_risk.switching_difficulty if vendor_risk else None,
+                no_easy_exit=(
+                    vendor_risk is not None
+                    and vendor_risk.switching_difficulty >= Decimal("75")
+                    and contract.auto_renewal
+                    and days_remaining <= 60
+                ),
             )
         )
 
