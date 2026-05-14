@@ -113,8 +113,16 @@ async def load_product_coverage(
 
         await session.flush()
 
-        # After soft-deleting, treat all rows as inserts
+        # After soft-deleting, insert all rows — deduplicate within-batch so
+        # a CSV with the same product-coverage pair twice doesn't re-introduce
+        # duplicates even though the DB unique index would catch it anyway.
+        seen_in_batch: set[tuple[UUID, UUID]] = set()
         for row in rows:
+            batch_key = (row.product_id, row.item_id)
+            if batch_key in seen_in_batch:
+                coverages_skipped += 1
+                continue
+            seen_in_batch.add(batch_key)
             _insert_coverage(session, row, user_id)
             coverages_created += 1
 

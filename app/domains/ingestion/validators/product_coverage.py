@@ -300,6 +300,10 @@ async def validate_product_coverage_rows(
 
     validated_rows: list[ValidatedProductCoverageRow] = []
     errors: list[dict] = []
+    # Within-batch deduplication: tracks (product_id, item_id) pairs already seen
+    # in this CSV. The existing_*_cache only reflects rows already in the DB;
+    # it cannot detect a second occurrence of the same pair within the same upload.
+    seen_in_batch: set[tuple[UUID, UUID]] = set()
 
     for idx, row in enumerate(rows):
         row_number = idx + 1
@@ -310,6 +314,20 @@ async def validate_product_coverage_rows(
             errors,
         )
         if result is not None:
-            validated_rows.append(result)
+            batch_key = (result.product_id, result.item_id)
+            if batch_key in seen_in_batch:
+                _add_error(
+                    errors, row_number, "item_name", "DUPLICATE_IN_BATCH",
+                    "Each product-coverage combination must appear at most once per upload",
+                    result.item_name,
+                    (
+                        f"Duplicate row: '{result.item_name}' ({result.coverage_type}) "
+                        f"already appears earlier in this upload for '{result.product_name}'. "
+                        "Remove the duplicate row and re-upload."
+                    ),
+                )
+            else:
+                seen_in_batch.add(batch_key)
+                validated_rows.append(result)
 
     return validated_rows, errors
