@@ -69,15 +69,16 @@ class VendorRiskScoreRead(ReadBaseModel):
     pricing_factor: Decimal
     usage_factor: Decimal
     governance_factor: Decimal
-    final_score: Decimal          # 0–100 composite
-    risk_level: RiskLevel         # HIGH | MODERATE | LOW
-    business_criticality: Decimal # 0–100 from taxonomy_criticalities.numeric_value
-    switching_difficulty: Decimal # 0–100 computed from embeddedness + dependency data
-    embeddedness_rollup: Decimal  # 0–12 weighted product embeddedness
-    quadrant: Quadrant            # STRATEGIC_LOCKIN | REPLACEABLE_CRITICAL | etc.
+    final_score: Decimal           # 0–100 composite
+    risk_level: RiskLevel          # HIGH | MODERATE | LOW
+    business_criticality: Decimal  # 0–100 from taxonomy_criticalities.numeric_value
+    switching_difficulty: Decimal  # 0–100 spend-weighted avg across products (primary metric)
+    switching_difficulty_max: Decimal  # 0–100 worst single product (compliance gate)
+    embeddedness_rollup: Decimal   # 0–12 weighted product embeddedness
+    quadrant: Quadrant             # STRATEGIC_LOCKIN | REPLACEABLE_CRITICAL | etc.
     tenant_spend: Decimal
     currency_code: str
-    spend_share_pct: Decimal      # % of tenant total
+    spend_share_pct: Decimal       # % of tenant total
 
 
 # ─── Component 1: Top Vendor Concentration ────────────────────────────────────
@@ -174,10 +175,11 @@ class VendorEmbeddednessRollup(ApiResponseModel):
 class DependencyMatrixBubble(ApiResponseModel):
     vendor_id: UUID
     vendor_name: str
-    x_switching_difficulty: Decimal  # 0-100
-    y_business_criticality: Decimal  # 0-100
-    spend: Decimal                   # bubble size
-    risk_score: Decimal              # bubble color
+    x_switching_difficulty: Decimal      # 0-100 spend-weighted avg (primary axis)
+    x_switching_difficulty_max: Decimal  # 0-100 worst product (compliance flag)
+    y_business_criticality: Decimal      # 0-100
+    spend: Decimal                       # bubble size
+    risk_score: Decimal                  # bubble color
     risk_level: RiskLevel
     quadrant: Quadrant
 
@@ -186,6 +188,43 @@ class DependencyMatrixResponse(ApiResponseModel):
     criticality_cutoff: Decimal  # mid-axis from tenant config
     switching_cutoff: Decimal
     currency_code: str
+
+
+# ─── Component 4b: Switching Difficulty Breakdown (3-level drilldown) ─────────
+
+class SubscriptionSwitchingScoreRead(ReadBaseModel):
+    """Per-contract switching difficulty score — raw OCC/FFIEC activity-level record."""
+    score_id: UUID
+    subscription_id: UUID
+    switching_difficulty: Decimal
+    embed_score: Decimal       # 0–12 embeddedness input
+    product_spend: Decimal
+    max_days: int              # longest switchover dependency
+    total_cost: Decimal        # sum of switchover cost estimates
+    no_alt_count: int          # dependencies with no alternative subscription
+    total_deps: int
+    has_regulatory: bool
+    computed_at: datetime
+
+class ProductSwitchingScoreRead(ApiResponseModel):
+    """Per-product switching difficulty — spend-weighted avg + worst-case max."""
+    product_id: UUID
+    vendor_id: UUID
+    product_name: str
+    switching_difficulty_avg: Decimal  # spend-weighted avg of subscriptions (primary)
+    switching_difficulty_max: Decimal  # worst subscription (compliance gate)
+    subscription_count: int
+    total_spend: Decimal
+    computed_at: datetime
+    subscriptions: list[SubscriptionSwitchingScoreRead]
+
+class VendorSwitchingBreakdownResponse(ApiResponseModel):
+    """Full switching difficulty breakdown for one vendor across all 3 levels."""
+    vendor_id: UUID
+    vendor_name: str
+    switching_difficulty_avg: Decimal  # = vendor_risk_scores.switching_difficulty
+    switching_difficulty_max: Decimal  # = vendor_risk_scores.switching_difficulty_max
+    products: list[ProductSwitchingScoreRead]
 
 
 # ─── Component 5: Cluster Analysis ────────────────────────────────────────────

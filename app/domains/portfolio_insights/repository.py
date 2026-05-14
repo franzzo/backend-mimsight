@@ -8,6 +8,7 @@ Every upsert_* function MUST re-select the row after session.flush() so that
 lazy="selectin" relationships load within the async greenlet before serialization.
 """
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -34,7 +35,9 @@ from app.domains.tenants.models import UserAccount  # noqa: F401
 from app.domains.portfolio_insights.models import (
     ActionableInsight,
     ProductEmbeddednessRating,
+    ProductSwitchingScore,
     ScoringPreset,
+    SubscriptionSwitchingScore,
     TenantCriticalityWeightOverride,
     TenantEmbeddednessSubscriptionOverride,
     TenantEmbeddednessWeightOverride,
@@ -210,7 +213,8 @@ class VendorRiskRecomputeData:
     """All inputs needed to recompute a vendor's risk score for one tenant."""
     vendor_id: UUID
     vendor_name: str
-    switching_difficulty_score: Decimal   # 0–100 computed from operational dependency data
+    switching_difficulty_score: Decimal      # 0–100 spend-weighted avg (primary metric)
+    switching_difficulty_max_score: Decimal  # 0–100 worst product (compliance gate)
     primary_segment: str | None
 
     # Spend
@@ -371,82 +375,127 @@ def _score_one_product(
     return max(score, Decimal("75")) if has_regulatory else score
 
 
-async def compute_switching_difficulty_score(
+async def compute_and_persist_switching_scores(
     session: AsyncSession,
     tenant_id: UUID,
+    vendor_id: UUID,
     sub_ids_pg: str,
     sw_weights: SwitchingDifficultyWeights,
-) -> Decimal:
-    """Compute switching difficulty score (0–100) at product level, MAX-rolled to vendor.
+) -> tuple[Decimal, Decimal]:
+    """Compute and persist switching difficulty scores at all 3 levels.
 
-    For each product the tenant subscribes to through this vendor:
-      - embed_score  from tenant_subscription_embeddedness (0–12)
-      - dependency aggregates from subscription_dependencies
-    Apply the additive formula via _score_one_product using tenant-resolved sw_weights,
-    then return the vendor MAX.  The vendor is as hard to exit as its single
-    hardest-to-exit product.  Falls back to 50 when no product data exists.
+    Industry-standard approach (Kraljic Matrix + OCC/FFIEC):
+      1. Score each subscription/contract individually → upsert subscription_switching_scores
+      2. Group by product → spend-weighted avg + max → upsert product_switching_scores
+      3. Group across products → spend-weighted avg + max → return (vendor_avg, vendor_max)
+
+    vendor_avg is the primary metric (spend-weighted, surfaces actual portfolio exposure).
+    vendor_max is the compliance gate (worst product — used alongside avg in vendor_risk_scores).
+    Falls back to (50, 50) when no subscription data exists.
     """
     rows = await session.execute(
         text("""
-            WITH sub_spend AS (
-                SELECT
-                    s.product_id,
-                    SUM(s.annual_cost)                              AS product_spend,
-                    COALESCE(MAX(tse.embeddedness_score), 0)        AS embed_score
-                FROM subscriptions s
-                LEFT JOIN tenant_subscription_embeddedness tse
-                    ON tse.subscription_id = s.subscription_id
-                   AND tse.tenant_id = CAST(:tid AS uuid)
-                   AND tse.deleted_at IS NULL
-                WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
-                GROUP BY s.product_id
-            ),
-            sub_deps AS (
-                SELECT
-                    s.product_id,
-                    COALESCE(MAX(sd.switchover_time_days), 0)       AS max_days,
-                    COALESCE(SUM(sd.switchover_cost_estimate), 0)   AS total_cost,
-                    COUNT(sd.dependency_id)
-                        FILTER (WHERE sd.alternative_subscription_id IS NULL)
-                                                                    AS no_alt_count,
-                    COUNT(sd.dependency_id)                         AS total_deps,
-                    BOOL_OR(sd.regulatory_reference IS NOT NULL)    AS has_regulatory
-                FROM subscriptions s
-                LEFT JOIN subscription_dependencies sd
-                    ON sd.subscription_id = s.subscription_id
-                   AND sd.tenant_id = CAST(:tid AS uuid)
-                   AND sd.deleted_at IS NULL
-                WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
-                GROUP BY s.product_id
-            )
             SELECT
-                ss.embed_score,
-                ss.product_spend,
-                sd.max_days,
-                sd.total_cost,
-                sd.no_alt_count,
-                sd.total_deps,
-                sd.has_regulatory
-            FROM sub_spend ss
-            JOIN sub_deps sd ON sd.product_id = ss.product_id
+                s.subscription_id,
+                s.product_id,
+                vp.product_name,
+                s.vendor_id,
+                s.annual_cost                                       AS product_spend,
+                COALESCE(tse.embeddedness_score, 0)                 AS embed_score,
+                COALESCE(MAX(sd.switchover_time_days), 0)           AS max_days,
+                COALESCE(SUM(sd.switchover_cost_estimate), 0)       AS total_cost,
+                COUNT(sd.dependency_id)
+                    FILTER (WHERE sd.alternative_subscription_id IS NULL)
+                                                                    AS no_alt_count,
+                COUNT(sd.dependency_id)                             AS total_deps,
+                BOOL_OR(sd.regulatory_reference IS NOT NULL)        AS has_regulatory
+            FROM subscriptions s
+            JOIN vendor_products vp ON vp.product_id = s.product_id
+            LEFT JOIN tenant_subscription_embeddedness tse
+                ON tse.subscription_id = s.subscription_id
+               AND tse.tenant_id = CAST(:tid AS uuid)
+               AND tse.deleted_at IS NULL
+            LEFT JOIN subscription_dependencies sd
+                ON sd.subscription_id = s.subscription_id
+               AND sd.tenant_id = CAST(:tid AS uuid)
+               AND sd.deleted_at IS NULL
+            WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
+            GROUP BY
+                s.subscription_id, s.product_id, vp.product_name,
+                s.vendor_id, s.annual_cost, tse.embeddedness_score
         """).bindparams(sub_ids=sub_ids_pg, tid=str(tenant_id))
     )
-    products = rows.mappings().all()
-    if not products:
-        return Decimal("50")
-    return max(
-        _score_one_product(
-            embed_score=Decimal(str(p["embed_score"])),
-            product_spend=Decimal(str(p["product_spend"])),
-            max_days=int(p["max_days"] or 0),
-            total_cost=Decimal(str(p["total_cost"])),
-            no_alt_count=int(p["no_alt_count"] or 0),
-            total_deps=int(p["total_deps"] or 0),
-            has_regulatory=bool(p["has_regulatory"]),
+    subs = rows.mappings().all()
+    if not subs:
+        return Decimal("50"), Decimal("50")
+
+    now = datetime.now(timezone.utc)
+
+    # ── Step 1: score + persist each subscription ─────────────────────────────
+    # product_id → list of (score, spend) for rollup
+    product_buckets: dict[str, list[tuple[Decimal, Decimal, str]]] = defaultdict(list)
+
+    for sub in subs:
+        sub_score = _score_one_product(
+            embed_score=Decimal(str(sub["embed_score"])),
+            product_spend=Decimal(str(sub["product_spend"])),
+            max_days=int(sub["max_days"] or 0),
+            total_cost=Decimal(str(sub["total_cost"])),
+            no_alt_count=int(sub["no_alt_count"] or 0),
+            total_deps=int(sub["total_deps"] or 0),
+            has_regulatory=bool(sub["has_regulatory"]),
             sw_weights=sw_weights,
         )
-        for p in products
-    )
+        sub_row = SubscriptionSwitchingScore(
+            tenant_id=tenant_id,
+            subscription_id=UUID(str(sub["subscription_id"])),
+            switching_difficulty=sub_score,
+            embed_score=Decimal(str(sub["embed_score"])),
+            product_spend=Decimal(str(sub["product_spend"])),
+            max_days=int(sub["max_days"] or 0),
+            total_cost=Decimal(str(sub["total_cost"])),
+            no_alt_count=int(sub["no_alt_count"] or 0),
+            total_deps=int(sub["total_deps"] or 0),
+            has_regulatory=bool(sub["has_regulatory"]),
+            computed_at=now,
+        )
+        await upsert_subscription_switching_score(session, sub_row)
+        product_buckets[str(sub["product_id"])].append(
+            (sub_score, Decimal(str(sub["product_spend"])), str(sub["product_name"]))
+        )
+
+    # ── Step 2: compute + persist product-level scores ────────────────────────
+    # vendor level buckets: product_avg → list of (avg, total_spend) for vendor rollup
+    vendor_buckets: list[tuple[Decimal, Decimal]] = []
+
+    for product_id_str, entries in product_buckets.items():
+        total_spend = sum(e[1] for e in entries)
+        product_name = entries[0][2]
+        spend_base = total_spend if total_spend > 0 else Decimal("1")
+        product_avg = sum(score * spend / spend_base for score, spend, _ in entries)
+        product_max = max(score for score, _, _ in entries)
+
+        prod_row = ProductSwitchingScore(
+            tenant_id=tenant_id,
+            product_id=UUID(product_id_str),
+            vendor_id=vendor_id,
+            product_name=product_name,
+            switching_difficulty_avg=product_avg.quantize(Decimal("0.01")),
+            switching_difficulty_max=product_max.quantize(Decimal("0.01")),
+            subscription_count=len(entries),
+            total_spend=total_spend,
+            computed_at=now,
+        )
+        await upsert_product_switching_score(session, prod_row)
+        vendor_buckets.append((product_avg, total_spend))
+
+    # ── Step 3: compute vendor-level rollup ───────────────────────────────────
+    vendor_total_spend = sum(spend for _, spend in vendor_buckets)
+    vendor_base = vendor_total_spend if vendor_total_spend > 0 else Decimal("1")
+    vendor_avg = sum(avg * spend / vendor_base for avg, spend in vendor_buckets)
+    vendor_max = max(avg for avg, _ in vendor_buckets)
+
+    return vendor_avg.quantize(Decimal("0.01")), vendor_max.quantize(Decimal("0.01"))
 
 
 # ─── Writes ──────────────────────────────────────────────────────────────────
@@ -483,6 +532,7 @@ async def upsert_vendor_risk_score(
         existing.risk_level = score.risk_level
         existing.business_criticality = score.business_criticality
         existing.switching_difficulty = score.switching_difficulty
+        existing.switching_difficulty_max = score.switching_difficulty_max
         existing.embeddedness_rollup = score.embeddedness_rollup
         existing.quadrant = score.quadrant
         existing.tenant_spend = score.tenant_spend
@@ -502,6 +552,117 @@ async def upsert_vendor_risk_score(
         select(VendorRiskScore).where(VendorRiskScore.score_id == target_id),
     )
     return result.scalar_one()
+
+
+async def upsert_subscription_switching_score(
+    session: AsyncSession, row: SubscriptionSwitchingScore,
+) -> SubscriptionSwitchingScore:
+    """Upsert a subscription-level switching difficulty score row (§18.1)."""
+    existing_result = await session.execute(
+        select(SubscriptionSwitchingScore).where(
+            SubscriptionSwitchingScore.tenant_id == row.tenant_id,
+            SubscriptionSwitchingScore.subscription_id == row.subscription_id,
+            SubscriptionSwitchingScore.deleted_at.is_(None),
+        )
+    )
+    existing = existing_result.scalar_one_or_none()
+
+    if existing is not None:
+        existing.switching_difficulty = row.switching_difficulty
+        existing.embed_score = row.embed_score
+        existing.product_spend = row.product_spend
+        existing.max_days = row.max_days
+        existing.total_cost = row.total_cost
+        existing.no_alt_count = row.no_alt_count
+        existing.total_deps = row.total_deps
+        existing.has_regulatory = row.has_regulatory
+        existing.computed_at = row.computed_at
+        await session.flush()
+        target_id = existing.score_id
+    else:
+        session.add(row)
+        await session.flush()
+        target_id = row.score_id
+
+    result = await session.execute(
+        select(SubscriptionSwitchingScore).where(
+            SubscriptionSwitchingScore.score_id == target_id,
+        ),
+    )
+    return result.scalar_one()
+
+
+async def upsert_product_switching_score(
+    session: AsyncSession, row: ProductSwitchingScore,
+) -> ProductSwitchingScore:
+    """Upsert a product-level switching difficulty score row (§18.1)."""
+    existing_result = await session.execute(
+        select(ProductSwitchingScore).where(
+            ProductSwitchingScore.tenant_id == row.tenant_id,
+            ProductSwitchingScore.product_id == row.product_id,
+            ProductSwitchingScore.deleted_at.is_(None),
+        )
+    )
+    existing = existing_result.scalar_one_or_none()
+
+    if existing is not None:
+        existing.vendor_id = row.vendor_id
+        existing.product_name = row.product_name
+        existing.switching_difficulty_avg = row.switching_difficulty_avg
+        existing.switching_difficulty_max = row.switching_difficulty_max
+        existing.subscription_count = row.subscription_count
+        existing.total_spend = row.total_spend
+        existing.computed_at = row.computed_at
+        await session.flush()
+        target_id = existing.score_id
+    else:
+        session.add(row)
+        await session.flush()
+        target_id = row.score_id
+
+    result = await session.execute(
+        select(ProductSwitchingScore).where(
+            ProductSwitchingScore.score_id == target_id,
+        ),
+    )
+    return result.scalar_one()
+
+
+async def get_product_switching_scores(
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_id: UUID,
+) -> list[ProductSwitchingScore]:
+    """Return active product-level switching scores for a vendor."""
+    result = await session.execute(
+        select(ProductSwitchingScore).where(
+            ProductSwitchingScore.tenant_id == tenant_id,
+            ProductSwitchingScore.vendor_id == vendor_id,
+            ProductSwitchingScore.deleted_at.is_(None),
+        )
+    )
+    return list(result.scalars().all())
+
+
+async def get_subscription_switching_scores_for_product(
+    session: AsyncSession,
+    tenant_id: UUID,
+    product_id: UUID,
+) -> list[SubscriptionSwitchingScore]:
+    """Return active subscription-level switching scores for a product."""
+    result = await session.execute(
+        select(SubscriptionSwitchingScore).where(
+            SubscriptionSwitchingScore.tenant_id == tenant_id,
+            SubscriptionSwitchingScore.deleted_at.is_(None),
+        ).join(
+            Subscription,
+            Subscription.subscription_id == SubscriptionSwitchingScore.subscription_id,
+        ).where(
+            Subscription.product_id == product_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    return list(result.scalars().all())
 
 
 async def upsert_subscription_embeddedness(
@@ -1660,10 +1821,11 @@ async def get_vendor_risk_recompute_data(
     max_crit = crit_row.scalar_one()
     max_criticality_score = Decimal(str(max_crit)) if max_crit is not None else Decimal("50")
 
-    # ── Switching difficulty — computed from real operational data (Phase 2b) ──
-    switching_score = await compute_switching_difficulty_score(
+    # ── Switching difficulty — 3-level persist + vendor-level rollup ──────────
+    sw_avg, sw_max = await compute_and_persist_switching_scores(
         session,
         tenant_id=tenant_id,
+        vendor_id=vendor_id,
         sub_ids_pg=sub_ids_pg,
         sw_weights=sw_weights,
     )
@@ -1671,7 +1833,8 @@ async def get_vendor_risk_recompute_data(
     return VendorRiskRecomputeData(
         vendor_id=UUID(str(vendor["vendor_id"])),
         vendor_name=str(vendor["vendor_name"]),
-        switching_difficulty_score=switching_score,
+        switching_difficulty_score=sw_avg,
+        switching_difficulty_max_score=sw_max,
         primary_segment=vendor["primary_segment"],
         tenant_total_spend=tenant_total,
         vendor_total_spend=vendor_spend,

@@ -7,7 +7,8 @@ Tables:
     - TenantScoringConfig, TenantScoringConfigHistory,
       TenantSubscriptionEmbeddedness, TenantEmbeddednessSubscriptionOverride,
       TenantEmbeddednessWeightOverride, TenantCriticalityWeightOverride,
-      VendorRiskScore, ActionableInsight
+      VendorRiskScore, ActionableInsight,
+      SubscriptionSwitchingScore, ProductSwitchingScore
 """
 
 import uuid
@@ -290,6 +291,7 @@ class VendorRiskScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
     risk_level: Mapped[str] = mapped_column(String(20), nullable=False)
     business_criticality: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     switching_difficulty: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    switching_difficulty_max: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     embeddedness_rollup: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     quadrant: Mapped[str] = mapped_column(String(40), nullable=False)
     tenant_spend: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
@@ -476,3 +478,60 @@ class ActionableInsight(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
     )
     dismissed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ─── Tenant-scope: SubscriptionSwitchingScore ─────────────────────────────────
+
+class SubscriptionSwitchingScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """Per-contract switching difficulty score. Raw output of _score_one_product().
+
+    Stored at subscription granularity so analysts can audit why a product or vendor
+    scores high — satisfying OCC/FFIEC activity-level third-party risk requirements.
+    """
+    __tablename__ = "subscription_switching_scores"
+
+    score_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("subscriptions.subscription_id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    switching_difficulty: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    embed_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    product_spend: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
+    max_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_cost: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
+    no_alt_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_deps: Mapped[int] = mapped_column(Integer, nullable=False)
+    has_regulatory: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow,
+    )
+
+
+# ─── Tenant-scope: ProductSwitchingScore ──────────────────────────────────────
+
+class ProductSwitchingScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base):
+    """Per-product switching difficulty score (Kraljic Matrix product-level view).
+
+    switching_difficulty_avg — spend-weighted avg across this product's subscriptions (primary metric)
+    switching_difficulty_max — worst subscription score (compliance gate: any contract unexitable?)
+    """
+    __tablename__ = "product_switching_scores"
+
+    score_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendor_products.product_id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    vendor_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vendors.vendor_id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    product_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    switching_difficulty_avg: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    switching_difficulty_max: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    subscription_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_spend: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow,
+    )

@@ -49,6 +49,7 @@ from app.domains.portfolio_insights.schemas import (
     ProductEmbeddednessDriver,
     ProductEmbeddednessRatingCreate,
     ProductEmbeddednessRatingRead,
+    ProductSwitchingScoreRead,
     RiskBandCount,
     RiskDistributionDetailResponse,
     RiskDistributionResponse,
@@ -59,6 +60,7 @@ from app.domains.portfolio_insights.schemas import (
     SubscriptionEmbeddednessOverrideRead,
     SubscriptionEmbeddednessRead,
     SubscriptionEmbeddednessUpdate,
+    SubscriptionSwitchingScoreRead,
     TenantCriticalityWeightOverrideCreate,
     TenantCriticalityWeightOverrideRead,
     TenantCriticalityWeightOverrideUpdate,
@@ -69,6 +71,7 @@ from app.domains.portfolio_insights.schemas import (
     TenantScoringConfigUpdate,
     VendorConcentrationItem,
     VendorEmbeddednessRollup,
+    VendorSwitchingBreakdownResponse,
 )
 from app.domains.portfolio_insights.scoring.concentration import classify_concentration
 from app.domains.portfolio_insights.scoring.embeddedness import (
@@ -346,6 +349,7 @@ async def get_dependency_matrix(
             vendor_id=s.vendor_id,
             vendor_name=s.vendor_name,
             x_switching_difficulty=s.switching_difficulty,
+            x_switching_difficulty_max=s.switching_difficulty_max,
             y_business_criticality=s.business_criticality,
             spend=s.tenant_spend,
             risk_score=s.final_score,
@@ -360,6 +364,53 @@ async def get_dependency_matrix(
         criticality_cutoff=weights_cfg.criticality_cutoff,
         switching_cutoff=weights_cfg.switching_cutoff,
         currency_code=tenant.reporting_currency,
+    )
+
+
+async def get_vendor_switching_breakdown(
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_id: UUID,
+) -> VendorSwitchingBreakdownResponse:
+    """Return 3-level switching difficulty breakdown for one vendor.
+
+    Product scores are pre-computed by recompute_vendor_risk; this reads and
+    assembles them. Raises EntityNotFound if vendor has no risk score yet.
+    """
+    vendor_score = await repository.get_vendor_risk_score_by_vendor(session, tenant_id, vendor_id)
+    if vendor_score is None:
+        raise EntityNotFound(f"No risk score found for vendor {vendor_id}")
+
+    product_rows = await repository.get_product_switching_scores(session, tenant_id, vendor_id)
+
+    products: list[ProductSwitchingScoreRead] = []
+    for prod in product_rows:
+        sub_rows = await repository.get_subscription_switching_scores_for_product(
+            session, tenant_id, prod.product_id
+        )
+        products.append(
+            ProductSwitchingScoreRead(
+                product_id=prod.product_id,
+                vendor_id=prod.vendor_id,
+                product_name=prod.product_name,
+                switching_difficulty_avg=prod.switching_difficulty_avg,
+                switching_difficulty_max=prod.switching_difficulty_max,
+                subscription_count=prod.subscription_count,
+                total_spend=prod.total_spend,
+                computed_at=prod.computed_at,
+                subscriptions=[
+                    SubscriptionSwitchingScoreRead.model_validate(sub)
+                    for sub in sub_rows
+                ],
+            )
+        )
+
+    return VendorSwitchingBreakdownResponse(
+        vendor_id=vendor_score.vendor_id,
+        vendor_name=vendor_score.vendor_name,
+        switching_difficulty_avg=vendor_score.switching_difficulty,
+        switching_difficulty_max=vendor_score.switching_difficulty_max,
+        products=products,
     )
 
 
@@ -457,6 +508,7 @@ async def recompute_vendor_risk(
         risk_level=result.risk_level,
         business_criticality=data.max_criticality_score,
         switching_difficulty=data.switching_difficulty_score,
+        switching_difficulty_max=data.switching_difficulty_max_score,
         embeddedness_rollup=embeddedness_rollup_score,
         quadrant=quadrant,
         tenant_spend=data.vendor_total_spend,

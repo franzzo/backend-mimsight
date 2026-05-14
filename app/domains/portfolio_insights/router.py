@@ -59,6 +59,7 @@ from app.domains.portfolio_insights.schemas import (
     TenantScoringConfigRead,
     TenantScoringConfigUpdate,
     VendorEmbeddednessRollup,
+    VendorSwitchingBreakdownResponse,
 )
 from app.shared.schemas import MessageResponse
 
@@ -128,6 +129,21 @@ async def dependency_matrix(
         business_unit_id=business_unit_id,
         vendor_id=vendor_id,
         renewal_window_days=renewal_window_days,
+    )
+
+
+@router.get(
+    "/vendors/{vendor_id}/switching-breakdown",
+    response_model=VendorSwitchingBreakdownResponse,
+)
+async def vendor_switching_breakdown(
+    vendor_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+) -> VendorSwitchingBreakdownResponse:
+    """3-level switching difficulty breakdown: vendor → products → subscription contracts."""
+    return await service.get_vendor_switching_breakdown(
+        session, current_user.tenant_id, vendor_id,
     )
 
 
