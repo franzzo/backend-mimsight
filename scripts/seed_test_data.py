@@ -111,9 +111,10 @@ REQ_SCENARIO2  = _uid(24, 3)   # APPROVED scenario request (Bloomberg renegotiat
 REQ_CONTRACT   = _uid(24, 4)   # IN_PROGRESS contract renewal approval (Platts)
 
 # ── Scenario + playbooks ──────────────────────────────────────────────────────
-SCEN_PLATTS    = _uid(21, 1)
-SCEN_SPG_SEATS = _uid(21, 2)   # DRAFT — Reduce S&P Global seat count 20 → 15
-SCEN_BBG_RENEG = _uid(21, 3)   # APPROVED — Bloomberg renewal renegotiation
+SCEN_PLATTS       = _uid(21, 1)
+SCEN_SPG_SEATS    = _uid(21, 2)   # DRAFT — Reduce S&P Global seat count 20 → 15
+SCEN_BBG_RENEG    = _uid(21, 3)   # APPROVED — Bloomberg renewal renegotiation
+SCEN_WMAC_CONSOL  = _uid(21, 6)   # DRAFT — Wood Mackenzie → consolidate onto S&P Global (Domain 2 validation)
 PB_CONSOL   = _uid(26, 1)
 PB_RENEWAL  = _uid(26, 2)
 PB_COMPET   = _uid(26, 3)
@@ -439,7 +440,7 @@ def _seed_tenant_config(conn) -> None:
             renewal_window_days, notice_deadline_alert_days,
             alert_channel, alert_assignee_strategy,
             under_utilised_threshold_pct, dormant_threshold_months, usage_decline_alert_pct,
-            overlap_commodity_weight, overlap_geography_weight, overlap_datatype_weight,
+            overlap_commodity_weight, overlap_market_weight, overlap_datatype_weight,
             overlap_critical_threshold, overlap_high_threshold, overlap_medium_threshold,
             overlap_high_cost_threshold, overlap_critical_cost_threshold,
             risk_weight_value, risk_weight_urgency, risk_weight_notice,
@@ -1150,7 +1151,7 @@ def _seed_benchmark_aggregates(conn, products: dict) -> None:
                 median_annual_cost, median_per_seat_cost,
                 p25_per_seat_cost, p75_per_seat_cost,
                 avg_discount_from_list, avg_escalation_rate,
-                median_per_commodity_cost, median_per_geography_cost,
+                median_per_commodity_cost, median_per_market_cost,
                 common_contract_terms,
                 computed_at, created_at, updated_at
             ) VALUES (
@@ -1229,7 +1230,7 @@ def _seed_overlap_analyses(conn, products: dict) -> None:
             INSERT INTO overlap_analyses (
                 overlap_id, tenant_id, product_a_id, product_b_id,
                 subscription_a_id, subscription_b_id,
-                commodity_overlap_pct, geography_overlap_pct, datatype_overlap_pct,
+                commodity_overlap_pct, market_overlap_pct, datatype_overlap_pct,
                 composite_overlap_score, overlap_severity,
                 combined_annual_cost, potential_savings_low, potential_savings_high,
                 is_excluded, exclusion_reason, exclusion_reason_type,
@@ -1377,6 +1378,32 @@ def _seed_optimisation_scenarios(conn) -> None:
         ) ON CONFLICT DO NOTHING
     """))
 
+    # Scenario 5 — DRAFT: Wood Mackenzie → Consolidate onto S&P Global (CONSOLIDATE_VENDOR validation)
+    # Wood Mackenzie switching_difficulty = 72.73 → 20% multiplier → $44k switching cost
+    # Year 1 net = $220k savings − $44k switching cost = $176k (validates Domain 2 signal)
+    conn.execute(text(f"""
+        INSERT INTO optimisation_scenarios (
+            scenario_id, tenant_id, scenario_name, scenario_description,
+            scenario_status, scenario_type, created_by,
+            current_annual_cost, projected_annual_cost, estimated_annual_savings,
+            savings_confidence, implementation_risk, implementation_notes,
+            currency_code, created_at, updated_at
+        ) VALUES (
+            '{SCEN_WMAC_CONSOL}', '{T}',
+            'Wood Mackenzie → Consolidate onto S&P Global Market Intelligence',
+            'S&P Global MI now covers 75%+ of Wood Mackenzie strategic planning use cases at lower cost. '
+            'Consolidating eliminates $220K/year Wood Mackenzie spend. '
+            'One-time migration includes model rebuild and 90-day parallel run. '
+            'Wood Mackenzie switching difficulty is HIGH (72.7/100) — budget $44K for transition.',
+            'DRAFT', 'VENDOR_CONSOLIDATION', '{DAVID}',
+            220000, 0, 220000,
+            'ESTIMATED', 'HIGH',
+            'Asset valuation team must rebuild price deck models in S&P Global before cutover. '
+            '90-day parallel run recommended. Confirm S&P Global covers APAC LNG pricing.',
+            'USD', NOW(), NOW()
+        ) ON CONFLICT DO NOTHING
+    """))
+
     # Scenario 3 — APPROVED: Bloomberg renewal renegotiation
     conn.execute(text(f"""
         INSERT INTO optimisation_scenarios (
@@ -1452,6 +1479,27 @@ def _seed_scenario_actions(conn) -> None:
                 NOW(), NOW()
             ) ON CONFLICT DO NOTHING
         """), {"atype": atype, "notes": notes, "currency": currency, "status": status})
+
+    # CONSOLIDATE_VENDOR action — Wood Mackenzie → S&P Global
+    # target_vendor_id resolved via subquery (vendor IDs come from ingestion, not hardcoded)
+    # switching_difficulty = 72.73 → 20% multiplier → $44k one-time cost → Year 1 net = $176k
+    conn.execute(text(f"""
+        INSERT INTO scenario_actions (
+            action_id, tenant_id, scenario_id, action_type, subscription_id,
+            current_cost, proposed_cost, savings_amount,
+            target_vendor_id,
+            action_notes, action_status, currency_code,
+            created_at, updated_at
+        ) VALUES (
+            '{_uid(26, 6)}', '{T}', '{SCEN_WMAC_CONSOL}', 'CONSOLIDATE_VENDOR', '{SUB_WMAC}',
+            220000, 0, 220000,
+            (SELECT vendor_id FROM vendors WHERE vendor_name = 'S&P Global' AND deleted_at IS NULL LIMIT 1),
+            'Exit Wood Mackenzie Lens — consolidate strategic planning onto S&P Global MI. '
+            '90-day parallel run required. Asset valuation price deck rebuild estimated 6 weeks.',
+            'PENDING', 'USD',
+            NOW(), NOW()
+        ) ON CONFLICT DO NOTHING
+    """))
 
 
 def _seed_negotiation_playbooks(conn) -> None:
