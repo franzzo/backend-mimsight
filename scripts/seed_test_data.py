@@ -554,8 +554,8 @@ def _seed_contracts(conn, vendors: dict) -> None:
     rows = [
         # (cid, vname, ref, status, start, end, acv, total, currency, payment_freq,
         #  auto_renew, arm_months, notice_days, notice_deadline, owner_id)
-        (CTR_BBG,    "Bloomberg",      "GETC-BBG-2023",   "ACTIVE",    "2023-01-01", "2026-12-31",
-         450000, 1350000, "USD", "ANNUAL",    False, None, 90, None,       DAVID),
+        (CTR_BBG,    "Bloomberg",      "GETC-BBG-2023",   "EXPIRING",  "2023-01-01", "2026-06-30",
+         450000, 1350000, "USD", "ANNUAL",    True,  12,   90, "2026-04-01", DAVID),
         (CTR_SPG,    "S&P Global",     "GETC-SPG-2024",   "ACTIVE",    "2024-01-01", "2026-12-31",
          280000, 560000,  "USD", "ANNUAL",    False, None, 60, None,       EMILY),
         (CTR_PLATTS, "Platts",         "GETC-PLT-2023",   "EXPIRING",  "2023-06-01", "2026-08-01",
@@ -679,9 +679,9 @@ def _seed_subscriptions(conn, products: dict) -> None:
         # (sub_id, ctr_id, prod_key, bu_id, status, seats, actual_users, acv, currency, method, per_seat, start_date, end_date)
         # start_date / end_date must sit within the parent contract's span.
         (SUB_BBG_TERM,   CTR_BBG,    "Bloomberg/Bloomberg Terminal",
-         BU_ENERGY,   "ACTIVE",         15, 13, 300000, "USD", "DIRECT",    20000.00, "2024-01-01", "2026-12-31"),
+         BU_ENERGY,   "ACTIVE",         15, 13, 300000, "USD", "DIRECT",    20000.00, "2024-01-01", "2026-06-30"),
         (SUB_BBG_DATA,   CTR_BBG,    "Bloomberg/Bloomberg Data License",
-         BU_FIN_REP,  "ACTIVE",         None, None, 150000, "USD", "SHARED", None,     "2024-01-01", "2026-12-31"),
+         BU_FIN_REP,  "ACTIVE",         None, None, 150000, "USD", "SHARED", None,     "2024-01-01", "2026-06-30"),
         (SUB_SPG,        CTR_SPG,    "S&P Global/S&P Global Market Intelligence",
          BU_COMMODITIES, "ACTIVE",   20, 17, 280000, "USD", "DIRECT",  14000.00,       "2024-01-01", "2026-12-31"),
         (SUB_PLATTS_OIL, CTR_PLATTS, "Platts/Platts Oil Price Assessment",
@@ -969,9 +969,9 @@ def _seed_renewal_milestones(conn) -> None:
     rows = [
         # (mid, ctr_id, mtype, mdate, window_days, alert_status, assigned_to, risk_level)
         # Bloomberg — expiring Dec 2026
-        (_uid(13, 1), CTR_BBG, "RENEWAL_WINDOW", "2026-10-02", 90,  "PENDING",     DAVID, "MEDIUM"),
-        (_uid(13, 2), CTR_BBG, "RENEWAL_WINDOW", "2026-11-01", 60,  "PENDING",     DAVID, "HIGH"),
-        (_uid(13, 3), CTR_BBG, "CONTRACT_EXPIRY","2026-12-31", None,"PENDING",     DAVID, "HIGH"),
+        (_uid(13, 1), CTR_BBG, "RENEWAL_WINDOW", "2026-04-01", 90,  "ACTIONED",    DAVID, "HIGH"),
+        (_uid(13, 2), CTR_BBG, "RENEWAL_WINDOW", "2026-05-01", 60,  "SENT",        DAVID, "HIGH"),
+        (_uid(13, 3), CTR_BBG, "CONTRACT_EXPIRY","2026-06-30", None,"PENDING",     DAVID, "HIGH"),
         # Platts — EXPIRING, end 2026-08-01 (86 days), notice deadline 2026-06-02 (26 days)
         (_uid(13, 4), CTR_PLATTS,"NOTICE_DEADLINE","2026-06-02",None,"PENDING",    EMILY, "CRITICAL"),
         (_uid(13, 5), CTR_PLATTS,"RENEWAL_WINDOW","2026-05-03", 90,  "ACKNOWLEDGED",EMILY,"CRITICAL"),
@@ -1584,7 +1584,7 @@ def _seed_instantiated_playbooks(conn) -> None:
         # (iid, pb_id, ctr_id, pb_name, scenario_type, ctr_ref, ctr_end,
         #  status, creator, created_at, updated_at)
         (INST_BBG_RENEWAL, PB_RENEWAL, CTR_BBG,
-         'Standard Renewal Playbook', 'STANDARD_RENEWAL', 'GETC-BBG-2023', '2026-12-31',
+         'Standard Renewal Playbook', 'STANDARD_RENEWAL', 'GETC-BBG-2023', '2026-06-30',
          'IN_PROGRESS', DAVID, '2026-01-10T09:00:00+00:00', '2026-03-05T16:30:00+00:00'),
         (INST_PLATTS_CONSOL, PB_CONSOL, CTR_PLATTS,
          'Vendor Consolidation Playbook', 'VENDOR_CONSOLIDATION', 'GETC-PLT-2023', '2026-09-30',
@@ -1620,7 +1620,7 @@ def _seed_instantiated_playbooks(conn) -> None:
     _steps = [
 
         # ── INST_BBG_RENEWAL — Standard Renewal vs Bloomberg (IN_PROGRESS 4/7) ──
-        # Contract end: 2026-12-31.  Steps completed early, ahead of action_dates.
+        # Contract end: 2026-06-30.  Steps completed early, ahead of action_dates.
         (_uid(41,  1), INST_BBG_RENEWAL, 0, -180, '2026-07-04',
          'Review current contract terms and usage data', 'PROCUREMENT_ANALYST',
          'Contract review summary', 'Check usage trends for underutilised seats',
@@ -1647,7 +1647,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'commodity depth for Energy Trading Desk requirements.',
          'PARTIALLY_ACHIEVED'),
 
-        (_uid(41,  4), INST_BBG_RENEWAL, 3, -90, '2026-10-02',
+        (_uid(41,  4), INST_BBG_RENEWAL, 3, -90, '2026-04-01',
          'Open renewal discussions with vendor account manager', 'PROCUREMENT_MANAGER',
          'Initial renewal proposal from vendor', None,
          True, '2026-03-05T11:00:00+00:00', DAVID,
@@ -1656,7 +1656,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Vendor acknowledged data and agreed to escalate internally for approval.',
          'ACHIEVED'),
 
-        (_uid(41,  5), INST_BBG_RENEWAL, 4, -60, '2026-11-01',
+        (_uid(41,  5), INST_BBG_RENEWAL, 4, -60, '2026-05-01',
          'Counter-propose pricing using usage data and benchmark evidence', 'PROCUREMENT_MANAGER',
          'Counter-proposal document', 'Use USAGE_DATA and BUDGET_CONSTRAINT leverage tactics',
          False, None, None, None, None),
@@ -1666,7 +1666,7 @@ def _seed_instantiated_playbooks(conn) -> None:
          'Approved renewal amendment', None,
          False, None, None, None, None),
 
-        (_uid(41,  7), INST_BBG_RENEWAL, 6, 0, '2026-12-31',
+        (_uid(41,  7), INST_BBG_RENEWAL, 6, 0, '2026-06-30',
          'Sign renewal; record outcome and lessons learned', 'PROCUREMENT_MANAGER',
          'Signed renewal; negotiation outcome record', None,
          False, None, None, None, None),

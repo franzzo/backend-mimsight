@@ -53,7 +53,8 @@ class VendorRiskScoreSnapshot:
     usage_factor: Decimal
     governance_factor: Decimal
     spend_pct: Decimal        # % of tenant total spend (0–100)
-    switching_difficulty: Decimal = Decimal("0")  # 0–100 vendor-level spend-weighted avg
+    switching_difficulty: Decimal = Decimal("0")      # 0–100 vendor-level spend-weighted avg
+    switching_difficulty_max: Decimal = Decimal("0")  # 0–100 worst product (compliance gate)
 
 
 @dataclass
@@ -941,7 +942,7 @@ class NoEasyExitRenewalRule:
         notice_threshold = params.renewal_no_exit_notice_days
         sd_threshold = Decimal(str(params.renewal_no_exit_switch_difficulty))
 
-        sw_map = {vs.vendor_id: vs.switching_difficulty for vs in ctx.risk_scores}
+        sw_map = {vs.vendor_id: vs.switching_difficulty_max for vs in ctx.risk_scores}
 
         results = []
         for r in ctx.renewals:

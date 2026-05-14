@@ -1348,7 +1348,7 @@ async def load_tenant_analytics_context(
                    vrs.final_score, vrs.risk_level,
                    vrs.renewal_factor, vrs.concentration_factor, vrs.overlap_factor,
                    vrs.pricing_factor, vrs.usage_factor, vrs.governance_factor,
-                   vrs.spend_share_pct, vrs.switching_difficulty
+                   vrs.spend_share_pct, vrs.switching_difficulty, vrs.switching_difficulty_max
             FROM vendor_risk_scores vrs
             JOIN vendors v ON v.vendor_id = vrs.vendor_id
             WHERE vrs.tenant_id = CAST(:tid AS uuid) AND vrs.deleted_at IS NULL
@@ -1368,6 +1368,7 @@ async def load_tenant_analytics_context(
             governance_factor=Decimal(str(r.governance_factor)),
             spend_pct=Decimal(str(r.spend_share_pct)),
             switching_difficulty=Decimal(str(r.switching_difficulty)),
+            switching_difficulty_max=Decimal(str(r.switching_difficulty_max)),
         )
         for r in risk_rows
     ]

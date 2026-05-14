@@ -684,7 +684,7 @@ async def compute_risk_scores(
                 vendor_switching_difficulty=vendor_risk.switching_difficulty if vendor_risk else None,
                 no_easy_exit=(
                     vendor_risk is not None
-                    and vendor_risk.switching_difficulty >= Decimal("75")
+                    and vendor_risk.switching_difficulty_max >= Decimal("75")
                     and contract.auto_renewal
                     and days_remaining <= 60
                 ),
