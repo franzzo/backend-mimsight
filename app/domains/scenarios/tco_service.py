@@ -77,7 +77,7 @@ async def estimate_scenario_switching_cost(
     for action in scenario_actions:
         if action.action_type not in _chargeable:
             continue
-        if action.subscription_id is None or action.current_annual_cost is None:
+        if action.subscription_id is None or action.current_cost is None:
             continue
         sub_row = await session.execute(
             _select(Contract.vendor_id)
@@ -91,7 +91,7 @@ async def estimate_scenario_switching_cost(
             session, tenant_id, source_vendor_id
         )
         sw = vendor_risk.switching_difficulty if vendor_risk else None
-        total += _switching_cost_from_difficulty(sw, Decimal(str(action.current_annual_cost)))
+        total += _switching_cost_from_difficulty(sw, Decimal(str(action.current_cost)))
     return total
 
 
