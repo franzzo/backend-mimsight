@@ -314,9 +314,19 @@ def _wipe(conn, products: dict[str, str]) -> None:
         "contract_escalation_terms",
         "contract_clauses",
         "optimisation_scenarios",
-        "subscriptions",
-        "contracts",
     ]:
+        conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{live_tid}'"))
+
+    # spend_forecasts FK is on subscription_id — delete by subquery before subscriptions.
+    # The tenant_id filter alone may not catch all rows on Railway (schema version differences).
+    conn.execute(text(f"""
+        DELETE FROM spend_forecasts
+        WHERE subscription_id IN (
+            SELECT subscription_id FROM subscriptions WHERE tenant_id = '{live_tid}'
+        )
+    """))
+
+    for table in ["subscriptions", "contracts"]:
         conn.execute(text(f"DELETE FROM {table} WHERE tenant_id = '{live_tid}'"))
 
     # Step C — operational tables
