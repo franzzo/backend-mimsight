@@ -298,6 +298,8 @@ class AlternativeProduct(BaseModel):
     # Phase 5: Attestation-validated user signals
     user_validated: bool = False        # True if users mentioned this product as an alternative
     user_mention_count: int = 0         # number of times users cited this as an alternative
+    # Phase 2B switching friction: switching_difficulty of the vendor being exited (source vendor)
+    source_vendor_switching_difficulty: Decimal | None = None
 
 
 class AlternativeProductsRead(ApiResponseModel):

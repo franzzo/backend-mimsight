@@ -613,7 +613,24 @@ async def get_tenant_position(
         else:
             position_label = "above market"
 
-    product_name_val, vendor_name_val, _ = await repo.get_product_and_vendor_names(session, product_id)
+    product_name_val, vendor_name_val, vendor_id_val = await repo.get_product_and_vendor_names(session, product_id)
+
+    # Detect lock-in pricing tax: above-market position AND high switching difficulty
+    lock_in_pricing_tax = False
+    lock_in_context: str | None = None
+    if position_label == "above market" and percentile_position is not None and percentile_position >= 75 and vendor_id_val:
+        from app.domains.portfolio_insights import repository as pi_repo  # cross-domain service call
+        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+            session, tenant_id, vendor_id_val
+        )
+        if vendor_risk and vendor_risk.switching_difficulty >= 70:
+            lock_in_pricing_tax = True
+            lock_in_context = (
+                "This vendor is priced above market and has high switching difficulty. "
+                "The overpayment is not a negotiation target — focus on exit planning "
+                "or term restructuring instead."
+            )
+
     return TenantPositionRead(
         product_id=product_id,
         product_name=product_name_val,
@@ -630,6 +647,8 @@ async def get_tenant_position(
         position_label=position_label,
         contributor_count=aggregate.contributor_count if aggregate else 0,
         has_benchmark=has_benchmark,
+        lock_in_pricing_tax=lock_in_pricing_tax,
+        lock_in_context=lock_in_context,
     )
 
 

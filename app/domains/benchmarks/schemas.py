@@ -114,6 +114,9 @@ class TenantPositionRead(ApiResponseModel):
     position_label: str | None  # "below market", "at market", "above market"
     contributor_count: int
     has_benchmark: bool  # False when contributor_count < 5
+    # Lock-in pricing tax: above-market AND high switching difficulty
+    lock_in_pricing_tax: bool = False
+    lock_in_context: str | None = None
 
 
 # ─── Benchmark Trend ─────────────────────────────────────────────────────────

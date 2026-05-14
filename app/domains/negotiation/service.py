@@ -355,6 +355,27 @@ async def get_playbook_detail(
             detail_data["vendor_business_criticality"] = vendor_risk.business_criticality
             detail_data["vendor_final_risk_score"] = vendor_risk.final_score
 
+            sd = vendor_risk.switching_difficulty
+            if sd >= 70:
+                detail_data["adjusted_batna_strength"] = "WEAK"
+            elif sd >= 40:
+                detail_data["adjusted_batna_strength"] = "MODERATE"
+            else:
+                detail_data["adjusted_batna_strength"] = "STRONG"
+
+            discount_high = detail_data.get("typical_discount_range_high")
+            if discount_high is not None:
+                if sd >= 70:
+                    detail_data["realistic_discount_target_pct"] = (
+                        discount_high * Decimal("0.50")
+                    ).quantize(Decimal("0.01"))
+                elif sd >= 40:
+                    detail_data["realistic_discount_target_pct"] = (
+                        discount_high * Decimal("0.75")
+                    ).quantize(Decimal("0.01"))
+                else:
+                    detail_data["realistic_discount_target_pct"] = discount_high
+
     return NegotiationPlaybookDetailRead(**detail_data)
 
 

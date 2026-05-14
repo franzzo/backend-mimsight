@@ -219,6 +219,15 @@ async def find_alternative_products(
         session, tenant_id, subscription.product_id
     )
 
+    # Fetch source vendor switching difficulty once (same for all alternatives in this list)
+    from app.domains.portfolio_insights import repository as pi_repo  # cross-domain service call
+    source_vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+        session, tenant_id, subscription.vendor_id
+    )
+    source_vendor_switching_difficulty = (
+        source_vendor_risk.switching_difficulty if source_vendor_risk else None
+    )
+
     # Step 3 & 4: Analyze and filter candidates
     # Phase 2B: Use vendor_service for procurement intel and relationship scores
     alternatives = []
@@ -273,6 +282,7 @@ async def find_alternative_products(
                     relationship_score=(
                         rel_score.overall_score if rel_score else None
                     ),
+                    source_vendor_switching_difficulty=source_vendor_switching_difficulty,
                 )
             )
 
@@ -295,14 +305,15 @@ async def find_alternative_products(
             alt.user_mention_count = mention_count
 
     # Step 5: Rank alternatives.
-    # Phase 2B: Factor switching_difficulty into ranking — prefer vendors that are
-    # easier to switch TO (lower switching difficulty = better recommendation).
+    # Phase 2B: Factor switching_difficulty into ranking — lower source vendor
+    # switching difficulty means the exit is operationally easier; rank those paths higher.
     # Phase 5: User-validated alternatives (mentioned by real users) rank higher.
     alternatives.sort(
         key=lambda x: (
+            x.source_vendor_switching_difficulty if x.source_vendor_switching_difficulty is not None else Decimal("50"),
             -x.coverage_match_pct,
             0 if x.user_validated else 1,  # user-validated ranks before non-validated
-            x.estimated_annual_cost or Decimal("999999"),
+            x.estimated_annual_cost if x.estimated_annual_cost is not None else Decimal("999999"),
         )
     )
 

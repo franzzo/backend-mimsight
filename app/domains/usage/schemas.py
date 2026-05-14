@@ -104,6 +104,8 @@ class UnderUtilisedRead(ReadBaseModel):
     embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
     contract_reference: str | None = None
     pricing_model: str | None = None
+    vendor_switching_difficulty: Decimal | None = None
+    cancellation_friction_level: str | None = None  # LOW | MEDIUM | HIGH
 
 
 # ─── Dormant Subscription ──────────────────────────────────────────────────

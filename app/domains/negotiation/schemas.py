@@ -81,6 +81,9 @@ class NegotiationPlaybookDetailRead(NegotiationPlaybookRead):
     vendor_switching_difficulty: Decimal | None = None
     vendor_business_criticality: Decimal | None = None
     vendor_final_risk_score: Decimal | None = None
+    # Adjusted BATNA and realistic discount target derived from switching difficulty
+    adjusted_batna_strength: str | None = None  # STRONG | MODERATE | WEAK
+    realistic_discount_target_pct: Decimal | None = None
 
 
 # ─── NegotiationEvent ────────────────────────────────────────────────────────

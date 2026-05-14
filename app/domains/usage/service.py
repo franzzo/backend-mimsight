@@ -401,6 +401,8 @@ async def get_under_utilised(
     under_product_ids = list({sub.product_id for sub, _ in rows})
     under_delivery_map = await repo.get_delivery_methods_by_product_ids(session, under_product_ids)
 
+    from app.domains.portfolio_insights import repository as pi_repo  # cross-domain service call
+
     vendor_ref_cache: dict[UUID, VendorIdentityRef | None] = {}
     results: list[UnderUtilisedRead] = []
     for sub, usage in rows:
@@ -425,6 +427,19 @@ async def get_under_utilised(
         )
         embeddedness_label = embed.embeddedness_label if embed else None
 
+        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+            session, current_user.tenant_id, sub.vendor_id
+        )
+        vendor_switching_difficulty = vendor_risk.switching_difficulty if vendor_risk else None
+        if vendor_switching_difficulty is None:
+            cancellation_friction_level = None
+        elif vendor_switching_difficulty >= 70:
+            cancellation_friction_level = "HIGH"
+        elif vendor_switching_difficulty >= 40:
+            cancellation_friction_level = "MEDIUM"
+        else:
+            cancellation_friction_level = "LOW"
+
         results.append(
             UnderUtilisedRead(
                 subscription_id=sub.subscription_id,
@@ -444,6 +459,8 @@ async def get_under_utilised(
                 embeddedness_label=embeddedness_label,
                 contract_reference=sub.contract.contract_reference if sub.contract else None,
                 pricing_model=None,
+                vendor_switching_difficulty=vendor_switching_difficulty,
+                cancellation_friction_level=cancellation_friction_level,
             )
         )
 
