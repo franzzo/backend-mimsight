@@ -58,18 +58,24 @@ async def estimate_scenario_switching_cost(
 ) -> Decimal:
     """Quick estimate of total one-time switching cost for a scenario.
 
-    Sums _switching_cost_from_difficulty across all SUBSTITUTE_PRODUCT actions.
+    Mirrors the full TCO engine switching cost logic exactly:
+      - SUBSTITUTE_PRODUCT: charges switching cost (full TCO line 283)
+      - CONSOLIDATE_VENDOR:  charges switching cost (full TCO line 330)
+      - CANCEL_SUBSCRIPTION: no switching cost (full TCO intentionally omits it)
+
     Source vendor resolved via subscription → contract join (same path as full TCO).
-    Returns Decimal("0") when no SUBSTITUTE actions or no vendor risk data available.
+    Returns Decimal("0") when no chargeable actions or no vendor risk data available.
     Used by ScenarioRead list view — does NOT invoke the full TCO engine.
     """
     from sqlalchemy import select as _select
     from app.domains.contracts.models import Contract
     from app.domains.portfolio_insights import repository as pi_repo
 
+    _chargeable = {ScenarioActionType.SUBSTITUTE_PRODUCT, ScenarioActionType.CONSOLIDATE_VENDOR}
+
     total = Decimal("0")
     for action in scenario_actions:
-        if action.action_type != ScenarioActionType.SUBSTITUTE_PRODUCT:
+        if action.action_type not in _chargeable:
             continue
         if action.subscription_id is None or action.current_annual_cost is None:
             continue
