@@ -183,16 +183,14 @@ class TaxonomyRatingLevel(TimestampMixin, SoftDeleteMixin, Base):
 # Imported here as TaxonomyDataType so the taxonomy CRUD stack can use it uniformly.
 from app.shared.reference_data import DataType as TaxonomyDataType  # noqa: E402
 
-class TaxonomyPricingMarket(TimestampMixin, SoftDeleteMixin, Base):
-    """Commodity and financial pricing market — taxonomy dimension for product coverage scope.
+class TaxonomyGeographicMarket(TimestampMixin, SoftDeleteMixin, Base):
+    """Geographic market — country/city-level market where a vendor product is licensed or delivered.
 
-    Promoted from the former geographies + geography_regions reference tables (Phase 1 / p97).
-    Table and column names finalised in Phase 2 / p98.
-    region_code FK → taxonomy_regions.code replaces the dropped geography_regions bridge.
-    Downstream coverage refs use pricing_market_id (UUID) not code — deactivation guard
-    intentionally omitted (UUID FK cannot produce orphans via code change).
+    Promoted from geographies (p97), renamed from TaxonomyPricingMarket (p111).
+    Coverage refs use geographic_market_code (str code FK) — deactivation guard
+    wired via check_taxonomy_code_references["geographic_markets"].
     """
-    __tablename__ = "taxonomy_pricing_markets"
+    __tablename__ = "taxonomy_geographic_markets"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
     code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)

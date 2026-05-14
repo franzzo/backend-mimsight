@@ -329,7 +329,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = Query(None, description="Taxonomy criticality code e.g. CONTRACT_BENCHMARK"),
     commodity_id: UUID | None = None,
-    pricing_market_id: UUID | None = None,
+    geographic_market_code: str | None = Query(None, description="Taxonomy geographic market code e.g. UK, SINGAPORE"),
     segment_code: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
     subsegment_code: str | None = Query(None, description="Taxonomy subsegment code e.g. OIL_BENCHMARKS"),
 ):
@@ -342,7 +342,7 @@ async def list_products(
         product_category=product_category,
         product_criticality=product_criticality,
         commodity_id=commodity_id,
-        pricing_market_id=pricing_market_id,
+        geographic_market_code=geographic_market_code,
         segment_code=segment_code,
         subsegment_code=subsegment_code,
     )

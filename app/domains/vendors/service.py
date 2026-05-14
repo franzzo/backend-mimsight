@@ -19,15 +19,16 @@ from app.domains.taxonomy import service as taxonomy_service
 from app.domains.taxonomy.models import (
     TaxonomyBenchmarkAccreditation,
     TaxonomyCapability,
+    TaxonomyCategory,
     TaxonomyCriticality,
     TaxonomyDeliveryMethod,
+    TaxonomyGeographicMarket,
     TaxonomyLicenseStructure,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomySegment,
     TaxonomySubsegment,
     TaxonomyUsageContext,
-    TaxonomyCategory,
 )
 from app.domains.vendors.models import (
     ProductCapability,
@@ -397,7 +398,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
-    pricing_market_id: UUID | None = None,
+    geographic_market_code: str | None = None,
     segment_code: str | None = None,
     subsegment_code: str | None = None,
 ) -> tuple[list[VendorProduct], int]:
@@ -410,7 +411,7 @@ async def list_products(
         product_category=product_category,
         product_criticality=product_criticality,
         commodity_id=commodity_id,
-        pricing_market_id=pricing_market_id,
+        geographic_market_code=geographic_market_code,
         segment_code=segment_code,
         subsegment_code=subsegment_code,
     )
@@ -577,16 +578,19 @@ async def add_market_coverage(
     current_user: CurrentUser,
 ) -> MarketCoverageRead:
     await get_product(session, product_id)
+    await taxonomy_service.validate_taxonomy_code(
+        session, TaxonomyGeographicMarket, data.geographic_market_code, "geographic_market_code"
+    )
     # Check for duplicate
-    existing = await repo.get_market_coverage(session, product_id, data.pricing_market_id)
+    existing = await repo.get_market_coverage(session, product_id, data.geographic_market_code)
     if existing:
         raise BusinessRuleViolation(
             "COVERAGE-DUP",
-            f"Market coverage already exists for product {product_id} and pricing market {data.pricing_market_id}",
+            f"Market coverage already exists for product {product_id} and geographic market {data.geographic_market_code}",
         )
     coverage = ProductMarketCoverage(
         product_id=product_id,
-        pricing_market_id=data.pricing_market_id,
+        geographic_market_code=data.geographic_market_code,
         coverage_depth=data.coverage_depth,
     )
     coverage = await repo.add_market_coverage(session, coverage)

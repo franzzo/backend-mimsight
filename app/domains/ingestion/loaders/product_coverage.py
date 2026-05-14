@@ -116,9 +116,9 @@ async def load_product_coverage(
         # After soft-deleting, insert all rows — deduplicate within-batch so
         # a CSV with the same product-coverage pair twice doesn't re-introduce
         # duplicates even though the DB unique index would catch it anyway.
-        seen_in_batch: set[tuple[UUID, UUID]] = set()
+        seen_in_batch: set[tuple] = set()
         for row in rows:
-            batch_key = (row.product_id, row.item_id)
+            batch_key = (row.product_id, row.item_id if row.item_id is not None else row.item_code)
             if batch_key in seen_in_batch:
                 coverages_skipped += 1
                 continue
@@ -197,7 +197,7 @@ def _insert_coverage(
     elif row.coverage_type == "MARKET":
         cov = ProductMarketCoverage(
             product_id=row.product_id,
-            pricing_market_id=row.item_id,
+            geographic_market_code=row.item_code,
             coverage_depth=MarketCoverageDepth(row.coverage_depth),
             created_by=user_id,
             updated_by=user_id,

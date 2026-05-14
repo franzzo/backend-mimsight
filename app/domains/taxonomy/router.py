@@ -55,9 +55,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyRegulatoryRelevanceCreate,
     TaxonomyRegulatoryRelevanceRead,
     TaxonomyRegulatoryRelevanceUpdate,
-    TaxonomyPricingMarketCreate,
-    TaxonomyPricingMarketRead,
-    TaxonomyPricingMarketUpdate,
+    TaxonomyGeographicMarketCreate,
+    TaxonomyGeographicMarketRead,
+    TaxonomyGeographicMarketUpdate,
     TaxonomySegmentCreate,
     TaxonomySegmentRead,
     TaxonomySegmentUpdate,
@@ -811,51 +811,51 @@ async def update_dependency_type(
     return obj
 
 
-# ─── Pricing Markets ──────────────────────────────────────────────────────────
+# ─── Geographic Markets ───────────────────────────────────────────────────────
 
-pricing_market_router = APIRouter(prefix="/taxonomy/pricing-markets", tags=["taxonomy"])
+geographic_market_router = APIRouter(prefix="/taxonomy/geographic-markets", tags=["taxonomy"])
 
 
-@pricing_market_router.get("", response_model=list[TaxonomyPricingMarketRead])
-async def list_pricing_markets(
+@geographic_market_router.get("", response_model=list[TaxonomyGeographicMarketRead])
+async def list_geographic_markets(
     include_inactive: bool = Query(False),
     region_code: str | None = Query(None),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    return await service.list_pricing_markets(
+    return await service.list_geographic_markets(
         session, include_inactive=include_inactive, region_code=region_code
     )
 
 
-@pricing_market_router.post("", response_model=TaxonomyPricingMarketRead, status_code=201)
-async def create_pricing_market(
-    body: TaxonomyPricingMarketCreate,
+@geographic_market_router.post("", response_model=TaxonomyGeographicMarketRead, status_code=201)
+async def create_geographic_market(
+    body: TaxonomyGeographicMarketCreate,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    obj = await service.create_pricing_market(session, body, current_user)
+    obj = await service.create_geographic_market(session, body, current_user)
     await session.commit()
     return obj
 
 
-@pricing_market_router.get("/{id}", response_model=TaxonomyPricingMarketRead)
-async def get_pricing_market(
+@geographic_market_router.get("/{id}", response_model=TaxonomyGeographicMarketRead)
+async def get_geographic_market(
     id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    return await service.get_pricing_market(session, id)
+    return await service.get_geographic_market(session, id)
 
 
-@pricing_market_router.patch("/{id}", response_model=TaxonomyPricingMarketRead)
-async def update_pricing_market(
+@geographic_market_router.patch("/{id}", response_model=TaxonomyGeographicMarketRead)
+async def update_geographic_market(
     id: UUID,
-    body: TaxonomyPricingMarketUpdate,
+    body: TaxonomyGeographicMarketUpdate,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    obj = await service.update_pricing_market(session, id, body, current_user)
+    obj = await service.update_geographic_market(session, id, body, current_user)
     await session.commit()
     return obj
 

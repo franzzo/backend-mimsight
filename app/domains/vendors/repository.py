@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domains.taxonomy.models import TaxonomyRegion, TaxonomyPricingMarket  # cross-domain JOIN dependency
+from app.domains.taxonomy.models import TaxonomyRegion, TaxonomyGeographicMarket  # cross-domain JOIN dependency
 from app.shared.reference_data import (  # cross-domain JOIN dependency
     Commodity,
     CommodityCategory,
@@ -357,7 +357,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
-    pricing_market_id: UUID | None = None,
+    geographic_market_code: str | None = None,
     segment_code: str | None = None,
     subsegment_code: str | None = None,
     sort_by: str | None = None,
@@ -397,16 +397,16 @@ async def list_products(
         base = base.where(commodity_exists)
         count_q = count_q.where(commodity_exists)
 
-    if pricing_market_id:
-        pricing_market_exists = exists(
+    if geographic_market_code:
+        market_exists = exists(
             select(ProductMarketCoverage.id).where(
                 ProductMarketCoverage.product_id == VendorProduct.product_id,
-                ProductMarketCoverage.pricing_market_id == pricing_market_id,
+                ProductMarketCoverage.geographic_market_code == geographic_market_code,
                 ProductMarketCoverage.deleted_at.is_(None),
             )
         )
-        base = base.where(pricing_market_exists)
-        count_q = count_q.where(pricing_market_exists)
+        base = base.where(market_exists)
+        count_q = count_q.where(market_exists)
 
     # Join Vendor once when either segment or text search requires it.
     if segment_code or search:
@@ -489,13 +489,13 @@ async def get_commodity_coverage(
 
 
 async def get_market_coverage(
-    session: AsyncSession, product_id: UUID, pricing_market_id: UUID
+    session: AsyncSession, product_id: UUID, geographic_market_code: str
 ) -> ProductMarketCoverage | None:
-    """Check if a product+pricing_market coverage mapping already exists (non-deleted)."""
+    """Check if a product+geographic_market coverage mapping already exists (non-deleted)."""
     result = await session.execute(
         select(ProductMarketCoverage).where(
             ProductMarketCoverage.product_id == product_id,
-            ProductMarketCoverage.pricing_market_id == pricing_market_id,
+            ProductMarketCoverage.geographic_market_code == geographic_market_code,
             ProductMarketCoverage.deleted_at.is_(None),
         )
     )
@@ -655,11 +655,12 @@ async def get_market_coverage_with_names(
     result = await session.execute(
         select(
             ProductMarketCoverage,
-            TaxonomyPricingMarket.label,
+            TaxonomyGeographicMarket.label,
             TaxonomyRegion.label,
         )
-        .join(TaxonomyPricingMarket, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
-        .join(TaxonomyRegion, TaxonomyPricingMarket.region_code == TaxonomyRegion.code)
+        .select_from(ProductMarketCoverage)
+        .join(TaxonomyGeographicMarket, ProductMarketCoverage.geographic_market_code == TaxonomyGeographicMarket.code)
+        .join(TaxonomyRegion, TaxonomyGeographicMarket.region_code == TaxonomyRegion.code)
         .where(ProductMarketCoverage.id == coverage_id)
     )
     row = result.one_or_none()
@@ -676,16 +677,17 @@ async def get_market_coverages_for_product_with_names(
     result = await session.execute(
         select(
             ProductMarketCoverage,
-            TaxonomyPricingMarket.label,
+            TaxonomyGeographicMarket.label,
             TaxonomyRegion.label,
         )
-        .join(TaxonomyPricingMarket, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
-        .join(TaxonomyRegion, TaxonomyPricingMarket.region_code == TaxonomyRegion.code)
+        .select_from(ProductMarketCoverage)
+        .join(TaxonomyGeographicMarket, ProductMarketCoverage.geographic_market_code == TaxonomyGeographicMarket.code)
+        .join(TaxonomyRegion, TaxonomyGeographicMarket.region_code == TaxonomyRegion.code)
         .where(
             ProductMarketCoverage.product_id == product_id,
             ProductMarketCoverage.deleted_at.is_(None),
         )
-        .order_by(TaxonomyPricingMarket.label)
+        .order_by(TaxonomyGeographicMarket.label)
     )
     return [
         {"coverage": row[0], "market_label": row[1], "region_name": row[2]}
@@ -1068,14 +1070,14 @@ async def get_vendor_coverage_summary(
         .order_by(Commodity.commodity_name)
     )
 
-    # 2. Pricing markets
+    # 2. Geographic markets
     geo_rows = await session.execute(
-        select(TaxonomyPricingMarket.label)
-        .join(ProductMarketCoverage, ProductMarketCoverage.pricing_market_id == TaxonomyPricingMarket.id)
+        select(TaxonomyGeographicMarket.label)
+        .join(ProductMarketCoverage, ProductMarketCoverage.geographic_market_code == TaxonomyGeographicMarket.code)
         .join(VendorProduct, VendorProduct.product_id == ProductMarketCoverage.product_id)
         .where(*active_products, ProductMarketCoverage.deleted_at.is_(None))
         .distinct()
-        .order_by(TaxonomyPricingMarket.label)
+        .order_by(TaxonomyGeographicMarket.label)
     )
 
     # 3. Data types
@@ -1110,7 +1112,7 @@ async def get_vendor_coverage_summary(
 
     return {
         "commodities": [r[0] for r in comm_rows],
-        "pricing_markets": [r[0] for r in geo_rows],
+        "geographic_markets": [r[0] for r in geo_rows],
         "data_types": [r[0] for r in dt_rows],
         "delivery_methods": [r[0] for r in dm_rows],
         "capabilities": [r[0] for r in cap_rows],

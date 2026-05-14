@@ -21,7 +21,7 @@ from app.domains.vendors.models import (  # cross-domain JOIN dependency — rep
 )
 from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
 from app.shared.reference_data import Commodity, DataType  # cross-domain JOIN dependency
-from app.domains.taxonomy.models import TaxonomyPricingMarket  # cross-domain JOIN dependency
+from app.domains.taxonomy.models import TaxonomyGeographicMarket  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapDimension
 from app.domains.overlaps.schemas import (
     CancellationImpactRead,
@@ -96,13 +96,13 @@ async def compute_cancellation_impact(
         )
         commodity_name_map = {row.commodity_id: row.commodity_name for row in rows}
 
-    market_label_map: dict[UUID, str] = {}
+    market_label_map: dict[str, str] = {}
     if market_ids:
         rows = await session.execute(
-            select(TaxonomyPricingMarket.id, TaxonomyPricingMarket.label)
-            .where(TaxonomyPricingMarket.id.in_(market_ids))
+            select(TaxonomyGeographicMarket.code, TaxonomyGeographicMarket.label)
+            .where(TaxonomyGeographicMarket.code.in_(market_ids))
         )
-        market_label_map = {row.id: row.label for row in rows}
+        market_label_map = {row.code: row.label for row in rows}
 
     data_type_name_map: dict[UUID, str] = {}
     if data_type_ids:
@@ -339,7 +339,7 @@ class _ImpactContext:
     """Pre-fetched context shared across all per-item coverage analyzers.
 
     Today this holds a subscription-level MC flag only, because
-    SubscriptionDependency has no item-FK columns (commodity_id / pricing_market_id /
+    SubscriptionDependency has no item-FK columns (commodity_id / geographic_market_code /
     data_type_id).  When those columns are added via migration, extend this
     dataclass (e.g. mc_commodity_ids: frozenset[UUID]) and update the check
     inside each analyzer — no function signatures need to change.
@@ -354,7 +354,7 @@ class _ImpactContext:
 @dataclass(frozen=True, slots=True)
 class _CoverageItem:
     """One coverage row for in-memory comparison (replaces ORM object graph traversal)."""
-    dimension_id: UUID
+    dimension_id: UUID | str  # UUID for commodity/datatype; str code for geographic market
     coverage_depth: str | None
 
 
@@ -376,7 +376,7 @@ async def _fetch_coverage_for_subscription(
         .where(ProductCommodityCoverage.product_id == product_id)
     )
     market_rows = await session.execute(
-        select(ProductMarketCoverage.pricing_market_id, ProductMarketCoverage.coverage_depth)
+        select(ProductMarketCoverage.geographic_market_code, ProductMarketCoverage.coverage_depth)
         .where(ProductMarketCoverage.product_id == product_id)
     )
     datatype_rows = await session.execute(
@@ -385,7 +385,7 @@ async def _fetch_coverage_for_subscription(
     )
     return (
         [_CoverageItem(r.commodity_id, r.coverage_depth) for r in commodity_rows],
-        [_CoverageItem(r.pricing_market_id, r.coverage_depth) for r in market_rows],
+        [_CoverageItem(r.geographic_market_code, r.coverage_depth) for r in market_rows],
         [_CoverageItem(r.data_type_id, r.coverage_depth) for r in datatype_rows],
     )
 
@@ -452,7 +452,7 @@ async def _get_other_active_subscriptions(
     market_rows = await session.execute(
         select(
             ProductMarketCoverage.product_id,
-            ProductMarketCoverage.pricing_market_id,
+            ProductMarketCoverage.geographic_market_code,
             ProductMarketCoverage.coverage_depth,
         )
         .where(ProductMarketCoverage.product_id.in_(product_ids))
@@ -475,7 +475,7 @@ async def _get_other_active_subscriptions(
     market_map: dict[UUID, list[_CoverageItem]] = {}
     for r in market_rows:
         market_map.setdefault(r.product_id, []).append(
-            _CoverageItem(r.pricing_market_id, r.coverage_depth)
+            _CoverageItem(r.geographic_market_code, r.coverage_depth)
         )
     datatype_map: dict[UUID, list[_CoverageItem]] = {}
     for r in datatype_rows:
@@ -657,7 +657,7 @@ def _extract_product_coverage_profile(product: VendorProduct) -> dict:
     """Extract coverage profile from a product."""
     return {
         "commodity_ids": {c.commodity_id for c in product.commodity_coverages},
-        "market_ids": {g.pricing_market_id for g in product.market_coverages},
+        "market_ids": {g.geographic_market_code for g in product.market_coverages},
         "datatype_ids": {d.data_type_id for d in product.datatype_coverages},
     }
 

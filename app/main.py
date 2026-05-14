@@ -53,7 +53,7 @@ from app.domains.taxonomy.router import (
     embeddedness_router,
     license_structure_router,
     market_sector_router,
-    pricing_market_router,
+    geographic_market_router,
     pricing_model_router,
     product_category_router,
     rating_levels_router,
@@ -220,7 +220,7 @@ def create_app() -> FastAPI:
     app.include_router(data_type_router)
     app.include_router(market_sector_router)
     app.include_router(region_router)
-    app.include_router(pricing_market_router)
+    app.include_router(geographic_market_router)
     app.include_router(taxonomy_capability_router)
     app.include_router(license_structure_router)
     app.include_router(regulatory_relevance_router)

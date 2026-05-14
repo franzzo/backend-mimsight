@@ -47,7 +47,7 @@ class CoverageBreakdown(BaseModel):
     """Coverage items shared between two overlapping products."""
 
     shared_commodity_ids: list[UUID] = []
-    shared_market_ids: list[UUID] = []
+    shared_geographic_market_codes: list[str] = []
     shared_datatype_ids: list[UUID] = []
     product_a_commodity_count: int = 0
     product_a_market_count: int = 0
@@ -216,7 +216,7 @@ class CoverageImpactItem(BaseModel):
     """Individual coverage item impacted by cancellation."""
 
     dimension: OverlapDimension
-    item_id: UUID
+    item_id: UUID | str  # UUID for commodity/datatype; str code for geographic market
     item_name: str
     current_depth: str | None
     covered_elsewhere: bool

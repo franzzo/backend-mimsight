@@ -75,7 +75,7 @@ async def list_overlaps(
     vendor_id: UUID | None = None,
     subscription_id: UUID | None = None,
     contract_id: UUID | None = None,
-    pricing_market_id: UUID | None = None,
+    geographic_market_code: str | None = None,
     include_excluded: bool = False,
     sort_by: str | None = None,
     sort_dir: str = "desc",
@@ -131,11 +131,11 @@ async def list_overlaps(
         base = base.where(contract_filter)
         count_q = count_q.where(contract_filter)
 
-    if pricing_market_id is not None:
-        # Both products must cover the pricing market — the overlap is only
+    if geographic_market_code is not None:
+        # Both products must cover the geographic market — the overlap is only
         # meaningful in this market's context when both sides have coverage there.
         products_in_market = select(ProductMarketCoverage.product_id).where(
-            ProductMarketCoverage.pricing_market_id == pricing_market_id,
+            ProductMarketCoverage.geographic_market_code == geographic_market_code,
             ProductMarketCoverage.deleted_at.is_(None),
         )
         market_filter = (
@@ -270,7 +270,7 @@ async def get_active_subscriptions_with_coverage(
 
     # Fetch market coverages for all products
     geo_result = await session.execute(
-        select(ProductMarketCoverage.product_id, ProductMarketCoverage.pricing_market_id)
+        select(ProductMarketCoverage.product_id, ProductMarketCoverage.geographic_market_code)
         .where(
             ProductMarketCoverage.product_id.in_(product_ids),
             ProductMarketCoverage.deleted_at.is_(None),
@@ -278,7 +278,7 @@ async def get_active_subscriptions_with_coverage(
     )
     market_map: dict = {}
     for row in geo_result.all():
-        market_map.setdefault(row.product_id, set()).add(row.pricing_market_id)
+        market_map.setdefault(row.product_id, set()).add(row.geographic_market_code)
 
     # Fetch datatype coverages for all products
     dt_result = await session.execute(
@@ -373,24 +373,24 @@ async def get_overlap_summary(
     *,
     reporting_currency: str,
     tenant_id: "UUID | None" = None,
-    pricing_market_id: "UUID | None" = None,
+    geographic_market_code: "str | None" = None,
 ) -> dict:
     """Aggregate overlap statistics for the tenant dashboard.
 
     Returns counts by severity, total potential savings range normalised to
     reporting_currency (R-CST-01), and the number of excluded pairs.
-    When pricing_market_id is given, all counts are scoped to pairs where
-    both products cover that pricing market.
+    When geographic_market_code is given, all counts are scoped to pairs where
+    both products cover that geographic market.
     """
     # Bug 10 fix: only aggregate the latest computation per subscription pair
     latest_ids = _latest_per_pair_subquery()
     latest_filter = OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id))
 
-    # Optional pricing market scope — same semantics as list_overlaps filter.
+    # Optional geographic market scope — same semantics as list_overlaps filter.
     market_filter = None
-    if pricing_market_id is not None:
+    if geographic_market_code is not None:
         products_in_market = select(ProductMarketCoverage.product_id).where(
-            ProductMarketCoverage.pricing_market_id == pricing_market_id,
+            ProductMarketCoverage.geographic_market_code == geographic_market_code,
             ProductMarketCoverage.deleted_at.is_(None),
         )
         market_filter = (

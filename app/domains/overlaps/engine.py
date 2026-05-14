@@ -57,7 +57,7 @@ class CoverageSet:
     annual_cost: Decimal          # reporting-currency amount — caller must normalise
     currency_code: str = "USD"    # reporting currency of annual_cost (for reference only)
     commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
-    market_ids: frozenset[UUID] = field(default_factory=frozenset)
+    market_ids: frozenset[str] = field(default_factory=frozenset)  # geographic_market_code strings
     datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
     # Phase 4b: datatype depth mapping {datatype_id: DatatypeCoverageDepth}
     datatype_depths: dict[UUID, DatatypeCoverageDepth] = field(default_factory=dict)
@@ -111,7 +111,7 @@ class OverlapResult:
     potential_savings_high: Decimal | None
     # Phase 4b: Shared coverage items for detail storage
     shared_commodity_ids: frozenset[UUID] = field(default_factory=frozenset)
-    shared_market_ids: frozenset[UUID] = field(default_factory=frozenset)
+    shared_market_ids: frozenset[str] = field(default_factory=frozenset)
     shared_datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
     # Phase 4b: Datatype depth information
     datatype_depth_info: dict[UUID, tuple[DatatypeCoverageDepth | None, DatatypeCoverageDepth | None, DepthComparison]] = field(default_factory=dict)
@@ -122,7 +122,7 @@ class OverlapResult:
 # ---------------------------------------------------------------------------
 
 
-def compute_jaccard(set_a: frozenset[UUID], set_b: frozenset[UUID]) -> Decimal:
+def compute_jaccard(set_a: frozenset, set_b: frozenset) -> Decimal:
     """Compute Jaccard similarity percentage: |A & B| / |A | B| * 100.
 
     Returns Decimal(0) when both sets are empty (no coverage = no overlap).
@@ -369,7 +369,7 @@ def extract_coverage_set(
         cov.commodity_id for cov in (product.commodity_coverages or [])
     )
     market_ids = frozenset(
-        cov.pricing_market_id for cov in (product.market_coverages or [])
+        cov.geographic_market_code for cov in (product.market_coverages or [])
     )
     datatype_ids = frozenset(
         cov.data_type_id for cov in (product.datatype_coverages or [])

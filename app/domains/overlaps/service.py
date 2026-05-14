@@ -86,7 +86,7 @@ async def _store_overlap_details(
     including depth comparison information for datatypes.
     """
     from app.shared.reference_data import Commodity, DataType
-    from app.domains.taxonomy.models import TaxonomyPricingMarket
+    from app.domains.taxonomy.models import TaxonomyGeographicMarket
 
     details: list[OverlapCoverageDetail] = []
 
@@ -106,18 +106,18 @@ async def _store_overlap_details(
                 )
             )
 
-    # Store shared markets
+    # Store shared markets — look up UUID (for item_id) and label by code
     if result.shared_market_ids:
         market_names_q = sa_select(
-            TaxonomyPricingMarket.id, TaxonomyPricingMarket.label
-        ).where(TaxonomyPricingMarket.id.in_(result.shared_market_ids))
+            TaxonomyGeographicMarket.id, TaxonomyGeographicMarket.label
+        ).where(TaxonomyGeographicMarket.code.in_(result.shared_market_ids))
         market_result = await session.execute(market_names_q)
-        for pricing_market_id, market_label in market_result.all():
+        for market_uuid, market_label in market_result.all():
             details.append(
                 OverlapCoverageDetail(
                     overlap_id=overlap_id,
                     dimension=OverlapDimension.MARKET,
-                    item_id=pricing_market_id,
+                    item_id=market_uuid,
                     item_name=market_label,
                 )
             )
@@ -359,7 +359,7 @@ async def list_overlaps(
     vendor_id: UUID | None = None,
     subscription_id: UUID | None = None,
     contract_id: UUID | None = None,
-    pricing_market_id: UUID | None = None,
+    geographic_market_code: str | None = None,
     include_excluded: bool = False,
     sort_by: str | None = None,
     sort_dir: str = "desc",
@@ -373,7 +373,7 @@ async def list_overlaps(
         vendor_id=vendor_id,
         subscription_id=subscription_id,
         contract_id=contract_id,
-        pricing_market_id=pricing_market_id,
+        geographic_market_code=geographic_market_code,
         include_excluded=include_excluded,
         sort_by=sort_by,
         sort_dir=sort_dir,
@@ -492,10 +492,10 @@ async def get_overlap_detail(
             c.commodity_id for c in (product_b.commodity_coverages or [])
         )
         a_market_ids = frozenset(
-            c.pricing_market_id for c in (product_a.market_coverages or [])
+            c.geographic_market_code for c in (product_a.market_coverages or [])
         )
         b_market_ids = frozenset(
-            c.pricing_market_id for c in (product_b.market_coverages or [])
+            c.geographic_market_code for c in (product_b.market_coverages or [])
         )
         a_datatype_ids = frozenset(
             c.data_type_id for c in (product_a.datatype_coverages or [])
@@ -510,7 +510,7 @@ async def get_overlap_detail(
 
         coverage_breakdown = CoverageBreakdown(
             shared_commodity_ids=shared_commodity_ids,
-            shared_market_ids=shared_market_ids,
+            shared_geographic_market_codes=shared_market_ids,
             shared_datatype_ids=shared_datatype_ids,
             product_a_commodity_count=len(a_commodity_ids),
             product_a_market_count=len(a_market_ids),
@@ -522,7 +522,7 @@ async def get_overlap_detail(
 
         # Fetch names for frontend compatibility (flat arrays of strings)
         from app.shared.reference_data import Commodity, DataType
-        from app.domains.taxonomy.models import TaxonomyPricingMarket
+        from app.domains.taxonomy.models import TaxonomyGeographicMarket
 
         if shared_commodity_ids:
             comm_result = await session.execute(
@@ -534,9 +534,9 @@ async def get_overlap_detail(
 
         if shared_market_ids:
             geo_result = await session.execute(
-                sa_select(TaxonomyPricingMarket.label)
-                .where(TaxonomyPricingMarket.id.in_(shared_market_ids))
-                .order_by(TaxonomyPricingMarket.label)
+                sa_select(TaxonomyGeographicMarket.label)
+                .where(TaxonomyGeographicMarket.code.in_(shared_market_ids))
+                .order_by(TaxonomyGeographicMarket.label)
             )
             shared_markets = [row[0] for row in geo_result.all()]
 
@@ -668,7 +668,7 @@ async def exclude_overlap(
 async def get_summary(
     session: AsyncSession,
     current_user: CurrentUser,
-    pricing_market_id: UUID | None = None,
+    geographic_market_code: str | None = None,
 ) -> "OverlapSummaryRead":
     """Return aggregate overlap statistics normalised to the tenant's reporting currency."""
     from app.domains.overlaps.schemas import OverlapSummaryRead
@@ -679,7 +679,7 @@ async def get_summary(
         session,
         reporting_currency=tenant.reporting_currency,
         tenant_id=current_user.tenant_id,
-        pricing_market_id=pricing_market_id,
+        geographic_market_code=geographic_market_code,
     )
     return OverlapSummaryRead(**result)
 

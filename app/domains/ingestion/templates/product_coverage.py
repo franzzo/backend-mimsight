@@ -51,7 +51,7 @@ _PRODUCT_COVERAGE_COLUMNS: list[ColumnDef] = [
         (
             "Name of the commodity, market, or data type to cover. "
             "For COMMODITY: commodity_name (e.g. 'Crude Oil'). "
-            "For MARKET: pricing market label (e.g. 'North Sea'). "
+            "For MARKET: geographic market label (e.g. 'UK / NBP'). "
             "For DATATYPE: data type name (e.g. 'Price Assessment')."
         ),
         label="Item Name",
@@ -91,8 +91,8 @@ _PRODUCT_COVERAGE_EXAMPLES: list[dict[str, str]] = [
         "vendor_name": "Argus Media",
         "product_name": "Argus Crude",
         "coverage_type": "MARKET",
-        "item_name": "North Sea",
-        "coverage_depth": "DEEP",
+        "item_name": "UK / NBP",
+        "coverage_depth": "STANDARD",
         "notes": "",
     },
     {

@@ -22,7 +22,7 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 | Region | `taxonomy_regions` | `taxonomy_repo.list_regions()` |
 | Rating Level | `taxonomy_rating_levels` | `taxonomy_repo.list_rating_levels()` |
 | Capability | `taxonomy_capabilities` | `taxonomy_repo.list_capabilities()` |
-| **Pricing Market** | **`taxonomy_pricing_markets`** | **`taxonomy_repo.list_pricing_markets()`** |
+| **Geographic Market** | **`taxonomy_geographic_markets`** | **`taxonomy_repo.list_geographic_markets()`** |
 | **License Structure** | **`taxonomy_license_structures`** | **`taxonomy_repo.list_license_structures()`** |
 | **Regulatory Relevance** | **`taxonomy_regulatory_relevance`** | **`taxonomy_repo.list_regulatory_relevance()`** |
 | **Benchmark Accreditation** | **`taxonomy_benchmark_accreditations`** | **`taxonomy_repo.list_benchmark_accreditations()`** |
@@ -31,13 +31,14 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 but defined in `shared/reference_data.py` as `DataType`, imported as `TaxonomyDataType`
 in `taxonomy/models.py`. Not counted as a standalone taxonomy domain dimension.
 
-**Pricing Market notes (migrations p97 + p98):**
-- Replaces the former `geography_regions` + `geographies` reference data tables.
-- Model: `TaxonomyPricingMarket` defined directly in `taxonomy/models.py`. `Geography` class fully removed.
-- `region_code` FK → `taxonomy_regions.code` — replaces the dropped `geography_regions` bridge table.
-- Downstream coverage refs use UUID (`product_market_coverages.pricing_market_id`) not `code` — deactivation guard intentionally omitted.
-- Coverage junction: `product_market_coverages` (renamed from `product_geography_coverages`). Column `pricing_market_id` FK → `taxonomy_pricing_markets.id`.
-- `OverlapDimension.MARKET` (renamed from `GEOGRAPHY`). `overlap_analyses.market_overlap_pct` (renamed from `geography_overlap_pct`).
+**Geographic Market notes (migrations p97, p98, p110, p111):**
+- Renamed from `TaxonomyPricingMarket` / `taxonomy_pricing_markets` in p111.
+- Model: `TaxonomyGeographicMarket` defined in `taxonomy/models.py`.
+- `region_code` FK → `taxonomy_regions.code` — provides broad parent region for each market.
+- Coverage refs use `geographic_market_code` (code string FK, ON DELETE RESTRICT) not UUID — deactivation guard wired via `check_taxonomy_code_references["geographic_markets"]`.
+- Coverage junction: `product_market_coverages`. Column `geographic_market_code` FK → `taxonomy_geographic_markets(code)`.
+- 17 contaminated entries (benchmark hubs + exchange venues + geographic zones) removed in p110.
+- `OverlapDimension.MARKET`. `overlap_analyses.market_overlap_pct`.
 
 Only remaining enum: `SwitchingDifficulty` (no taxonomy table, used in schema validation).
 
@@ -186,8 +187,10 @@ When adding a new taxonomy value, follow the p51 pattern with `ON CONFLICT (code
 | `p105a1b2c3d4e5` | **Gap 3 — Add taxonomy_benchmark_accreditations + vendor_products.benchmark_accreditation FK.** 4 seed codes (NON_REGULATED, IOSCO_COMPLIANT, EU_BMR_REGULATED, MULTI_ACCREDITED). Nullable FK on vendor_products.benchmark_accreditation ON DELETE RESTRICT. | `taxonomy_benchmark_accreditations` *(new)*, `vendor_products` |
 | `p106a1b2c3d4e5` | **Structural Error 1 fix — soft-deactivate ENTERPRISE_LICENSE in taxonomy_pricing_models.** Migrates the 2 affected vendor_products rows (Bloomberg Data License, Wood Mackenzie Lens) to license_structure=ENTERPRISE_WIDE; clears pricing_model. Zero data lost. | `taxonomy_pricing_models`, `vendor_products` |
 | `p107a1b2c3d4e5` | **Structural Error 2 fix — soft-deactivate HISTORICAL_ARCHIVES in taxonomy_delivery_methods.** Data content type, not a delivery channel. Zero products reference it. Equivalent concept exists as HISTORICAL_DATA in taxonomy_data_types. | `taxonomy_delivery_methods` |
+| `p110a1b2c3d4e5` | **Contamination cleanup — DELETE 17 non-geographic entries from taxonomy_pricing_markets.** Removes: 11 commodity benchmark hubs (TTF, HENRY_HUB, CUSHING_WTI, LME_LONDON, NBP, JKM_ASIA, QATAR_LNG, ESPO, URALS, NWE_CHEMICALS, EUROPEAN_POWER), 3 exchange venues (COMEX_NYMEX, CBOT_CHICAGO, SHFE_SHANGHAI), 3 geographic zones (NORTH_SEA, MEDITERRANEAN, FREIGHT_GLOBAL). All had zero usage in product_market_coverages. | `taxonomy_pricing_markets` |
+| `p111a1b2c3d4e5` | **Rename taxonomy_pricing_markets → taxonomy_geographic_markets + swap UUID FK → code FK.** Renames table. Adds `geographic_market_code VARCHAR(100)` to `product_market_coverages`, backfills from code, sets NOT NULL, adds FK ON DELETE RESTRICT. Drops old `pricing_market_id UUID` column and FK. Replaces partial unique index. | `taxonomy_geographic_markets` *(renamed)*, `product_market_coverages` |
 
-**Current totals (as of p107):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=8, criticalities=9, pricing_models=10 active (1 soft-deactivated: ENTERPRISE_LICENSE), delivery_methods=11 active (1 soft-deactivated: HISTORICAL_ARCHIVES), embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, rating_levels=3, pricing_markets=37, **license_structures=5** (p103), **regulatory_relevance=6** (p104), **benchmark_accreditations=4** (p105).
+**Current totals (as of p111):** vendor_types=6, segments=12, subsegments=42, market_sectors=21, regions=8, criticalities=9, pricing_models=10 active (1 soft-deactivated: ENTERPRISE_LICENSE), delivery_methods=11 active (1 soft-deactivated: HISTORICAL_ARCHIVES), embeddedness_indicators=8 (STANDALONE retired, 2 added), product_categories=10 active (4 soft-deleted), data_types=14 active (1 soft-deleted), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, rating_levels=3, **geographic_markets=20** (renamed from pricing_markets; 17 contaminated entries deleted in p110), **license_structures=5** (p103), **regulatory_relevance=6** (p104), **benchmark_accreditations=4** (p105).
 
 ---
 

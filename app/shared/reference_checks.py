@@ -18,11 +18,12 @@ from app.domains.contracts.models import Subscription, SubscriptionDependency  #
 from app.domains.vendors.models import (
     ProductCapability,
     ProductDeliveryMethod,
+    ProductMarketCoverage,
     Vendor,
     VendorProduct,
     VendorSecondarySegment,
 )
-from app.domains.taxonomy.models import TaxonomyPricingMarket  # cross-domain reference check
+from app.domains.taxonomy.models import TaxonomyGeographicMarket  # cross-domain reference check
 from app.shared.reference_data import (
     Commodity,
     CommodityCategory,
@@ -80,7 +81,10 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     ],
     "regions": [
         (Vendor, Vendor.primary_region, "primary_region"),
-        (TaxonomyPricingMarket, TaxonomyPricingMarket.region_code, "region_code"),
+        (TaxonomyGeographicMarket, TaxonomyGeographicMarket.region_code, "region_code"),
+    ],
+    "geographic_markets": [
+        (ProductMarketCoverage, ProductMarketCoverage.geographic_market_code, "geographic_market_code"),
     ],
     # taxonomy_rating_levels (new in p64) — §18.8 L3 deactivation guard
     "rating_levels": [
@@ -158,7 +162,6 @@ async def check_reference_data_references(
     from app.domains.vendors.models import (
         ProductCommodityCoverage,
         ProductDatatypeCoverage,
-        ProductMarketCoverage,
     )
 
     refs: list[dict] = []
@@ -166,9 +169,6 @@ async def check_reference_data_references(
     checks: dict[str, list[tuple]] = {
         "commodity": [
             (ProductCommodityCoverage, ProductCommodityCoverage.commodity_id, "commodity_id"),
-        ],
-        "pricing_market": [
-            (ProductMarketCoverage, ProductMarketCoverage.pricing_market_id, "pricing_market_id"),
         ],
         "data_type": [
             (ProductDatatypeCoverage, ProductDatatypeCoverage.data_type_id, "data_type_id"),
