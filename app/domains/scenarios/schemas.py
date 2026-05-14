@@ -65,6 +65,14 @@ class ScenarioRead(ReadBaseModel):
     current_annual_cost: Decimal
     projected_annual_cost: Decimal
     estimated_annual_savings: Decimal
+    year1_switching_cost_estimate: Decimal | None = Field(
+        None,
+        description="One-time switching cost estimate for SUBSTITUTE actions (sum across vendors)",
+    )
+    year1_net_savings_estimate: Decimal | None = Field(
+        None,
+        description="Year 1 net = estimated_annual_savings - year1_switching_cost_estimate",
+    )
     # currency_code is the reporting_currency these monetary totals are denominated in.
     # Populated by _recompute_scenario_totals; null for scenarios with no actions yet.
     currency_code: str | None

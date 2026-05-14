@@ -21,6 +21,7 @@ from app.core.security import CurrentUser
 from app.domains.approvals import service as approval_service
 from app.domains.approvals.schemas import SubmitForApprovalRequest
 from app.domains.scenarios import repository as repo
+from app.domains.scenarios.tco_service import estimate_scenario_switching_cost
 from app.shared.fx import get_fx_rate_map
 from app.domains.scenarios.models import OptimisationScenario, ScenarioAction
 from app.domains.scenarios.schemas import (
@@ -315,6 +316,9 @@ async def get_scenario_detail(
         if (vrs := risk_by_vendor.get(vid)) is not None
     ]
 
+    sw_cost = await estimate_scenario_switching_cost(
+        session, scenario.tenant_id, scenario.actions
+    )
     return ScenarioDetailRead(
         scenario_id=scenario.scenario_id,
         tenant_id=scenario.tenant_id,
@@ -327,6 +331,8 @@ async def get_scenario_detail(
         current_annual_cost=current_cost,
         projected_annual_cost=projected_cost,
         estimated_annual_savings=savings,
+        year1_switching_cost_estimate=sw_cost if sw_cost > 0 else None,
+        year1_net_savings_estimate=(savings - sw_cost).quantize(Decimal("0.01")) if sw_cost > 0 else None,
         currency_code=scenario.currency_code,
         savings_confidence=scenario.savings_confidence,
         implementation_risk=scenario.implementation_risk,
@@ -376,7 +382,18 @@ async def list_scenarios(
         return [], total
     creator_ids = list({s.created_by for s in scenarios_orm})
     name_map = await _fetch_creator_names(session, creator_ids)
-    return [_scenario_orm_to_read(s, name_map.get(s.created_by)) for s in scenarios_orm], total
+
+    enriched: list[ScenarioRead] = []
+    for s in scenarios_orm:
+        read = _scenario_orm_to_read(s, name_map.get(s.created_by))
+        sw_cost = await estimate_scenario_switching_cost(session, s.tenant_id, s.actions)
+        if sw_cost > 0:
+            read.year1_switching_cost_estimate = sw_cost
+            read.year1_net_savings_estimate = (
+                read.estimated_annual_savings - sw_cost
+            ).quantize(Decimal("0.01"))
+        enriched.append(read)
+    return enriched, total
 
 
 async def update_scenario(

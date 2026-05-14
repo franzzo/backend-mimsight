@@ -51,6 +51,44 @@ def _switching_cost_from_difficulty(
     return (annual_cost * multiplier).quantize(Decimal("0.01"))
 
 
+async def estimate_scenario_switching_cost(
+    session: AsyncSession,
+    tenant_id: UUID,
+    scenario_actions: list[ScenarioAction],
+) -> Decimal:
+    """Quick estimate of total one-time switching cost for a scenario.
+
+    Sums _switching_cost_from_difficulty across all SUBSTITUTE_PRODUCT actions.
+    Source vendor resolved via subscription → contract join (same path as full TCO).
+    Returns Decimal("0") when no SUBSTITUTE actions or no vendor risk data available.
+    Used by ScenarioRead list view — does NOT invoke the full TCO engine.
+    """
+    from sqlalchemy import select as _select
+    from app.domains.contracts.models import Contract
+    from app.domains.portfolio_insights import repository as pi_repo
+
+    total = Decimal("0")
+    for action in scenario_actions:
+        if action.action_type != ScenarioActionType.SUBSTITUTE_PRODUCT:
+            continue
+        if action.subscription_id is None or action.current_annual_cost is None:
+            continue
+        sub_row = await session.execute(
+            _select(Contract.vendor_id)
+            .join(Subscription, Subscription.contract_id == Contract.contract_id)
+            .where(Subscription.subscription_id == action.subscription_id)
+        )
+        source_vendor_id = sub_row.scalar_one_or_none()
+        if source_vendor_id is None:
+            continue
+        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
+            session, tenant_id, source_vendor_id
+        )
+        sw = vendor_risk.switching_difficulty if vendor_risk else None
+        total += _switching_cost_from_difficulty(sw, Decimal(str(action.current_annual_cost)))
+    return total
+
+
 def _transition_risk_level(
     product_criticality: str | None,
 ) -> str:
