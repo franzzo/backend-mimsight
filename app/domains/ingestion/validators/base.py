@@ -154,7 +154,7 @@ async def _build_lookup_cache(session: AsyncSession) -> _LookupCache:
     """Pre-load all entities needed for validation (tenant-scoped via RLS)."""
     # Vendors (shared, not tenant-scoped)
     result = await session.execute(
-        select(Vendor).where(Vendor.deleted_at.is_(None), Vendor.is_active.is_(True))
+        select(Vendor).where(Vendor.deleted_at.is_(None))
     )
     vendors_list = list(result.scalars().all())
     vendors = {v.vendor_name.lower(): v for v in vendors_list}

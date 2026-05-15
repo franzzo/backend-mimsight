@@ -68,6 +68,8 @@ async def _preflight_vendor_catalog(
 
     vendor_categories = _collect_values(rows, "vendor_type")
     segments = _collect_values(rows, "primary_segment") | _collect_array_values(rows, "secondary_segments")
+    market_sectors = _collect_values(rows, "market_sector")
+    regions = _collect_values(rows, "primary_region")
     pricing_values = set()
     for col in ("pricing_by_market_data", "pricing_by_terminal", "pricing_by_region", "pricing_by_enterprise"):
         pricing_values |= _collect_values(rows, col)
@@ -83,6 +85,18 @@ async def _preflight_vendor_catalog(
         missing = segments - valid
         if missing:
             errors.append(f"Unknown segment values: {', '.join(sorted(missing))}")
+
+    if market_sectors:
+        valid = {r.code for r in await taxonomy_repo.list_market_sectors(session, include_inactive=False)}
+        missing = market_sectors - valid
+        if missing:
+            errors.append(f"Unknown market_sector values: {', '.join(sorted(missing))}")
+
+    if regions:
+        valid = {r.code for r in await taxonomy_repo.list_regions(session, include_inactive=False)}
+        missing = regions - valid
+        if missing:
+            errors.append(f"Unknown primary_region values: {', '.join(sorted(missing))}")
 
     if pricing_values:
         valid = {r.code for r in await taxonomy_repo.list_pricing_models(session, include_inactive=False)}
@@ -102,12 +116,18 @@ async def _preflight_product_catalog(
     pricing_models = _collect_values(rows, "pricing_model")
     criticalities = _collect_values(rows, "product_criticality")
     subsegments = _collect_values(rows, "product_subsegment")
+    update_frequencies = _collect_values(rows, "update_frequency")
+    license_structures = _collect_values(rows, "license_structure")
+    benchmark_accreditations = _collect_values(rows, "benchmark_accreditation")
 
     checks = [
         (product_categories, taxonomy_repo.list_product_categories, "product_category"),
         (pricing_models, taxonomy_repo.list_pricing_models, "pricing_model"),
         (criticalities, taxonomy_repo.list_criticalities, "product_criticality"),
         (subsegments, taxonomy_repo.list_subsegments, "product_subsegment"),
+        (update_frequencies, taxonomy_repo.list_update_frequencies, "update_frequency"),
+        (license_structures, taxonomy_repo.list_license_structures, "license_structure"),
+        (benchmark_accreditations, taxonomy_repo.list_benchmark_accreditations, "benchmark_accreditation"),
     ]
 
     for values, repo_fn, field_name in checks:
