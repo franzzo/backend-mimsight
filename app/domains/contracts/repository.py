@@ -22,7 +22,7 @@ from app.domains.contracts.models import (
     SubscriptionDependency,
     SubscriptionUserAssignment,
 )
-from app.domains.contracts.schemas import BUAllocationMatrixRead
+from app.domains.contracts.schemas import BUAllocationMatrixRead, OfficeLocationMatrixRead
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
 from app.domains.taxonomy.models import TaxonomyCriticality, TaxonomyRatingLevel  # cross-domain JOIN dependency
@@ -658,8 +658,9 @@ async def list_user_assignments_by_subscription(
     offset: int = 0,
     include_removed: bool = False,
     business_unit_id: UUID | None = None,
+    office_location: str | None = None,
 ) -> tuple[list[SubscriptionUserAssignment], int]:
-    """List user assignments for a subscription, optionally filtered by business unit."""
+    """List user assignments for a subscription, optionally filtered by business unit or office location."""
     base = select(SubscriptionUserAssignment).where(
         SubscriptionUserAssignment.subscription_id == subscription_id,
         SubscriptionUserAssignment.deleted_at.is_(None),
@@ -676,6 +677,10 @@ async def list_user_assignments_by_subscription(
     if business_unit_id is not None:
         base = base.where(SubscriptionUserAssignment.business_unit_id == business_unit_id)
         count_q = count_q.where(SubscriptionUserAssignment.business_unit_id == business_unit_id)
+
+    if office_location is not None:
+        base = base.where(SubscriptionUserAssignment.user_office_location == office_location)
+        count_q = count_q.where(SubscriptionUserAssignment.user_office_location == office_location)
 
     if not include_removed:
         base = base.where(SubscriptionUserAssignment.removed_date.is_(None))
@@ -961,6 +966,164 @@ async def get_bu_allocation_matrix(
             reporting_currency=reporting_currency,
             business_unit_id=str(row.business_unit_id) if row.business_unit_id is not None else None,
             business_unit_name=row.business_unit_name,
+            user_count=row.user_count,
+            product_category=row.product_category,
+        )
+        for row in rows
+    ]
+
+
+async def get_office_location_matrix(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    fx_map: dict[str, Decimal],
+    reporting_currency: str,
+    commodity_category: str | None = None,
+    vendor_name: str | None = None,
+    product_category: str | None = None,
+) -> list[OfficeLocationMatrixRead]:
+    """Get subscription × office_location allocation matrix.
+
+    Same structure as get_bu_allocation_matrix but groups by user_office_location
+    instead of business_unit_id.  Includes a synthetic unallocated row for
+    subscriptions whose users have no office_location recorded.
+    """
+    from sqlalchemy import literal, null
+
+    # Part 1: subscriptions that have at least one user with an office_location.
+    stmt = (
+        select(
+            SubscriptionUserAssignment.subscription_id,
+            SubscriptionUserAssignment.user_office_location,
+            func.count(SubscriptionUserAssignment.assignment_id).label("user_count"),
+            VendorProduct.product_name,
+            VendorProduct.product_category,
+            Vendor.vendor_name,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+        )
+        .join(
+            Subscription,
+            (SubscriptionUserAssignment.subscription_id == Subscription.subscription_id)
+            & (Subscription.deleted_at.is_(None)),
+        )
+        .join(
+            VendorProduct,
+            (Subscription.product_id == VendorProduct.product_id)
+            & (VendorProduct.deleted_at.is_(None)),
+        )
+        .join(
+            Vendor,
+            (VendorProduct.vendor_id == Vendor.vendor_id)
+            & (Vendor.deleted_at.is_(None)),
+        )
+        .where(
+            SubscriptionUserAssignment.tenant_id == tenant_id,
+            SubscriptionUserAssignment.deleted_at.is_(None),
+            SubscriptionUserAssignment.removed_date.is_(None),
+            SubscriptionUserAssignment.user_office_location.is_not(None),
+        )
+        .group_by(
+            SubscriptionUserAssignment.subscription_id,
+            SubscriptionUserAssignment.user_office_location,
+            VendorProduct.product_name,
+            VendorProduct.product_category,
+            Vendor.vendor_name,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+        )
+    )
+
+    # Part 2: subscriptions with NO office_location-tagged users — synthetic unallocated row.
+    has_office_assigned = (
+        select(literal(1))
+        .where(
+            SubscriptionUserAssignment.subscription_id == Subscription.subscription_id,
+            SubscriptionUserAssignment.tenant_id == tenant_id,
+            SubscriptionUserAssignment.user_office_location.is_not(None),
+            SubscriptionUserAssignment.deleted_at.is_(None),
+            SubscriptionUserAssignment.removed_date.is_(None),
+        )
+        .correlate(Subscription)
+        .exists()
+    )
+    unallocated_stmt = (
+        select(
+            Subscription.subscription_id,
+            null().label("user_office_location"),
+            literal(0).label("user_count"),
+            VendorProduct.product_name,
+            VendorProduct.product_category,
+            Vendor.vendor_name,
+            Subscription.annual_cost,
+            Subscription.currency_code,
+        )
+        .join(
+            VendorProduct,
+            (Subscription.product_id == VendorProduct.product_id)
+            & (VendorProduct.deleted_at.is_(None)),
+        )
+        .join(
+            Vendor,
+            (VendorProduct.vendor_id == Vendor.vendor_id)
+            & (Vendor.deleted_at.is_(None)),
+        )
+        .where(
+            Subscription.tenant_id == tenant_id,
+            Subscription.deleted_at.is_(None),
+            ~has_office_assigned,
+        )
+    )
+
+    if commodity_category:
+        from app.shared.reference_data import Commodity, CommodityCategory
+
+        commodity_filter = (
+            select(literal(1))
+            .where(
+                ProductCommodityCoverage.product_id == VendorProduct.product_id,
+                ProductCommodityCoverage.commodity_id == Commodity.commodity_id,
+                Commodity.category_id == CommodityCategory.category_id,
+                CommodityCategory.category_code == commodity_category,
+                ProductCommodityCoverage.deleted_at.is_(None),
+            )
+            .correlate(VendorProduct)
+            .exists()
+        )
+        stmt = stmt.where(commodity_filter)
+        unallocated_stmt = unallocated_stmt.where(commodity_filter)
+
+    if vendor_name is not None:
+        stmt = stmt.where(Vendor.vendor_name == vendor_name)
+        unallocated_stmt = unallocated_stmt.where(Vendor.vendor_name == vendor_name)
+
+    if product_category is not None:
+        stmt = stmt.where(VendorProduct.product_category == product_category)
+        unallocated_stmt = unallocated_stmt.where(VendorProduct.product_category == product_category)
+
+    combined = stmt.union_all(unallocated_stmt)
+    result = await session.execute(combined)
+    rows = result.all()
+
+    def _normalise(annual_cost: float, currency_code: str) -> float | None:
+        if currency_code == reporting_currency:
+            return annual_cost
+        rate = fx_map.get(currency_code)
+        if rate is None:
+            return None  # R-CST-01: no FX rate — exclude from aggregates
+        return float(Decimal(str(annual_cost)) * rate)
+
+    return [
+        OfficeLocationMatrixRead(
+            subscription_id=str(row.subscription_id),
+            subscription_name=row.product_name,
+            vendor_name=row.vendor_name,
+            annual_cost=float(row.annual_cost),
+            currency_code=row.currency_code,
+            normalised_cost=_normalise(float(row.annual_cost), row.currency_code),
+            reporting_currency=reporting_currency,
+            office_location=row.user_office_location,
             user_count=row.user_count,
             product_category=row.product_category,
         )

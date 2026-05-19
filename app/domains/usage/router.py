@@ -11,7 +11,7 @@ from app.core.security import CurrentUser, get_current_user
 from app.domains.tenants import repository as tenant_repo
 from app.domains.usage import service
 from app.domains.contracts import service as contracts_service
-from app.domains.contracts.schemas import BUAllocationMatrixRead
+from app.domains.contracts.schemas import BUAllocationMatrixRead, OfficeLocationMatrixRead
 from app.domains.usage.schemas import (
     DormantSubscriptionRead,
     UnderUtilisedRead,
@@ -233,6 +233,27 @@ async def get_bu_allocation_matrix(
     This helps identify cross-BU shared subscriptions and cost allocation patterns.
     """
     return await contracts_service.get_bu_allocation_matrix(
+        session, current_user.tenant_id,
+        commodity_category=commodity_category,
+        vendor_name=vendor_name,
+        product_category=product_category,
+    )
+
+
+@usage_router.get("/office-location-matrix", response_model=list[OfficeLocationMatrixRead])
+async def get_office_location_matrix(
+    commodity_category: str | None = Query(None),
+    vendor_name: str | None = Query(None),
+    product_category: str | None = Query(None),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Get subscription × office location allocation matrix.
+
+    Returns which office locations are using the same subscriptions/products.
+    Each entry shows: subscription_id, office_location, and user_count.
+    """
+    return await contracts_service.get_office_location_matrix(
         session, current_user.tenant_id,
         commodity_category=commodity_category,
         vendor_name=vendor_name,

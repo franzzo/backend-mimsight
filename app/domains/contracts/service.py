@@ -29,6 +29,7 @@ from app.domains.contracts.models import (
 )
 from app.domains.contracts.schemas import (
     BUAllocationMatrixRead,
+    OfficeLocationMatrixRead,
     ClauseCreate,
     ClauseRead,
     CostComponentRead,
@@ -676,8 +677,9 @@ async def list_user_assignments(
     offset: int = 0,
     include_removed: bool = False,
     business_unit_id: UUID | None = None,
+    office_location: str | None = None,
 ) -> tuple[list[SubscriptionUserAssignment], int]:
-    """List user assignments for a subscription, optionally filtered by business unit."""
+    """List user assignments for a subscription, optionally filtered by business unit or office location."""
     # Ensure subscription exists
     await get_subscription(session, subscription_id)
     return await repo.list_user_assignments_by_subscription(
@@ -687,6 +689,7 @@ async def list_user_assignments(
         offset=offset,
         include_removed=include_removed,
         business_unit_id=business_unit_id,
+        office_location=office_location,
     )
 
 
@@ -831,6 +834,33 @@ async def get_bu_allocation_matrix(
     reporting_currency = tenant.reporting_currency
     fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
     return await repo.get_bu_allocation_matrix(
+        session, tenant_id,
+        fx_map=fx_map,
+        reporting_currency=reporting_currency,
+        commodity_category=commodity_category,
+        vendor_name=vendor_name,
+        product_category=product_category,
+    )
+
+
+async def get_office_location_matrix(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    commodity_category: str | None = None,
+    vendor_name: str | None = None,
+    product_category: str | None = None,
+) -> list[OfficeLocationMatrixRead]:
+    """Get the subscription × office location allocation matrix.
+
+    Shows which office locations are paying for the same subscriptions/products.
+    Costs are FX-normalised to the tenant's reporting currency (R-CST-01).
+    """
+    from app.domains.tenants.service import get_tenant
+    tenant = await get_tenant(session, tenant_id)
+    reporting_currency = tenant.reporting_currency
+    fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+    return await repo.get_office_location_matrix(
         session, tenant_id,
         fx_map=fx_map,
         reporting_currency=reporting_currency,

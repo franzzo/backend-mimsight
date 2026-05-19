@@ -676,3 +676,22 @@ class BUAllocationMatrixRead(ApiResponseModel):
     business_unit_name: str | None
     user_count: int
     product_category: str
+
+
+class OfficeLocationMatrixRead(ApiResponseModel):
+    """One (subscription × office_location) cell in the office location allocation matrix.
+
+    office_location is None for the synthetic "unallocated" row — subscriptions whose
+    users have no office_location set.  Same FX normalisation rules as BUAllocationMatrixRead.
+    """
+
+    subscription_id: str
+    subscription_name: str
+    vendor_name: str
+    annual_cost: float
+    currency_code: str
+    normalised_cost: float | None
+    reporting_currency: str
+    office_location: str | None
+    user_count: int
+    product_category: str
