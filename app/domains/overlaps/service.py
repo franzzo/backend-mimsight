@@ -36,9 +36,12 @@ from app.shared.fx import get_fx_rate_map
 if TYPE_CHECKING:
     from app.domains.overlaps.engine import OverlapResult
     from app.domains.overlaps.schemas import (
+        OverlapCapabilityComparisonRead,
         OverlapDetailRead,
         OverlapDiffRead,
+        OverlapExpandedContextRead,
         OverlapSummaryRead,
+        OverlapTopAlertRead,
         OverlapTrendRead,
     )
 
@@ -1075,6 +1078,73 @@ async def _compute_nucleus_coverage_names(
         "markets":     [market_names.get(m, m)         for m in market_codes],
         "datatypes":   [datatype_names.get(d, str(d))  for d in datatype_ids],
     }
+
+
+# ─── Expanded Row Context ─────────────────────────────────────────────────
+
+
+async def get_overlap_expanded_context(
+    session: AsyncSession,
+    overlap_id: UUID,
+) -> "OverlapExpandedContextRead":
+    """Return all data for the 4-panel expanded row view."""
+    from app.domains.overlaps.schemas import (
+        OverlapExpandedContextRead,
+        SubscriptionUsageContext,
+    )
+
+    data = await repo.get_overlap_expanded_context(session, overlap_id)
+    if not data:
+        raise EntityNotFound("OverlapAnalysis", overlap_id)
+
+    return OverlapExpandedContextRead(
+        overlap_id=data["overlap_id"],
+        contract_a_end_date=data["contract_a_end_date"],
+        contract_a_notice_period_days=data["contract_a_notice_period_days"],
+        contract_b_end_date=data["contract_b_end_date"],
+        contract_b_notice_period_days=data["contract_b_notice_period_days"],
+        preferred_retain_subscription_id=data["preferred_retain_subscription_id"],
+        preferred_retain_reason=data["preferred_retain_reason"],
+        shared_delivery_methods=data["shared_delivery_methods"],
+        subscription_a=SubscriptionUsageContext(**data["subscription_a"]),
+        subscription_b=SubscriptionUsageContext(**data["subscription_b"]),
+    )
+
+
+async def get_overlap_capabilities(
+    session: AsyncSession,
+    overlap_id: UUID,
+) -> "OverlapCapabilityComparisonRead":
+    """Return capability Venn diagram data for an overlap pair."""
+    from app.domains.overlaps.schemas import OverlapCapabilityComparisonRead
+
+    overlap = await get_overlap(session, overlap_id)
+    caps = await repo.get_capability_comparison(session, overlap.product_a_id, overlap.product_b_id)
+    return OverlapCapabilityComparisonRead(
+        overlap_id=overlap_id,
+        product_a_id=overlap.product_a_id,
+        product_b_id=overlap.product_b_id,
+        product_a_only=caps["product_a_only"],
+        shared=caps["shared"],
+        product_b_only=caps["product_b_only"],
+    )
+
+
+async def get_top_alert(
+    session: AsyncSession,
+    current_user: CurrentUser,
+) -> "OverlapTopAlertRead | None":
+    """Return the highest-priority overlap for the alert banner, or None."""
+    from app.domains.overlaps.schemas import OverlapTopAlertRead
+
+    data = await repo.get_top_alert_overlap(session, current_user.tenant_id)
+    if not data:
+        return None
+    overlap_id = data["overlap_id"]
+    return OverlapTopAlertRead(
+        **data,
+        plan_consolidation_url=f"/scenarios/new?overlap_id={overlap_id}",
+    )
 
 
 def _find_minimum_cost_subset(

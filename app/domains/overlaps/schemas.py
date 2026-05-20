@@ -1,6 +1,6 @@
 """Pydantic v2 schemas for Overlap Analysis."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -320,3 +320,74 @@ class AlternativeProductsRead(ApiResponseModel):
     current_product_name: str | None
     alternatives: list[AlternativeProduct] = []
     min_coverage_threshold: Decimal
+
+
+# ─── Expanded Row Context (single round-trip for all 4 panels) ──────────────
+
+
+class SubscriptionUsageContext(BaseModel):
+    """Usage and seat data for a single subscription in the expanded row."""
+
+    licensed_seats: int | None = None
+    actual_users: int | None = None
+    utilisation_pct: Decimal | None = None
+    last_access_date: date | None = None
+
+
+class OverlapExpandedContextRead(ApiResponseModel):
+    """All data required by the 4-panel expanded row — single API round-trip.
+
+    Aggregates contract details, delivery format, usage data, and preferred
+    vendor recommendation so the frontend avoids N+4 sequential fetches.
+    """
+
+    overlap_id: UUID
+    # Contract Details panel
+    contract_a_end_date: date | None = None
+    contract_a_notice_period_days: int | None = None
+    contract_b_end_date: date | None = None
+    contract_b_notice_period_days: int | None = None
+    preferred_retain_subscription_id: UUID | None = None
+    preferred_retain_reason: str | None = None   # "LOWER_COST" | "HARDER_TO_REPLACE"
+    # Overlap Breakdown panel: shared delivery formats
+    shared_delivery_methods: list[str] = []
+    # Usage Comparison panel
+    subscription_a: SubscriptionUsageContext
+    subscription_b: SubscriptionUsageContext
+
+
+# ─── Capability Comparison (Venn diagram) ────────────────────────────────────
+
+
+class OverlapCapabilityComparisonRead(ApiResponseModel):
+    """Three-set capability breakdown for the Venn diagram in the expanded row."""
+
+    overlap_id: UUID
+    product_a_id: UUID
+    product_b_id: UUID
+    product_a_only: list[str] = []
+    shared: list[str] = []
+    product_b_only: list[str] = []
+
+
+# ─── Top Alert (contextual banner) ───────────────────────────────────────────
+
+
+class OverlapTopAlertRead(ApiResponseModel):
+    """Highest-priority overlap for the contextual alert banner.
+
+    Priority = composite_overlap_score × urgency_multiplier where
+    urgency is higher when the notice deadline is approaching.
+    """
+
+    overlap_id: UUID
+    product_a_name: str | None = None
+    product_b_name: str | None = None
+    vendor_a_name: str | None = None
+    composite_overlap_score: Decimal
+    combined_annual_cost: Decimal
+    potential_savings_high: Decimal | None = None
+    currency_code: str
+    urgent_vendor_name: str | None = None
+    days_to_notice_deadline: int | None = None
+    plan_consolidation_url: str = ""  # /scenarios/new?overlap_id={id}

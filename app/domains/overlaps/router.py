@@ -15,14 +15,17 @@ from app.domains.overlaps import coverage_impact_service
 from app.domains.overlaps.schemas import (
     AlternativeProductsRead,
     CancellationImpactRead,
+    OverlapCapabilityComparisonRead,
     OverlapClusterRead,
     OverlapComputeResult,
     OverlapCoverageDetailRead,
     OverlapDetailRead,
     OverlapDiffRead,
     OverlapExcludeRequest,
+    OverlapExpandedContextRead,
     OverlapRead,
     OverlapSummaryRead,
+    OverlapTopAlertRead,
     OverlapTrendRead,
 )
 from app.shared.enums import OverlapDimension
@@ -210,6 +213,23 @@ async def get_alternative_products(
     )
 
 
+# ─── Expanded Row Context (must come before /{overlap_id}) ────────────────
+
+
+@overlap_router.get("/top-alert", response_model=OverlapTopAlertRead | None)
+async def get_top_alert(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return the single highest-priority overlap for the alert banner.
+
+    Priority is composite_overlap_score × urgency_multiplier where urgency
+    increases as the notice deadline approaches. Returns null when no
+    CRITICAL or HIGH overlaps exist.
+    """
+    return await service.get_top_alert(session, current_user)
+
+
 # ─── Overlap CRUD (parametrized routes come last) ─────────────────────────
 
 
@@ -253,6 +273,35 @@ async def get_overlap_details(
     """
     details = await repo.get_overlap_coverage_details(session, overlap_id, dimension)
     return details
+
+
+@overlap_router.get("/{overlap_id}/expanded-context", response_model=OverlapExpandedContextRead)
+async def get_overlap_expanded_context(
+    overlap_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return all data needed for the expanded row — single round-trip.
+
+    Aggregates contract details (end date, notice period), delivery format
+    overlap, usage comparison (seats, utilisation, last access), and the
+    preferred-vendor recommendation into one response.
+    """
+    return await service.get_overlap_expanded_context(session, overlap_id)
+
+
+@overlap_router.get("/{overlap_id}/capabilities", response_model=OverlapCapabilityComparisonRead)
+async def get_overlap_capabilities(
+    overlap_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return capability comparison for the Venn diagram in the expanded row.
+
+    Returns three sets: product_a_only, shared, product_b_only capability codes.
+    All sets are empty when no ProductCapability rows exist for either product.
+    """
+    return await service.get_overlap_capabilities(session, overlap_id)
 
 
 @overlap_router.get("/{overlap_id}/diff", response_model=OverlapDiffRead)

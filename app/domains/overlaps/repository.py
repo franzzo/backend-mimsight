@@ -4,10 +4,9 @@ All SQL lives here.
 """
 
 from decimal import Decimal
+from datetime import date as date_cls, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID
-
-from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, or_, select, over, case, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,17 +14,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 if TYPE_CHECKING:
     from app.domains.overlaps.engine import CoverageSet
 
-from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+from app.domains.contracts.models import Contract, Subscription, SubscriptionDependency, SubscriptionUserAssignment  # cross-domain JOIN dependency
+from app.domains.portfolio_insights.models import ProductSwitchingScore  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster, OverlapClusterPair
 from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
-    Vendor,
     ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
+    ProductDeliveryMethod,
     ProductMarketCoverage,
     VendorProduct,
+    Vendor,
 )
+from app.domains.usage.models import UsageRecord  # cross-domain JOIN dependency
 from app.shared.enums import DatatypeCoverageDepth, OverlapDimension, SubscriptionStatus
 
 OVERLAP_SORT_COLUMNS = {
@@ -784,4 +786,314 @@ async def get_capability_comparison(
         "product_a_only": list(caps_a - caps_b),
         "product_b_only": list(caps_b - caps_a),
         "shared": list(caps_a & caps_b),
+    }
+
+
+# ─── Expanded Row Context ──────────────────────────────────────────────────
+
+
+async def get_overlap_expanded_context(
+    session: AsyncSession,
+    overlap_id: UUID,
+) -> dict:
+    """Fetch all data for the 4-panel expanded row in a single aggregated call.
+
+    Cross-domain queries: contracts (Contract, Subscription, SubscriptionUserAssignment),
+    vendors (ProductDeliveryMethod), usage (UsageRecord).
+    Returns a plain dict; service layer builds the Pydantic schema.
+    """
+    overlap = await get_overlap_by_id(session, overlap_id)
+    if overlap is None:
+        return {}
+
+    sub_ids = [overlap.subscription_a_id, overlap.subscription_b_id]
+
+    # Fetch subscription + contract data in one JOIN
+    sub_result = await session.execute(
+        select(
+            Subscription.subscription_id,
+            Subscription.product_id,
+            Subscription.annual_cost,
+            Subscription.licensed_seats,
+            Subscription.actual_users,
+            Contract.contract_end_date,
+            Contract.notice_period_days,
+        )
+        .select_from(Subscription)
+        .join(Contract, Contract.contract_id == Subscription.contract_id)
+        .where(
+            Subscription.subscription_id.in_(sub_ids),
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    sub_rows: dict[UUID, object] = {row.subscription_id: row for row in sub_result.all()}
+
+    # Latest utilisation per subscription (most recent period_end)
+    util_data: dict[UUID, Decimal | None] = {}
+    for sub_id in sub_ids:
+        util_result = await session.execute(
+            select(UsageRecord.utilisation_pct)
+            .where(UsageRecord.subscription_id == sub_id)
+            .order_by(UsageRecord.period_end.desc())
+            .limit(1)
+        )
+        util_data[sub_id] = util_result.scalar_one_or_none()
+
+    # Latest last_access_date per subscription (MAX across all active assignments)
+    last_access: dict[UUID, date_cls | None] = {}
+    for sub_id in sub_ids:
+        la_result = await session.execute(
+            select(func.max(SubscriptionUserAssignment.last_access_date))
+            .where(
+                SubscriptionUserAssignment.subscription_id == sub_id,
+                SubscriptionUserAssignment.deleted_at.is_(None),
+            )
+        )
+        last_access[sub_id] = la_result.scalar_one_or_none()
+
+    # Shared delivery methods — query once, partition by product_id
+    row_a = sub_rows.get(overlap.subscription_a_id)
+    row_b = sub_rows.get(overlap.subscription_b_id)
+    shared_delivery: list[str] = []
+    if row_a and row_b:
+        dm_result = await session.execute(
+            select(
+                ProductDeliveryMethod.delivery_method_code,
+                ProductDeliveryMethod.product_id,
+            )
+            .where(
+                ProductDeliveryMethod.product_id.in_([row_a.product_id, row_b.product_id]),
+                ProductDeliveryMethod.deleted_at.is_(None),
+            )
+        )
+        all_dm = dm_result.all()
+        methods_a = {r.delivery_method_code for r in all_dm if r.product_id == row_a.product_id}
+        methods_b = {r.delivery_method_code for r in all_dm if r.product_id == row_b.product_id}
+        shared_delivery = sorted(methods_a & methods_b)
+
+    # Preferred vendor: lower annual_cost wins (LOWER_COST rule),
+    # UNLESS switching_difficulty_avg > 7 OR cheaper sub has MISSION_CRITICAL dependency
+    # then retain the harder-to-replace subscription (HARDER_TO_REPLACE rule).
+    preferred_sub_id: UUID | None = None
+    preferred_reason: str | None = None
+    if row_a and row_b:
+        cheaper_sub_id = (
+            overlap.subscription_a_id
+            if row_a.annual_cost <= row_b.annual_cost
+            else overlap.subscription_b_id
+        )
+        cheaper_product_id = (
+            row_a.product_id if cheaper_sub_id == overlap.subscription_a_id else row_b.product_id
+        )
+        other_sub_id = (
+            overlap.subscription_b_id
+            if cheaper_sub_id == overlap.subscription_a_id
+            else overlap.subscription_a_id
+        )
+
+        # Check switching_difficulty_avg for the cheaper product
+        sd_result = await session.execute(
+            select(ProductSwitchingScore.switching_difficulty_avg)
+            .where(
+                ProductSwitchingScore.product_id == cheaper_product_id,
+                ProductSwitchingScore.deleted_at.is_(None),
+            )
+            .order_by(ProductSwitchingScore.computed_at.desc())
+            .limit(1)
+        )
+        switching_difficulty_avg = sd_result.scalar_one_or_none()
+        hard_to_switch = (
+            switching_difficulty_avg is not None and switching_difficulty_avg > Decimal("7")
+        )
+
+        # Check for MISSION_CRITICAL dependencies on the cheaper subscription
+        mc_result = await session.execute(
+            select(func.count())
+            .select_from(SubscriptionDependency)
+            .where(
+                SubscriptionDependency.subscription_id == cheaper_sub_id,
+                SubscriptionDependency.criticality == "MISSION_CRITICAL",
+                SubscriptionDependency.deleted_at.is_(None),
+            )
+        )
+        has_mission_critical = (mc_result.scalar_one() or 0) > 0
+
+        if hard_to_switch or has_mission_critical:
+            preferred_sub_id = other_sub_id
+            preferred_reason = "HARDER_TO_REPLACE"
+        else:
+            preferred_sub_id = cheaper_sub_id
+            preferred_reason = "LOWER_COST"
+
+    sub_a = sub_rows.get(overlap.subscription_a_id)
+    sub_b = sub_rows.get(overlap.subscription_b_id)
+
+    return {
+        "overlap_id": overlap_id,
+        "contract_a_end_date": sub_a.contract_end_date if sub_a else None,
+        "contract_a_notice_period_days": sub_a.notice_period_days if sub_a else None,
+        "contract_b_end_date": sub_b.contract_end_date if sub_b else None,
+        "contract_b_notice_period_days": sub_b.notice_period_days if sub_b else None,
+        "preferred_retain_subscription_id": preferred_sub_id,
+        "preferred_retain_reason": preferred_reason,
+        "shared_delivery_methods": shared_delivery,
+        "subscription_a": {
+            "licensed_seats": sub_a.licensed_seats if sub_a else None,
+            "actual_users": sub_a.actual_users if sub_a else None,
+            "utilisation_pct": util_data.get(overlap.subscription_a_id),
+            "last_access_date": last_access.get(overlap.subscription_a_id),
+        },
+        "subscription_b": {
+            "licensed_seats": sub_b.licensed_seats if sub_b else None,
+            "actual_users": sub_b.actual_users if sub_b else None,
+            "utilisation_pct": util_data.get(overlap.subscription_b_id),
+            "last_access_date": last_access.get(overlap.subscription_b_id),
+        },
+    }
+
+
+# ─── Top Alert ────────────────────────────────────────────────────────────
+
+
+async def get_top_alert_overlap(
+    session: AsyncSession,
+    tenant_id: UUID,
+) -> dict | None:
+    """Find the highest-priority non-excluded CRITICAL/HIGH overlap with renewal urgency.
+
+    Priority = composite_overlap_score × urgency_multiplier
+    urgency_multiplier = 1 + max(0, (90 - days_to_notice_deadline) / 90)
+
+    Fetches at most 20 candidates by score, then evaluates renewal urgency in Python
+    to avoid a complex correlated subquery. Cross-domain: contracts domain.
+    """
+    today = date_cls.today()
+
+    latest_ids = _latest_per_pair_subquery()
+    candidates_result = await session.execute(
+        select(
+            OverlapAnalysis.overlap_id,
+            OverlapAnalysis.product_a_id,
+            OverlapAnalysis.product_b_id,
+            OverlapAnalysis.subscription_a_id,
+            OverlapAnalysis.subscription_b_id,
+            OverlapAnalysis.composite_overlap_score,
+            OverlapAnalysis.combined_annual_cost,
+            OverlapAnalysis.potential_savings_high,
+            OverlapAnalysis.currency_code,
+        )
+        .where(
+            OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id)),
+            OverlapAnalysis.is_excluded.is_(False),
+            OverlapAnalysis.overlap_severity.in_(["CRITICAL", "HIGH"]),
+            OverlapAnalysis.tenant_id == tenant_id,
+            OverlapAnalysis.deleted_at.is_(None),
+        )
+        .order_by(OverlapAnalysis.composite_overlap_score.desc())
+        .limit(20)
+    )
+    candidates = candidates_result.all()
+    if not candidates:
+        return None
+
+    # Collect all subscription IDs across candidates for a batch contract fetch
+    all_sub_ids = list({
+        sub_id
+        for row in candidates
+        for sub_id in (row.subscription_a_id, row.subscription_b_id)
+    })
+
+    contract_result = await session.execute(
+        select(
+            Subscription.subscription_id,
+            Subscription.product_id,
+            Contract.contract_end_date,
+            Contract.notice_period_days,
+            Contract.notice_deadline_date,
+        )
+        .select_from(Subscription)
+        .join(Contract, Contract.contract_id == Subscription.contract_id)
+        .where(
+            Subscription.subscription_id.in_(all_sub_ids),
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    contract_map: dict[UUID, object] = {row.subscription_id: row for row in contract_result.all()}
+
+    # Score each candidate with urgency multiplier
+    best_row = None
+    best_priority = Decimal("-1")
+    best_days: int | None = None
+    best_urgent_product_id: UUID | None = None
+
+    for row in candidates:
+        min_days: int | None = None
+        urgent_product_id: UUID | None = None
+
+        for sub_id in (row.subscription_a_id, row.subscription_b_id):
+            cr = contract_map.get(sub_id)
+            if cr and cr.contract_end_date and cr.notice_period_days:
+                # Prefer precomputed notice_deadline_date when available; fall back to calculation
+                if cr.notice_deadline_date is not None:
+                    deadline = cr.notice_deadline_date
+                else:
+                    deadline = cr.contract_end_date - timedelta(days=cr.notice_period_days)
+                days = (deadline - today).days
+                # Only consider future deadlines — past deadlines are no longer actionable
+                if days >= 0 and (min_days is None or days < min_days):
+                    min_days = days
+                    urgent_product_id = cr.product_id
+
+        urgency = Decimal("1")
+        if min_days is not None:
+            days_clamped = max(0, min_days)
+            urgency = Decimal("1") + max(
+                Decimal("0"),
+                (Decimal("90") - Decimal(str(days_clamped))) / Decimal("90"),
+            )
+
+        priority = row.composite_overlap_score * urgency
+        if priority > best_priority:
+            best_priority = priority
+            best_row = row
+            best_days = min_days
+            best_urgent_product_id = urgent_product_id
+
+    if best_row is None:
+        return None
+
+    # Batch-fetch product/vendor names for best pair + urgent product
+    product_ids_needed = list({best_row.product_a_id, best_row.product_b_id})
+    if best_urgent_product_id:
+        product_ids_needed.append(best_urgent_product_id)
+
+    pv_result = await session.execute(
+        select(VendorProduct.product_id, VendorProduct.product_name, Vendor.vendor_name)
+        .select_from(VendorProduct)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .where(VendorProduct.product_id.in_(product_ids_needed))
+    )
+    product_map: dict[UUID, tuple[str | None, str | None]] = {
+        r.product_id: (r.product_name, r.vendor_name) for r in pv_result.all()
+    }
+
+    pa = product_map.get(best_row.product_a_id, (None, None))
+    pb = product_map.get(best_row.product_b_id, (None, None))
+    urgent_vendor = (
+        product_map.get(best_urgent_product_id, (None, None))[1]
+        if best_urgent_product_id
+        else None
+    )
+
+    return {
+        "overlap_id": best_row.overlap_id,
+        "product_a_name": pa[0],
+        "product_b_name": pb[0],
+        "vendor_a_name": pa[1],
+        "composite_overlap_score": best_row.composite_overlap_score,
+        "combined_annual_cost": best_row.combined_annual_cost,
+        "potential_savings_high": best_row.potential_savings_high,
+        "currency_code": best_row.currency_code,
+        "urgent_vendor_name": urgent_vendor,
+        "days_to_notice_deadline": best_days,
     }
