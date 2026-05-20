@@ -1300,7 +1300,7 @@ def _seed_overlap_clusters(conn) -> None:
     # BBG covers all 3 plus many more, so Argus/Platts have zero unique coverage.
     # BBG unique = its commodities/markets/datatypes minus those Argus and Platts also cover.
     bbg_unique_commodities = conn.execute(text("""
-        SELECT c.commodity_id::text
+        SELECT c.commodity_name
         FROM product_commodity_coverages pcc
         JOIN commodities c ON pcc.commodity_id = c.commodity_id
         WHERE pcc.product_id = (SELECT product_id FROM subscriptions WHERE subscription_id = :sub_id AND deleted_at IS NULL)
@@ -1315,8 +1315,9 @@ def _seed_overlap_clusters(conn) -> None:
     """), {"sub_id": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
 
     bbg_unique_markets = conn.execute(text("""
-        SELECT pmc.geographic_market_code
+        SELECT tgm.label
         FROM product_market_coverages pmc
+        JOIN taxonomy_geographic_markets tgm ON pmc.geographic_market_code = tgm.code
         WHERE pmc.product_id = (SELECT product_id FROM subscriptions WHERE subscription_id = :sub_id AND deleted_at IS NULL)
           AND pmc.deleted_at IS NULL
           AND pmc.geographic_market_code NOT IN (
@@ -1329,8 +1330,9 @@ def _seed_overlap_clusters(conn) -> None:
     """), {"sub_id": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
 
     bbg_unique_datatypes = conn.execute(text("""
-        SELECT pdc.data_type_id::text
+        SELECT dt.label
         FROM product_datatype_coverages pdc
+        JOIN taxonomy_data_types dt ON pdc.data_type_id = dt.data_type_id
         WHERE pdc.product_id = (SELECT product_id FROM subscriptions WHERE subscription_id = :sub_id AND deleted_at IS NULL)
           AND pdc.deleted_at IS NULL
           AND pdc.data_type_id NOT IN (
