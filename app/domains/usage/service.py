@@ -824,11 +824,10 @@ async def generate_insights(
             UsageInsightCard(
                 insight_type="dormant_alert",
                 severity="danger",
-                title=f"{n} dormant subscription{'s' if n != 1 else ''} detected",
+                title=f"Dormant subscriptions costing {_fmt_currency(total_waste, currency)}/yr",
                 body=(
-                    f"No logins recorded in the past {dormant_days} days. "
-                    f"These represent {_fmt_currency(total_waste, currency)} in "
-                    f"potential savings if consolidated or cancelled."
+                    f"{n} subscription{'s' if n != 1 else ''} with no logins in the past "
+                    f"{dormant_days} days. Consolidating or cancelling these could recover this spend."
                 ),
                 action_label="Review dormant list",
                 action_url="/usage?tab=dormant",
