@@ -19,6 +19,7 @@ from app.domains.contracts.models import Subscription  # cross-domain JOIN depen
 from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster, OverlapClusterPair
 from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
+    Vendor,
     ProductCapability,
     ProductCommodityCoverage,
     ProductDatatypeCoverage,
@@ -626,6 +627,32 @@ async def save_overlap_cluster_pairs(
     ]
     session.add_all(pairs)
     await session.flush()
+
+
+async def get_subscription_display_names(
+    session: AsyncSession,
+    subscription_ids: list[UUID],
+) -> dict[str, str]:
+    """Return {subscription_id_str: 'Vendor — Product'} for the given IDs.
+
+    Used to enrich OverlapClusterRead without storing names in the DB.
+    Batches all IDs in a single query; cross-domain JOIN on vendor_products and vendors.
+    """
+    if not subscription_ids:
+        return {}
+    q = (
+        select(Subscription.subscription_id, Vendor.vendor_name, VendorProduct.product_name)
+        .select_from(Subscription)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .where(Subscription.subscription_id.in_(subscription_ids))
+        .where(Subscription.deleted_at.is_(None))
+    )
+    result = await session.execute(q)
+    return {
+        str(row[0]): f"{row[1]} — {row[2]}"
+        for row in result.all()
+    }
 
 
 async def get_active_overlap_pairs_for_clustering(

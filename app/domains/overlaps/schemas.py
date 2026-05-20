@@ -169,6 +169,7 @@ class OverlapClusterRead(ReadBaseModel):
     cluster_datatype_ids: list[UUID]
     nucleus_coverage: NucleusCoverage
     subscription_ids: list[UUID]
+    subscription_names: dict[str, str]
     unique_coverage_by_subscription: dict
     full_redundancy_pct: Decimal
     partial_redundancy_pct: Decimal

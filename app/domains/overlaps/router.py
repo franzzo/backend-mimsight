@@ -110,7 +110,7 @@ async def list_overlap_clusters(
     clusters = await repo.get_overlap_clusters(
         session, current_user.tenant_id, skip, limit
     )
-    return clusters
+    return [await service._cluster_to_read(session, c) for c in clusters]
 
 
 @overlap_router.post("/clusters/compute", response_model=dict)
@@ -146,7 +146,7 @@ async def get_overlap_cluster(
     if not cluster:
         from app.core.exceptions import EntityNotFound
         raise EntityNotFound("OverlapCluster", cluster_id)
-    return cluster
+    return await service._cluster_to_read(session, cluster)
 
 
 # ─── Phase 4b: Trending (must come before /{overlap_id}) ──────────────────

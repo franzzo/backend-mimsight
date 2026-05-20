@@ -969,6 +969,26 @@ async def compute_overlap_clusters(
     return clusters
 
 
+# ─── Cluster read enrichment ──────────────────────────────────────────────────
+
+
+async def _cluster_to_read(
+    session: AsyncSession,
+    cluster: OverlapCluster,
+) -> "OverlapClusterRead":
+    """Enrich an OverlapCluster ORM object into a fully-resolved OverlapClusterRead.
+
+    subscription_names is a cross-domain field (requires JOIN to vendors) that is
+    absent from the ORM model — the _xxx_to_read() pattern is mandatory here per
+    the Service Boundary Rule in CLAUDE.md.
+    """
+    from app.domains.overlaps.schemas import OverlapClusterRead
+    names = await repo.get_subscription_display_names(session, cluster.subscription_ids)
+    return OverlapClusterRead.model_validate(
+        {**cluster.__dict__, "subscription_names": names}
+    )
+
+
 # ─── Cluster computation helpers ──────────────────────────────────────────────
 
 
