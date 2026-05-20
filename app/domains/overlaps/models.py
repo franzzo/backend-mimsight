@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -159,10 +159,19 @@ class OverlapCluster(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     cluster_commodity_ids: Mapped[list[uuid.UUID]] = mapped_column(
         ARRAY(Uuid), nullable=False, default=list,
     )
+    cluster_market_ids: Mapped[list[str]] = mapped_column(
+        ARRAY(String(100)), nullable=False, default=list,
+    )
+    cluster_datatype_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(Uuid), nullable=False, default=list,
+    )
     subscription_ids: Mapped[list[uuid.UUID]] = mapped_column(
         ARRAY(Uuid), nullable=False, default=list,
     )
     unique_coverage_by_subscription: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict,
+    )
+    nucleus_coverage: Mapped[dict] = mapped_column(
         JSONB, nullable=False, default=dict,
     )
     full_redundancy_pct: Mapped[float] = mapped_column(
@@ -190,4 +199,37 @@ class OverlapCluster(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     )
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
+    )
+
+    pairs: Mapped[list["OverlapClusterPair"]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan",
+    )
+
+
+# ─── OverlapClusterPair (Phase 5) ─────────────────────────────────────────────
+
+
+class OverlapClusterPair(TenantScopedMixin, Base):
+    """Join table linking a cluster to its constituent pairwise overlap analyses.
+
+    Enables traceability: given a cluster, which specific subscription pairs
+    define its overlap graph edges?  Rows are hard-deleted via delete_all_clusters
+    before each recomputation.
+    """
+    __tablename__ = "overlap_cluster_pairs"
+    __table_args__ = (
+        UniqueConstraint("cluster_id", "overlap_id", name="uq_cluster_pair"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=new_uuid,
+    )
+    cluster_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("overlap_clusters.cluster_id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    overlap_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("overlap_analyses.overlap_id"), nullable=False, index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow,
     )

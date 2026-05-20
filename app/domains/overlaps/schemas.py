@@ -151,13 +151,23 @@ class OverlapClusterCreate(BaseModel):
     subscription_ids: list[UUID] = []
 
 
+class NucleusCoverage(BaseModel):
+    """Human-readable shared coverage nucleus for a cluster."""
+    commodities: list[str] = []
+    markets: list[str] = []
+    datatypes: list[str] = []
+
+
 class OverlapClusterRead(ReadBaseModel):
-    """Multi-product overlap cluster for 3+ subscriptions."""
+    """Multi-product overlap cluster."""
 
     cluster_id: UUID
     tenant_id: UUID
     cluster_name: str | None
     cluster_commodity_ids: list[UUID]
+    cluster_market_ids: list[str]
+    cluster_datatype_ids: list[UUID]
+    nucleus_coverage: NucleusCoverage
     subscription_ids: list[UUID]
     unique_coverage_by_subscription: dict
     full_redundancy_pct: Decimal

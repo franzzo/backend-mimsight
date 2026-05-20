@@ -3,6 +3,7 @@
 All SQL lives here.
 """
 
+from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from app.domains.overlaps.engine import CoverageSet
 
 from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
-from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster
+from app.domains.overlaps.models import OverlapAnalysis, OverlapCoverageDetail, OverlapCluster, OverlapClusterPair
 from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
 from app.domains.vendors.models import (  # cross-domain JOIN dependency
     ProductCapability,
@@ -586,7 +587,19 @@ async def delete_all_clusters(
     session: AsyncSession,
     tenant_id: UUID,
 ) -> int:
-    """Soft-delete all overlap clusters for the tenant before recomputation (Bug 11 fix)."""
+    """Soft-delete all overlap clusters and hard-delete their pair links."""
+    # Hard-delete cluster pair links first (no soft-delete on join table)
+    active_cluster_ids_q = (
+        select(OverlapCluster.cluster_id)
+        .where(OverlapCluster.tenant_id == tenant_id)
+        .where(OverlapCluster.deleted_at.is_(None))
+    )
+    await session.execute(
+        delete(OverlapClusterPair).where(
+            OverlapClusterPair.cluster_id.in_(active_cluster_ids_q)
+        )
+    )
+    # Soft-delete the clusters themselves
     q = (
         update(OverlapCluster)
         .where(OverlapCluster.tenant_id == tenant_id)
@@ -596,6 +609,43 @@ async def delete_all_clusters(
     result = await session.execute(q)
     await session.flush()
     return result.rowcount
+
+
+async def save_overlap_cluster_pairs(
+    session: AsyncSession,
+    cluster_id: UUID,
+    overlap_ids: list[UUID],
+    tenant_id: UUID,
+) -> None:
+    """Bulk-insert cluster-pair link records."""
+    if not overlap_ids:
+        return
+    pairs = [
+        OverlapClusterPair(cluster_id=cluster_id, overlap_id=oid, tenant_id=tenant_id)
+        for oid in overlap_ids
+    ]
+    session.add_all(pairs)
+    await session.flush()
+
+
+async def get_active_overlap_pairs_for_clustering(
+    session: AsyncSession,
+    tenant_id: UUID,
+    min_composite_score: Decimal | None = None,
+) -> list[OverlapAnalysis]:
+    """Get latest non-excluded overlap pairs above the materiality threshold."""
+    threshold = min_composite_score if min_composite_score is not None else Decimal("15.0")
+    latest_ids = _latest_per_pair_subquery()
+    q = (
+        select(OverlapAnalysis)
+        .where(OverlapAnalysis.overlap_id.in_(select(latest_ids.c.overlap_id)))
+        .where(OverlapAnalysis.tenant_id == tenant_id)
+        .where(OverlapAnalysis.deleted_at.is_(None))
+        .where(OverlapAnalysis.is_excluded.is_(False))
+        .where(OverlapAnalysis.composite_overlap_score >= threshold)
+    )
+    result = await session.execute(q)
+    return list(result.scalars().all())
 
 
 async def save_overlap_cluster(
@@ -615,10 +665,11 @@ async def get_overlap_clusters(
     skip: int = 0,
     limit: int = 100,
 ) -> list[OverlapCluster]:
-    """List overlap clusters for tenant."""
+    """List active (non-soft-deleted) overlap clusters for tenant."""
     q = (
         select(OverlapCluster)
         .where(OverlapCluster.tenant_id == tenant_id)
+        .where(OverlapCluster.deleted_at.is_(None))
         .order_by(OverlapCluster.computed_at.desc())
         .limit(limit)
         .offset(skip)
@@ -632,11 +683,12 @@ async def get_overlap_cluster(
     cluster_id: UUID,
     tenant_id: UUID,
 ) -> OverlapCluster | None:
-    """Get specific cluster by ID."""
+    """Get specific active cluster by ID."""
     result = await session.execute(
         select(OverlapCluster).where(
             OverlapCluster.cluster_id == cluster_id,
             OverlapCluster.tenant_id == tenant_id,
+            OverlapCluster.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()

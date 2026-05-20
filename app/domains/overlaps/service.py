@@ -808,259 +808,290 @@ async def compute_overlap_clusters(
     session: AsyncSession,
     tenant_id: UUID,
 ) -> list[OverlapCluster]:
-    """Compute overlap clusters for subscriptions sharing commodity coverage (Phase 4b).
+    """Compute overlap clusters via connected-component graph traversal.
 
     Algorithm:
-    1. Get all active subscriptions with coverage
-    2. Group subscriptions by shared commodities (3+ subscriptions)
-    3. For each cluster, compute:
-       - Unique coverage per subscription
-       - Full redundancy % (covered by ALL members)
-       - Partial redundancy % (covered by 2+ members)
-       - Total combined cost
-       - Minimum-cost subset that maintains full coverage
+    1. Load all pairwise overlap edges above the materiality threshold from
+       overlap_analyses (composite_overlap_score >= 15%).
+    2. Build an undirected subscription overlap graph from those edges.
+    3. Find connected components via BFS — each component is a candidate cluster.
+    4. For each component with >= MIN_CLUSTER_SIZE subscriptions:
+       a. Compute typed coverage sets (commodity, market, datatype) per subscription.
+       b. Derive the nucleus: coverage points shared by >= 2 subscriptions.
+       c. Compute full / partial redundancy percentages over the union of all coverage.
+       d. Resolve human-readable names for nucleus and unique-coverage display.
+       e. Find the minimum-cost subset via cost-efficiency-greedy set cover.
+       f. Persist the cluster and its constituent overlap pair IDs.
     """
-    from collections import defaultdict
+    from collections import defaultdict, deque
 
-    # Bug 11 fix: delete existing clusters before recomputation to avoid duplicates
+    MIN_CLUSTER_SIZE = 2
+    MATERIALITY_THRESHOLD = Decimal("15.0")
+
     await repo.delete_all_clusters(session, tenant_id)
 
-    # Get all subscriptions with coverage
-    subscriptions = await repo.get_subscriptions_with_coverage(session, tenant_id)
+    pairs = await repo.get_active_overlap_pairs_for_clustering(
+        session, tenant_id, MATERIALITY_THRESHOLD
+    )
+    if not pairs:
+        return []
 
-    if len(subscriptions) < 3:
-        return []  # Need at least 3 subscriptions to form a cluster
+    # Build adjacency list and pair lookup indexed by canonical (min, max) sub pair
+    graph: dict[UUID, set[UUID]] = defaultdict(set)
+    pair_lookup: dict[tuple[UUID, UUID], UUID] = {}
 
-    # Fetch FX rates so cluster cost arithmetic uses reporting currency throughout
-    # (Monetary Rule 2 — no cross-currency aggregation).
+    for pair in pairs:
+        a, b = pair.subscription_a_id, pair.subscription_b_id
+        graph[a].add(b)
+        graph[b].add(a)
+        pair_lookup[(min(a, b), max(a, b))] = pair.overlap_id
+
+    # BFS connected components
+    visited: set[UUID] = set()
+    components: list[list[UUID]] = []
+
+    for start in graph:
+        if start in visited:
+            continue
+        component: list[UUID] = []
+        queue: deque[UUID] = deque([start])
+        while queue:
+            node = queue.popleft()
+            if node in visited:
+                continue
+            visited.add(node)
+            component.append(node)
+            queue.extend(graph[node] - visited)
+        if len(component) >= MIN_CLUSTER_SIZE:
+            components.append(component)
+
+    if not components:
+        return []
+
+    # FX normalisation
     from app.domains.tenants.service import get_tenant
     tenant = await get_tenant(session, tenant_id)
     reporting_currency = tenant.reporting_currency
     fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
-    def _normalised_annual_cost(sub: dict) -> Decimal:
+    def _normalised_cost(sub: dict) -> Decimal:
         rate = fx_map.get(sub.get("currency_code", reporting_currency), Decimal("1"))
         return (Decimal(str(sub["annual_cost"])) * rate).quantize(Decimal("0.01"))
 
-    # Group subscriptions by shared commodity coverage
-    # Key: frozenset of commodity_ids, Value: list of subscription IDs
-    commodity_groups: dict[frozenset[UUID], list[dict]] = defaultdict(list)
+    # Load coverage data for all subscriptions involved in clusters
+    all_subs_raw = await repo.get_subscriptions_with_coverage(session, tenant_id)
+    sub_lookup: dict[UUID, dict] = {s["subscription_id"]: s for s in all_subs_raw}
 
-    for sub in subscriptions:
-        if sub["commodity_ids"]:
-            commodity_key = frozenset(sub["commodity_ids"])
-            commodity_groups[commodity_key].append(sub)
+    # Typed coverage tuples: ("c", uuid), ("m", str_code), ("d", uuid)
+    def _cov(sub: dict) -> set[tuple]:
+        return (
+            {("c", c) for c in sub["commodity_ids"]}
+            | {("m", m) for m in sub["market_ids"]}
+            | {("d", d) for d in sub["datatype_ids"]}
+        )
 
-    # Find clusters (3+ subscriptions sharing commodities)
     clusters: list[OverlapCluster] = []
 
-    for commodity_ids, subs in commodity_groups.items():
-        if len(subs) < 3:
-            continue  # Skip groups with less than 3 subscriptions
+    for component in components:
+        subs = [sub_lookup[s] for s in component if s in sub_lookup]
+        if len(subs) < MIN_CLUSTER_SIZE:
+            continue
 
-        # Compute unique coverage for each subscription
-        unique_coverage = await _compute_unique_coverage_by_subscription(
-            session, subs, list(commodity_ids)
+        all_coverage: set[tuple] = set()
+        for sub in subs:
+            all_coverage.update(_cov(sub))
+
+        if not all_coverage:
+            continue
+
+        # Count how many subscriptions cover each point
+        coverage_count: dict[tuple, int] = defaultdict(int)
+        for sub in subs:
+            for point in _cov(sub):
+                coverage_count[point] += 1
+
+        # Nucleus: points shared by >= 2 subscriptions
+        nucleus_commodity_ids = [p[1] for p, cnt in coverage_count.items() if p[0] == "c" and cnt >= 2]
+        nucleus_market_ids    = [p[1] for p, cnt in coverage_count.items() if p[0] == "m" and cnt >= 2]
+        nucleus_datatype_ids  = [p[1] for p, cnt in coverage_count.items() if p[0] == "d" and cnt >= 2]
+
+        # Redundancy over the full coverage union
+        n = len(subs)
+        total = len(all_coverage)
+        fully_redundant    = sum(1 for cnt in coverage_count.values() if cnt == n)
+        partially_redundant = sum(1 for cnt in coverage_count.values() if cnt >= 2)
+        full_redundancy_pct = (
+            Decimal(fully_redundant) / Decimal(total) * 100
+        ).quantize(Decimal("0.01"))
+        partial_redundancy_pct = (
+            Decimal(partially_redundant) / Decimal(total) * 100
+        ).quantize(Decimal("0.01"))
+
+        # Human-readable names for unique coverage and nucleus
+        unique_coverage = await _compute_unique_coverage_with_names(session, subs, _cov)
+        nucleus_coverage = await _compute_nucleus_coverage_names(
+            session, nucleus_commodity_ids, nucleus_market_ids, nucleus_datatype_ids
         )
 
-        # Compute redundancy percentages (pass full subscription data for accurate counting)
-        full_redundancy_pct, partial_redundancy_pct = _compute_redundancy_percentages(
-            subs, unique_coverage, list(commodity_ids)
-        )
+        total_combined_cost = sum(_normalised_cost(s) for s in subs)
+        minimum_cost = _find_minimum_cost_subset(subs, all_coverage, _cov, _normalised_cost)
 
-        # Calculate total combined cost — normalise to reporting currency first (Bug 9 fix)
-        total_combined_cost = sum(_normalised_annual_cost(sub) for sub in subs)
+        # Constituent overlap pair IDs for traceability
+        sub_ids = [s["subscription_id"] for s in subs]
+        constituent_overlap_ids = [
+            pair_lookup[(min(a, b), max(a, b))]
+            for i, a in enumerate(sub_ids)
+            for b in sub_ids[i + 1:]
+            if (min(a, b), max(a, b)) in pair_lookup
+        ]
 
-        # Find minimum-cost subset — pass normalised costs so greedy sort is in
-        # reporting currency, not local currency (Bug 10 fix).
-        minimum_cost = await _find_minimum_cost_subset(
-            session, subs, unique_coverage, normalised_cost_fn=_normalised_annual_cost
-        )
-
-        # Create cluster record
         cluster = OverlapCluster(
             tenant_id=tenant_id,
-            cluster_commodity_ids=list(commodity_ids),
-            subscription_ids=[sub["subscription_id"] for sub in subs],
+            cluster_commodity_ids=nucleus_commodity_ids,
+            cluster_market_ids=nucleus_market_ids,
+            cluster_datatype_ids=nucleus_datatype_ids,
+            nucleus_coverage=nucleus_coverage,
+            subscription_ids=sub_ids,
             unique_coverage_by_subscription=unique_coverage,
             full_redundancy_pct=float(full_redundancy_pct),
             partial_redundancy_pct=float(partial_redundancy_pct),
             total_combined_cost=total_combined_cost,
             minimum_cost_to_maintain_coverage=float(minimum_cost),
-            currency_code=reporting_currency,  # Bug 19 fix: use actual reporting currency
+            currency_code=reporting_currency,
             computed_at=datetime.now(timezone.utc),
         )
-
-        saved_cluster = await repo.save_overlap_cluster(session, cluster)
-        clusters.append(saved_cluster)
+        saved = await repo.save_overlap_cluster(session, cluster)
+        await repo.save_overlap_cluster_pairs(
+            session, saved.cluster_id, constituent_overlap_ids, tenant_id
+        )
+        clusters.append(saved)
 
     return clusters
 
 
-async def _compute_unique_coverage_by_subscription(
+# ─── Cluster computation helpers ──────────────────────────────────────────────
+
+
+async def _resolve_coverage_names(
+    session: AsyncSession,
+    commodity_ids: list,
+    market_codes: list[str],
+    datatype_ids: list,
+) -> tuple[dict, dict, dict]:
+    """Batch-resolve human-readable names for coverage dimension items."""
+    from app.shared.reference_data import Commodity, DataType
+    from app.domains.taxonomy.models import TaxonomyGeographicMarket
+
+    commodity_names: dict = {}
+    market_names: dict[str, str] = {}
+    datatype_names: dict = {}
+
+    if commodity_ids:
+        rows = await session.execute(
+            sa_select(Commodity.commodity_id, Commodity.commodity_name)
+            .where(Commodity.commodity_id.in_(commodity_ids))
+        )
+        commodity_names = {row[0]: row[1] for row in rows.all()}
+
+    if market_codes:
+        rows = await session.execute(
+            sa_select(TaxonomyGeographicMarket.code, TaxonomyGeographicMarket.label)
+            .where(TaxonomyGeographicMarket.code.in_(market_codes))
+        )
+        market_names = {row[0]: row[1] for row in rows.all()}
+
+    if datatype_ids:
+        rows = await session.execute(
+            sa_select(DataType.data_type_id, DataType.label)
+            .where(DataType.data_type_id.in_(datatype_ids))
+        )
+        datatype_names = {row[0]: row[1] for row in rows.all()}
+
+    return commodity_names, market_names, datatype_names
+
+
+async def _compute_unique_coverage_with_names(
     session: AsyncSession,
     subscriptions: list[dict],
-    cluster_commodity_ids: list[UUID],
+    cov_fn,
 ) -> dict:
-    """For each subscription, determine what coverage it uniquely provides.
+    """Compute unique coverage per subscription with human-readable names."""
+    all_commodity_ids = {p[1] for sub in subscriptions for p in cov_fn(sub) if p[0] == "c"}
+    all_market_codes  = {p[1] for sub in subscriptions for p in cov_fn(sub) if p[0] == "m"}
+    all_datatype_ids  = {p[1] for sub in subscriptions for p in cov_fn(sub) if p[0] == "d"}
 
-    Returns dict mapping subscription_id (as string) to unique coverage items.
-    All UUIDs are converted to strings for JSONB serialization.
-    """
-    unique_coverage = {}
+    commodity_names, market_names, datatype_names = await _resolve_coverage_names(
+        session, list(all_commodity_ids), list(all_market_codes), list(all_datatype_ids)
+    )
 
-    for i, sub in enumerate(subscriptions):
-        sub_id = sub["subscription_id"]
-        sub_commodities = set(sub["commodity_ids"])
-        sub_markets    = set(sub["market_ids"])
-        sub_datatypes  = set(sub["datatype_ids"])
-
-        # Get coverage from all other subscriptions in cluster
-        other_commodities = set()
-        other_markets    = set()
-        other_datatypes  = set()
-
-        for j, other_sub in enumerate(subscriptions):
-            if i == j:
-                continue
-            other_commodities.update(other_sub["commodity_ids"])
-            other_markets.update(other_sub["market_ids"])
-            other_datatypes.update(other_sub["datatype_ids"])
-
-        # Compute unique coverage (what this sub provides that others don't)
-        unique_commodities = sub_commodities - other_commodities
-        unique_markets     = sub_markets     - other_markets
-        unique_datatypes   = sub_datatypes   - other_datatypes
-
-        # Convert UUIDs to strings for JSONB serialization (Fix #3)
-        unique_coverage[str(sub_id)] = {
-            "commodities": [str(c) for c in unique_commodities],
-            "markets":     [str(g) for g in unique_markets],
-            "datatypes":   [str(d) for d in unique_datatypes],
+    result: dict = {}
+    for sub in subscriptions:
+        sub_cov = cov_fn(sub)
+        other_cov: set[tuple] = set()
+        for other in subscriptions:
+            if other["subscription_id"] != sub["subscription_id"]:
+                other_cov.update(cov_fn(other))
+        unique = sub_cov - other_cov
+        result[str(sub["subscription_id"])] = {
+            "commodities": [commodity_names.get(p[1], str(p[1])) for p in unique if p[0] == "c"],
+            "markets":     [market_names.get(p[1], p[1])         for p in unique if p[0] == "m"],
+            "datatypes":   [datatype_names.get(p[1], str(p[1]))  for p in unique if p[0] == "d"],
         }
-
-    return unique_coverage
-
-
-def _compute_redundancy_percentages(
-    subscriptions: list[dict],
-    unique_coverage: dict,
-    cluster_commodity_ids: list[UUID],
-) -> tuple[Decimal, Decimal]:
-    """Compute full and partial redundancy percentages.
-
-    Full redundancy: % of items covered by ALL subscriptions
-    Partial redundancy: % of items covered by 2+ subscriptions
-
-    Returns: (full_redundancy_pct, partial_redundancy_pct)
-
-    Fix #1 (Medium Severity): Proper item-by-item coverage counting.
-    Counts exactly how many subscriptions cover each commodity.
-    """
-    from collections import defaultdict
-
-    if len(cluster_commodity_ids) == 0:
-        return Decimal("0.00"), Decimal("0.00")
-
-    total_cluster_items = len(cluster_commodity_ids)
-    num_subscriptions = len(subscriptions)
-
-    # Build a map of which subscriptions cover each commodity
-    # Key: commodity_id (as string), Value: set of subscription_ids that cover it
-    commodity_coverage_map: dict[str, set[str]] = defaultdict(set)
-
-    for sub in subscriptions:
-        sub_id_str = str(sub["subscription_id"])
-        for commodity_id in sub["commodity_ids"]:
-            commodity_coverage_map[str(commodity_id)].add(sub_id_str)
-
-    # Count commodities by coverage level
-    fully_redundant_count = 0  # Covered by ALL subs
-    partially_redundant_count = 0  # Covered by 2+ subs
-
-    for commodity_id in cluster_commodity_ids:
-        commodity_id_str = str(commodity_id)
-        subs_covering = commodity_coverage_map.get(commodity_id_str, set())
-        num_subs_covering = len(subs_covering)
-
-        if num_subs_covering == num_subscriptions:
-            # All subscriptions cover this commodity
-            fully_redundant_count += 1
-            partially_redundant_count += 1  # Also counts as partial
-        elif num_subs_covering >= 2:
-            # 2 or more subscriptions cover this commodity
-            partially_redundant_count += 1
-        # else: Only 1 subscription covers it (no redundancy)
-
-    full_redundancy_pct = (
-        Decimal(fully_redundant_count) / Decimal(total_cluster_items) * 100
-    ).quantize(Decimal("0.01"))
-
-    partial_redundancy_pct = (
-        Decimal(partially_redundant_count) / Decimal(total_cluster_items) * 100
-    ).quantize(Decimal("0.01"))
-
-    return full_redundancy_pct, partial_redundancy_pct
+    return result
 
 
-async def _find_minimum_cost_subset(
+async def _compute_nucleus_coverage_names(
     session: AsyncSession,
+    commodity_ids: list,
+    market_codes: list[str],
+    datatype_ids: list,
+) -> dict:
+    """Resolve human-readable names for the cluster nucleus coverage."""
+    commodity_names, market_names, datatype_names = await _resolve_coverage_names(
+        session, commodity_ids, market_codes, datatype_ids
+    )
+    return {
+        "commodities": [commodity_names.get(c, str(c)) for c in commodity_ids],
+        "markets":     [market_names.get(m, m)         for m in market_codes],
+        "datatypes":   [datatype_names.get(d, str(d))  for d in datatype_ids],
+    }
+
+
+def _find_minimum_cost_subset(
     subscriptions: list[dict],
-    unique_coverage: dict,
-    normalised_cost_fn=None,
+    all_coverage: set[tuple],
+    cov_fn,
+    normalised_cost_fn,
 ) -> Decimal:
-    """Greedy algorithm to find cheapest subset that maintains full coverage.
+    """Cost-efficiency greedy set cover: pick subscription with highest new-coverage/cost ratio.
 
-    ``normalised_cost_fn``: optional callable ``(sub: dict) -> Decimal`` that
-    converts a subscription's annual_cost to reporting currency.  When provided,
-    sorting and accumulation use the normalised value so the algorithm picks the
-    cheapest subscriptions in a common currency (Bug 10 fix).
-
-    Returns: minimum_cost to maintain coverage (in reporting currency when
-    normalised_cost_fn is supplied).
+    Iteratively selects the subscription that adds the most uncovered points
+    per reporting-currency dollar until full coverage is achieved.
     """
-    def _cost(sub: dict) -> Decimal:
-        if normalised_cost_fn is not None:
-            return normalised_cost_fn(sub)
-        return Decimal(str(sub["annual_cost"]))
-
-    # Sort by normalised cost so "cheapest" is meaningful across currencies
-    sorted_subs = sorted(subscriptions, key=_cost)
-
-    # Track total coverage needed
-    all_commodities = set()
-    all_markets     = set()
-    all_datatypes   = set()
-    for sub in subscriptions:
-        all_commodities.update(sub["commodity_ids"])
-        all_markets.update(sub["market_ids"])
-        all_datatypes.update(sub["datatype_ids"])
-
-    # Greedy selection
+    remaining = set(all_coverage)
     selected_cost = Decimal("0.00")
-    covered_commodities = set()
-    covered_markets     = set()
-    covered_datatypes   = set()
+    unselected = list(subscriptions)
 
-    for sub in sorted_subs:
-        # Check if this subscription adds new coverage
-        new_commodities = set(sub["commodity_ids"]) - covered_commodities
-        new_markets     = set(sub["market_ids"])     - covered_markets
-        new_datatypes   = set(sub["datatype_ids"])   - covered_datatypes
+    while remaining and unselected:
+        best = None
+        best_efficiency = Decimal("-1")
+        for sub in unselected:
+            new_pts = cov_fn(sub) & remaining
+            if not new_pts:
+                continue
+            cost = normalised_cost_fn(sub)
+            if cost <= 0:
+                cost = Decimal("0.01")
+            efficiency = Decimal(len(new_pts)) / cost
+            if efficiency > best_efficiency:
+                best_efficiency = efficiency
+                best = sub
 
-        if new_commodities or new_markets or new_datatypes:
-            # This subscription adds value, include it
-            selected_cost += _cost(sub)
-            covered_commodities.update(sub["commodity_ids"])
-            covered_markets.update(sub["market_ids"])
-            covered_datatypes.update(sub["datatype_ids"])
-
-        # Check if we have full coverage
-        if (
-            covered_commodities >= all_commodities
-            and covered_markets >= all_markets
-            and covered_datatypes >= all_datatypes
-        ):
+        if best is None:
             break
+
+        selected_cost += normalised_cost_fn(best)
+        remaining -= cov_fn(best)
+        unselected.remove(best)
 
     return selected_cost

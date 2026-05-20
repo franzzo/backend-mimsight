@@ -1296,29 +1296,146 @@ def _seed_overlap_coverage_details(conn) -> None:
 
 def _seed_overlap_clusters(conn) -> None:
     # BBG Terminal + Platts Oil + Argus crude oil cluster
+    # unique_coverage_by_subscription must be {sub_id: {commodities: [...], markets: [...], datatypes: [...]}}
+    # BBG covers all 3 plus many more, so Argus/Platts have zero unique coverage.
+    # BBG unique = its commodities/markets/datatypes minus those Argus and Platts also cover.
+    bbg_unique_commodities = conn.execute(text("""
+        SELECT c.commodity_id::text
+        FROM product_commodity_coverages pcc
+        JOIN commodities c ON pcc.commodity_id = c.commodity_id
+        WHERE pcc.product_id = (SELECT product_id FROM subscriptions WHERE subscription_id = :sub_id AND deleted_at IS NULL)
+          AND pcc.deleted_at IS NULL
+          AND c.commodity_id NOT IN (
+              SELECT pcc2.commodity_id FROM product_commodity_coverages pcc2
+              WHERE pcc2.product_id IN (
+                  SELECT product_id FROM subscriptions
+                  WHERE subscription_id IN (:platts, :argus) AND deleted_at IS NULL
+              ) AND pcc2.deleted_at IS NULL
+          )
+    """), {"sub_id": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
+    bbg_unique_markets = conn.execute(text("""
+        SELECT pmc.geographic_market_code
+        FROM product_market_coverages pmc
+        WHERE pmc.product_id = (SELECT product_id FROM subscriptions WHERE subscription_id = :sub_id AND deleted_at IS NULL)
+          AND pmc.deleted_at IS NULL
+          AND pmc.geographic_market_code NOT IN (
+              SELECT pmc2.geographic_market_code FROM product_market_coverages pmc2
+              WHERE pmc2.product_id IN (
+                  SELECT product_id FROM subscriptions
+                  WHERE subscription_id IN (:platts, :argus) AND deleted_at IS NULL
+              ) AND pmc2.deleted_at IS NULL
+          )
+    """), {"sub_id": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
+    bbg_unique_datatypes = conn.execute(text("""
+        SELECT pdc.data_type_id::text
+        FROM product_datatype_coverages pdc
+        WHERE pdc.product_id = (SELECT product_id FROM subscriptions WHERE subscription_id = :sub_id AND deleted_at IS NULL)
+          AND pdc.deleted_at IS NULL
+          AND pdc.data_type_id NOT IN (
+              SELECT pdc2.data_type_id FROM product_datatype_coverages pdc2
+              WHERE pdc2.product_id IN (
+                  SELECT product_id FROM subscriptions
+                  WHERE subscription_id IN (:platts, :argus) AND deleted_at IS NULL
+              ) AND pdc2.deleted_at IS NULL
+          )
+    """), {"sub_id": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
     coverage = json.dumps({
-        SUB_BBG_TERM:    ["global_oilseed", "fx_rates"],
-        SUB_PLATTS_OIL:  ["dated_brent"],
-        SUB_ARGUS:       ["wti_crude"],
+        SUB_BBG_TERM: {
+            "commodities": list(bbg_unique_commodities),
+            "markets":     list(bbg_unique_markets),
+            "datatypes":   list(bbg_unique_datatypes),
+        },
+        SUB_PLATTS_OIL: {"commodities": [], "markets": [], "datatypes": []},
+        SUB_ARGUS:      {"commodities": [], "markets": [], "datatypes": []},
     })
+
+    # Nucleus: coverage points shared by >=2 subscriptions in this cluster.
+    # BBG+Platts+Argus all share Brent/Urals/WTI and UK/UAE/NETHERLANDS markets.
+    # Datatypes: only BBG has coverage — nothing shared by >=2 subs.
+    nucleus_commodities = conn.execute(text("""
+        SELECT DISTINCT c.commodity_id::text
+        FROM product_commodity_coverages pcc
+        JOIN commodities c ON pcc.commodity_id = c.commodity_id
+        WHERE pcc.product_id IN (
+            SELECT product_id FROM subscriptions
+            WHERE subscription_id IN (:bbg, :platts, :argus) AND deleted_at IS NULL
+        ) AND pcc.deleted_at IS NULL
+        GROUP BY c.commodity_id
+        HAVING COUNT(DISTINCT pcc.product_id) >= 2
+    """), {"bbg": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
+    nucleus_markets = conn.execute(text("""
+        SELECT DISTINCT pmc.geographic_market_code
+        FROM product_market_coverages pmc
+        WHERE pmc.product_id IN (
+            SELECT product_id FROM subscriptions
+            WHERE subscription_id IN (:bbg, :platts, :argus) AND deleted_at IS NULL
+        ) AND pmc.deleted_at IS NULL
+        GROUP BY pmc.geographic_market_code
+        HAVING COUNT(DISTINCT pmc.product_id) >= 2
+    """), {"bbg": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
+    nucleus_commodity_names = conn.execute(text("""
+        SELECT c.commodity_name
+        FROM commodities c
+        WHERE c.commodity_id IN (
+            SELECT DISTINCT pcc.commodity_id
+            FROM product_commodity_coverages pcc
+            WHERE pcc.product_id IN (
+                SELECT product_id FROM subscriptions
+                WHERE subscription_id IN (:bbg, :platts, :argus) AND deleted_at IS NULL
+            ) AND pcc.deleted_at IS NULL
+            GROUP BY pcc.commodity_id HAVING COUNT(DISTINCT pcc.product_id) >= 2
+        )
+    """), {"bbg": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
+    nucleus_market_names = conn.execute(text("""
+        SELECT tgm.label
+        FROM taxonomy_geographic_markets tgm
+        WHERE tgm.code IN (
+            SELECT DISTINCT pmc.geographic_market_code
+            FROM product_market_coverages pmc
+            WHERE pmc.product_id IN (
+                SELECT product_id FROM subscriptions
+                WHERE subscription_id IN (:bbg, :platts, :argus) AND deleted_at IS NULL
+            ) AND pmc.deleted_at IS NULL
+            GROUP BY pmc.geographic_market_code HAVING COUNT(DISTINCT pmc.product_id) >= 2
+        )
+    """), {"bbg": SUB_BBG_TERM, "platts": SUB_PLATTS_OIL, "argus": SUB_ARGUS}).scalars().all()
+
+    nucleus_cov = json.dumps({
+        "commodities": list(nucleus_commodity_names),
+        "markets":     list(nucleus_market_names),
+        "datatypes":   [],
+    })
+
+    nucleus_commodity_ids_arr = "ARRAY[" + ",".join(f"'{c}'" for c in nucleus_commodities) + "]::uuid[]" if nucleus_commodities else "ARRAY[]::uuid[]"
+    nucleus_market_ids_arr = "ARRAY[" + ",".join(f"'{m}'" for m in nucleus_markets) + "]::varchar[]" if nucleus_markets else "ARRAY[]::varchar[]"
+
     conn.execute(text(f"""
         INSERT INTO overlap_clusters (
             cluster_id, tenant_id, cluster_name,
-            cluster_commodity_ids, subscription_ids,
-            unique_coverage_by_subscription,
+            cluster_commodity_ids, cluster_market_ids, cluster_datatype_ids,
+            subscription_ids,
+            unique_coverage_by_subscription, nucleus_coverage,
             full_redundancy_pct, partial_redundancy_pct,
             total_combined_cost, minimum_cost_to_maintain_coverage,
             currency_code, computed_at, created_at, updated_at
         ) VALUES (
             '{_uid(22, 1)}', '{T}', 'Crude Oil Pricing Cluster',
-            ARRAY['{_uid(99,1)}', '{_uid(99,3)}']::uuid[],
+            {nucleus_commodity_ids_arr},
+            {nucleus_market_ids_arr},
+            ARRAY[]::uuid[],
             ARRAY['{SUB_BBG_TERM}', '{SUB_PLATTS_OIL}', '{SUB_ARGUS}']::uuid[],
-            :coverage,
+            :coverage, :nucleus_cov,
             45.50, 32.20,
             505000, 385000,
             'USD', NOW(), NOW(), NOW()
         ) ON CONFLICT DO NOTHING
-    """), {"coverage": coverage})
+    """), {"coverage": coverage, "nucleus_cov": nucleus_cov})
 
 
 def _seed_optimisation_scenarios(conn) -> None:
