@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.shared.schemas import ApiResponseModel, ReadBaseModel
 
+from typing import Literal
+
 from app.shared.enums import (
     ConfidenceLevel,
     DataSource,
@@ -143,6 +145,43 @@ class UsageDeclineAlertRead(ApiResponseModel):
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
     embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
+
+
+# ─── UsageMetric ────────────────────────────────────────────────────────────
+
+
+# ─── KPI Comparison (QoQ) ───────────────────────────────────────────────────
+
+
+class KpiComparisonRead(ApiResponseModel):
+    current_avg_util_pct: Decimal | None
+    current_under_utilised_count: int
+    current_dormant_count: int
+    current_estimated_waste: Decimal
+    prior_avg_util_pct: Decimal | None
+    prior_under_utilised_count: int
+    prior_dormant_count: int
+    prior_estimated_waste: Decimal
+    avg_util_delta_pct: Decimal | None
+    under_utilised_delta: int
+    dormant_delta: int
+    waste_delta: Decimal
+    reporting_currency: str
+    data_as_of_date: date | None
+    active_subscription_count: int
+
+
+# ─── Usage Insight Cards ────────────────────────────────────────────────────
+
+
+class UsageInsightCard(ApiResponseModel):
+    insight_type: str  # dormant_alert | under_utilised_opportunity | well_utilised | decline_alert
+    severity: str  # danger | warning | success | info
+    title: str
+    body: str
+    action_label: str | None = None
+    action_url: str | None = None
+    subscription_id: str | None = None
 
 
 # ─── UsageMetric ────────────────────────────────────────────────────────────

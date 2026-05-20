@@ -188,6 +188,7 @@ async def get_all_subscriptions_with_latest_usage(
     *,
     bu_ids: list[UUID] | None = None,
     contract_id: UUID | None = None,
+    as_of_date: date | None = None,
 ) -> list[tuple[Subscription, UsageRecord | None]]:
     """Join active subscriptions with their latest usage record.
 
@@ -196,16 +197,21 @@ async def get_all_subscriptions_with_latest_usage(
     (when usage actually occurred) rather than created_at (when the record
     was entered) so that back-filled or out-of-order records are handled
     correctly.
+
+    Pass as_of_date to get a point-in-time snapshot (only considers records
+    with period_end <= as_of_date — used for QoQ comparisons).
     """
     # Subquery: max period_end per subscription_id
-    latest_sq = (
+    latest_sq_base = (
         select(
             UsageRecord.subscription_id,
             func.max(UsageRecord.period_end).label("max_period_end"),
         )
         .group_by(UsageRecord.subscription_id)
-        .subquery("latest_usage")
     )
+    if as_of_date is not None:
+        latest_sq_base = latest_sq_base.where(UsageRecord.period_end <= as_of_date)
+    latest_sq = latest_sq_base.subquery("latest_usage")
 
     stmt = (
         select(Subscription, UsageRecord)
@@ -239,26 +245,33 @@ async def get_dormant_subscriptions(
     *,
     bu_ids: list[UUID] | None = None,
     contract_id: UUID | None = None,
+    as_of_date: date | None = None,
 ) -> list[Subscription]:
-    """Return active subscriptions with no usage record in the last N months."""
-    # Use calendar-accurate month subtraction instead of approximate 30-day months
-    today = date.today()
-    year = today.year
-    month = today.month - dormant_months
+    """Return active subscriptions with no usage record in the last N months.
+
+    Pass as_of_date to get a point-in-time snapshot: subscriptions that were
+    dormant as of that date (used for QoQ comparisons).
+    """
+    # Calendar-accurate month subtraction from reference date
+    reference_date = as_of_date or date.today()
+    year = reference_date.year
+    month = reference_date.month - dormant_months
     while month <= 0:
         month += 12
         year -= 1
     max_day = calendar.monthrange(year, month)[1]
-    cutoff_date = date(year, month, min(today.day, max_day))
+    cutoff_date = date(year, month, min(reference_date.day, max_day))
 
     # Subquery: subscription_ids that DO have a recent usage record.
     # Use period_end (when usage actually occurred) not created_at (when record was entered).
-    has_recent_usage = (
+    has_recent_usage_q = (
         select(UsageRecord.subscription_id)
         .where(UsageRecord.period_end >= cutoff_date)
         .distinct()
-        .subquery("has_recent_usage")
     )
+    if as_of_date is not None:
+        has_recent_usage_q = has_recent_usage_q.where(UsageRecord.period_end <= as_of_date)
+    has_recent_usage = has_recent_usage_q.subquery("has_recent_usage")
 
     stmt = (
         select(Subscription)
@@ -328,17 +341,23 @@ async def get_under_utilised_subscriptions(
     *,
     bu_ids: list[UUID] | None = None,
     contract_id: UUID | None = None,
+    as_of_date: date | None = None,
 ) -> list[tuple[Subscription, UsageRecord]]:
-    """Return subs where the latest usage record's utilisation_pct < threshold."""
+    """Return subs where the latest usage record's utilisation_pct < threshold.
+
+    Pass as_of_date to get a point-in-time snapshot (used for QoQ comparisons).
+    """
     # Subquery: latest usage per subscription (by period_end, not created_at)
-    latest_sq = (
+    latest_sq_base = (
         select(
             UsageRecord.subscription_id,
             func.max(UsageRecord.period_end).label("max_period_end"),
         )
         .group_by(UsageRecord.subscription_id)
-        .subquery("latest_usage")
     )
+    if as_of_date is not None:
+        latest_sq_base = latest_sq_base.where(UsageRecord.period_end <= as_of_date)
+    latest_sq = latest_sq_base.subquery("latest_usage")
 
     stmt = (
         select(Subscription, UsageRecord)

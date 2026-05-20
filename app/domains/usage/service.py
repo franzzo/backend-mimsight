@@ -6,6 +6,7 @@ Key business logic:
 - R-USG-03: Confidence level (staleness downgrade)
 """
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
@@ -22,8 +23,10 @@ from app.domains.usage import repository as repo
 from app.domains.usage.models import UsageRecord, UsageMetric
 from app.domains.usage.schemas import (
     DormantSubscriptionRead,
+    KpiComparisonRead,
     UnderUtilisedRead,
     UsageDeclineAlertRead,
+    UsageInsightCard,
     UsageMetricRead,
     UsageRecordCreate,
     UsageMetricCreate,
@@ -646,6 +649,244 @@ async def get_usage_decline_alerts(
             )
 
     return results
+
+
+# ─── KPI Comparison ────────────────────────────────────────────────────────
+
+
+def _fmt_currency(amount: Decimal, currency: str) -> str:
+    """Format a monetary amount as a short human-readable string for insight card body text."""
+    symbol_map = {"USD": "$", "SGD": "$", "AUD": "$", "CAD": "$", "EUR": "€", "GBP": "£"}
+    symbol = symbol_map.get(currency, f"{currency} ")
+    if amount >= 1_000_000:
+        return f"{symbol}{amount / 1_000_000:.1f}M"
+    if amount >= 1_000:
+        return f"{symbol}{int(amount / 1_000)}K"
+    return f"{symbol}{int(amount)}"
+
+
+async def _compute_raw_kpis(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    config,
+    tenant,
+    fx_map: dict,
+    *,
+    bu_ids: list[UUID] | None,
+    contract_id: UUID | None,
+    as_of_date: date | None = None,
+) -> dict:
+    """Lightweight KPI aggregation without cross-domain enrichment.
+
+    Used for both the current snapshot and the prior-quarter snapshot in
+    get_kpi_comparison().  Skips vendor/portfolio calls to keep latency low.
+    """
+
+    def _fx(amount: Decimal, currency_code: str) -> Decimal:
+        rate = fx_map.get(currency_code, Decimal("1"))
+        return amount * rate
+
+    util_rows = await repo.get_all_subscriptions_with_latest_usage(
+        session, bu_ids=bu_ids, contract_id=contract_id, as_of_date=as_of_date
+    )
+    under_rows = await repo.get_under_utilised_subscriptions(
+        session,
+        config.under_utilised_threshold_pct,
+        bu_ids=bu_ids,
+        contract_id=contract_id,
+        as_of_date=as_of_date,
+    )
+    dormant_subs = await repo.get_dormant_subscriptions(
+        session,
+        config.dormant_threshold_months,
+        bu_ids=bu_ids,
+        contract_id=contract_id,
+        as_of_date=as_of_date,
+    )
+
+    valid_pcts = [
+        usage.utilisation_pct
+        for _, usage in util_rows
+        if usage and usage.utilisation_pct is not None
+    ]
+    avg_util: Decimal | None = None
+    if valid_pcts:
+        avg_util = (sum(valid_pcts) / Decimal(len(valid_pcts))).quantize(Decimal("0.01"))
+
+    under_waste = sum(
+        _fx(sub.annual_cost, sub.currency_code)
+        * (Decimal("1") - (usage.utilisation_pct or Decimal("0")) / Decimal("100"))
+        for sub, usage in under_rows
+    )
+    dormant_waste = sum(
+        _fx(sub.annual_cost, sub.currency_code) for sub in dormant_subs
+    )
+    total_waste = (under_waste + dormant_waste).quantize(Decimal("0.01"))
+
+    data_dates = [usage.period_end for _, usage in util_rows if usage]
+    data_as_of = max(data_dates) if data_dates else None
+
+    return {
+        "avg_util_pct": avg_util,
+        "under_count": len(under_rows),
+        "dormant_count": len(dormant_subs),
+        "estimated_waste": total_waste,
+        "active_sub_count": len(util_rows),
+        "data_as_of": data_as_of,
+    }
+
+
+async def get_kpi_comparison(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
+) -> KpiComparisonRead:
+    """Return current KPIs alongside a 90-day-ago snapshot for QoQ trend lines."""
+    from app.domains.tenants.service import get_tenant
+
+    config = await get_configuration(session, current_user.tenant_id)
+    tenant = await get_tenant(session, current_user.tenant_id)
+    fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
+
+    today = date.today()
+    prior_date = today - timedelta(days=90)
+
+    current, prior = await asyncio.gather(
+        _compute_raw_kpis(
+            session, current_user, config, tenant, fx_map,
+            bu_ids=bu_ids, contract_id=contract_id, as_of_date=None,
+        ),
+        _compute_raw_kpis(
+            session, current_user, config, tenant, fx_map,
+            bu_ids=bu_ids, contract_id=contract_id, as_of_date=prior_date,
+        ),
+    )
+
+    avg_delta: Decimal | None = None
+    if current["avg_util_pct"] is not None and prior["avg_util_pct"] is not None:
+        avg_delta = (current["avg_util_pct"] - prior["avg_util_pct"]).quantize(Decimal("0.01"))
+
+    return KpiComparisonRead(
+        current_avg_util_pct=current["avg_util_pct"],
+        current_under_utilised_count=current["under_count"],
+        current_dormant_count=current["dormant_count"],
+        current_estimated_waste=current["estimated_waste"],
+        prior_avg_util_pct=prior["avg_util_pct"],
+        prior_under_utilised_count=prior["under_count"],
+        prior_dormant_count=prior["dormant_count"],
+        prior_estimated_waste=prior["estimated_waste"],
+        avg_util_delta_pct=avg_delta,
+        under_utilised_delta=current["under_count"] - prior["under_count"],
+        dormant_delta=current["dormant_count"] - prior["dormant_count"],
+        waste_delta=(current["estimated_waste"] - prior["estimated_waste"]).quantize(Decimal("0.01")),
+        reporting_currency=tenant.reporting_currency,
+        data_as_of_date=current["data_as_of"],
+        active_subscription_count=current["active_sub_count"],
+    )
+
+
+# ─── Smart Insight Cards ────────────────────────────────────────────────────
+
+
+async def generate_insights(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    bu_ids: list[UUID] | None = None,
+    contract_id: UUID | None = None,
+) -> list[UsageInsightCard]:
+    """Generate up to 3 actionable insight cards for the Usage Insights overview.
+
+    Cards are ordered: danger → warning → success.
+    """
+    from app.domains.tenants.service import get_tenant
+
+    config = await get_configuration(session, current_user.tenant_id)
+    tenant = await get_tenant(session, current_user.tenant_id)
+    currency = tenant.reporting_currency
+
+    dormant_list, under_list, util_list = await asyncio.gather(
+        get_dormant_subscriptions(session, current_user, bu_ids=bu_ids, contract_id=contract_id),
+        get_under_utilised(session, current_user, bu_ids=bu_ids, contract_id=contract_id),
+        get_utilisation_summary(session, current_user, bu_ids=bu_ids, contract_id=contract_id),
+    )
+
+    insights: list[UsageInsightCard] = []
+
+    # ── Card 1: Dormant alert ──────────────────────────────────────────────
+    if dormant_list:
+        total_waste = sum(d.waste_cost for d in dormant_list)
+        n = len(dormant_list)
+        dormant_days = config.dormant_threshold_months * 30
+        insights.append(
+            UsageInsightCard(
+                insight_type="dormant_alert",
+                severity="danger",
+                title=f"{n} dormant subscription{'s' if n != 1 else ''} detected",
+                body=(
+                    f"No logins recorded in the past {dormant_days} days. "
+                    f"These represent {_fmt_currency(total_waste, currency)} in "
+                    f"potential savings if consolidated or cancelled."
+                ),
+                action_label="Review dormant list",
+                action_url="/usage?tab=dormant",
+            )
+        )
+
+    # ── Card 2: Most notable under-utilised subscription ──────────────────
+    if under_list:
+        top = max(under_list, key=lambda u: (u.waste_cost, -(u.utilisation_pct or Decimal("0"))))
+        if top.actual_users is not None and top.licensed_seats:
+            seats_text = f"Only {top.actual_users} of {top.licensed_seats} licensed seats are active."
+        else:
+            seats_text = f"Usage is at {top.utilisation_pct:.0f}% of licensed capacity."
+        insights.append(
+            UsageInsightCard(
+                insight_type="under_utilised_opportunity",
+                severity="warning",
+                title=f"{top.product_name} at {top.utilisation_pct:.0f}%",
+                body=(
+                    f"{seats_text} Consider reducing seat count at next renewal "
+                    f"to save ~{_fmt_currency(top.waste_cost, currency)}."
+                ),
+                action_label="View seat breakdown",
+                action_url=f"/usage/{top.subscription_id}",
+                subscription_id=str(top.subscription_id),
+            )
+        )
+
+    # ── Card 3: Well-utilised positive callout ────────────────────────────
+    good = [
+        u for u in util_list
+        if u.utilisation_pct is not None
+        and u.utilisation_pct >= 70
+        and u.confidence_level == ConfidenceLevel.HIGH
+    ]
+    if good:
+        top_good = max(good, key=lambda u: u.utilisation_pct or Decimal("0"))
+        seats_text = (
+            f"{top_good.utilisation_pct:.1f}% utilisation across {top_good.licensed_seats} seats"
+            if top_good.licensed_seats
+            else f"{top_good.utilisation_pct:.1f}% utilisation"
+        )
+        insights.append(
+            UsageInsightCard(
+                insight_type="well_utilised",
+                severity="success",
+                title=f"{top_good.product_name} well utilised",
+                body=(
+                    f"{seats_text}. Strong adoption with high confidence data — "
+                    f"low renegotiation risk from this angle."
+                ),
+                action_label="View usage trend",
+                action_url=f"/usage/{top_good.subscription_id}",
+                subscription_id=str(top_good.subscription_id),
+            )
+        )
+
+    return insights
 
 
 # ─── UsageMetric ────────────────────────────────────────────────────────────

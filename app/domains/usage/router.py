@@ -14,8 +14,10 @@ from app.domains.contracts import service as contracts_service
 from app.domains.contracts.schemas import BUAllocationMatrixRead, OfficeLocationMatrixRead
 from app.domains.usage.schemas import (
     DormantSubscriptionRead,
+    KpiComparisonRead,
     UnderUtilisedRead,
     UsageDeclineAlertRead,
+    UsageInsightCard,
     UsageRecordCreate,
     UsageRecordRead,
     UsageMetricCreate,
@@ -121,6 +123,38 @@ async def get_dormant_subscriptions(
             current_user, user.assigned_business_units
         )
     return await service.get_dormant_subscriptions(
+        session, current_user, bu_ids=bu_ids, contract_id=contract_id
+    )
+
+
+@usage_router.get("/kpi-comparison", response_model=KpiComparisonRead)
+async def get_kpi_comparison(
+    contract_id: UUID | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return current KPIs alongside a 90-day-ago snapshot for QoQ trend lines."""
+    user = await tenant_repo.get_user_by_id(session, current_user.user_id)
+    bu_ids = None
+    if user:
+        bu_ids = get_user_business_unit_filter(current_user, user.assigned_business_units)
+    return await service.get_kpi_comparison(
+        session, current_user, bu_ids=bu_ids, contract_id=contract_id
+    )
+
+
+@usage_router.get("/insights", response_model=list[UsageInsightCard])
+async def get_usage_insights(
+    contract_id: UUID | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Generate up to 3 smart insight cards for the Usage Insights overview."""
+    user = await tenant_repo.get_user_by_id(session, current_user.user_id)
+    bu_ids = None
+    if user:
+        bu_ids = get_user_business_unit_filter(current_user, user.assigned_business_units)
+    return await service.generate_insights(
         session, current_user, bu_ids=bu_ids, contract_id=contract_id
     )
 
