@@ -476,7 +476,7 @@ def _seed_tenant_config(conn) -> None:
             50, 3, 25,
             0.45, 0.30, 0.25,
             75, 60, 40,
-            100000.00, 50000.00,
+            400000.00, 200000.00,
             0.25, 0.25, 0.20, 0.15, 0.15,
             0.85, 7,
             0.100, 0.150, 2.50,
@@ -1225,26 +1225,42 @@ def _seed_overlap_analyses(conn, products: dict) -> None:
     wmac       = products["Wood Mackenzie/Wood Mackenzie Lens"]
     icis       = products["ICIS/ICIS Chemical Business"]
 
+    # Composites: 0.45×comm + 0.30×geo + 0.25×dt  (rounded to 2dp, ROUND_HALF_UP)
+    # Savings: only when composite >= 60; low = min(cost_a,cost_b)×(comp/100)×0.50
+    #                                     high = min(cost_a,cost_b)×(comp/100)×0.85
+    # ICIS annual_cost = EUR 75,000 × EUR/USD 1.085 = USD 81,375  (from tenant_fx_rates)
+    # combined_cost and currency_code are always in the tenant's reporting currency (USD).
     rows = [
         # (ovl_id, prod_a, prod_b, sub_a, sub_b, comm_pct, geo_pct, dt_pct, composite, severity,
         #  combined_cost, sav_low, sav_high, currency, is_excluded, exclusion_reason, exclusion_reason_type)
+        #
+        # 0.45×72 + 0.30×68 + 0.25×55 = 66.55  |  min(300K,120K)=120K → 39,930 / 67,881
         (OVL_BBG_PLATTS,   bbg_term,  platts_oil, SUB_BBG_TERM,   SUB_PLATTS_OIL,
-         72.0, 68.0, 55.0, 66.5, "HIGH",     420000, 60000, 90000,  "USD", False, None, None),
-        (OVL_SPG_KPLER,    spg,       kpler,      SUB_SPG,         SUB_KPLER,
-         55.0, 48.0, 42.0, 49.7, "MEDIUM",   375000, 30000, 60000,  "USD", True,
+         72.0, 68.0, 55.0, 66.55, "HIGH",   420000.00, 39930.00, 67881.00, "USD", False, None, None),
+        #
+        # 0.45×55 + 0.30×48 + 0.25×42 = 49.65  |  composite < 60 → savings NULL
+        (OVL_SPG_KPLER,    spg,       kpler,      SUB_SPG,        SUB_KPLER,
+         55.0, 48.0, 42.0, 49.65, "MEDIUM", 375000.00, None, None, "USD", True,
          "S&P Global MI covers company fundamentals and credit; Kpler covers physical commodity flows. "
          "Different user groups with no functional overlap in daily workflows.",
          "DIFFERENT_USER_GROUPS"),
+        #
+        # 0.45×85 + 0.30×78 + 0.25×65 = 77.90  |  min(120K,85K)=85K → 33,107.50 / 56,282.75
         (OVL_PLATTS_ARGUS, platts_oil, argus,     SUB_PLATTS_OIL, SUB_ARGUS,
-         85.0, 78.0, 65.0, 77.5, "CRITICAL", 205000, 80000, 110000, "USD", False, None, None),
-        (OVL_WMAC_ICIS,    wmac,      icis,       SUB_WMAC,        SUB_ICIS,
-         22.0, 18.0, 20.0, 20.3, "LOW",      295000,  8000, 20000,  "USD", False, None, None),
+         85.0, 78.0, 65.0, 77.90, "CRITICAL", 205000.00, 33107.50, 56282.75, "USD", False, None, None),
+        #
+        # 0.45×22 + 0.30×18 + 0.25×20 = 20.30  |  composite < 60 → savings NULL
+        # ICIS EUR 75,000 × 1.085 = USD 81,375; combined = 220,000 + 81,375 = 301,375
+        (OVL_WMAC_ICIS,    wmac,      icis,       SUB_WMAC,       SUB_ICIS,
+         22.0, 18.0, 20.0, 20.30, "LOW",    301375.00, None, None, "USD", False, None, None),
     ]
     for (oid, pa, pb, sa, sb, comm, geo, dt, comp, severity,
          combined, sav_lo, sav_hi, currency, is_excluded,
          excl_reason, excl_type) in rows:
         excl_reason_sql = ":excl_reason" if excl_reason else "NULL"
         excl_type_sql   = f"'{excl_type}'" if excl_type else "NULL"
+        sav_lo_sql      = str(sav_lo) if sav_lo is not None else "NULL"
+        sav_hi_sql      = str(sav_hi) if sav_hi is not None else "NULL"
         conn.execute(text(f"""
             INSERT INTO overlap_analyses (
                 overlap_id, tenant_id, product_a_id, product_b_id,
@@ -1259,7 +1275,7 @@ def _seed_overlap_analyses(conn, products: dict) -> None:
                 '{sa}', '{sb}',
                 {comm}, {geo}, {dt},
                 {comp}, :severity,
-                {combined}, {sav_lo}, {sav_hi},
+                {combined}, {sav_lo_sql}, {sav_hi_sql},
                 {str(is_excluded).lower()}, {excl_reason_sql}, {excl_type_sql},
                 :currency, NOW(), NOW(), NOW()
             ) ON CONFLICT DO NOTHING
@@ -1268,25 +1284,27 @@ def _seed_overlap_analyses(conn, products: dict) -> None:
 
 
 def _seed_overlap_coverage_details(conn) -> None:
-    # Crude oil overlap details for BBG vs Platts
+    # COMMODITY and MARKET rows: depth_product_a/b are NULL, depth_comparison = NOT_COMPARABLE.
+    # The compute function (_store_overlap_details) only stores depth for DATATYPE items —
+    # commodity and market coverage depth is per-product metadata, not a pairwise comparison.
+    #
+    # DATATYPE rows: depth values use DatatypeCoverageDepth (BASIC/STANDARD/ADVANCED/COMPREHENSIVE).
+    # These simulate what the compute function stores for shared datatypes.
+    #   BBG "Spot Price": STANDARD (daily settlement) vs Platts COMPREHENSIVE (full methodology)
+    #   Platts "Price Assessment": COMPREHENSIVE vs Argus ADVANCED (deep but less methodology detail)
     crude_item = _uid(99, 1)   # placeholder — real item_id from taxonomy, ok for demo
     rows = [
-        (_uid(25, 1), OVL_BBG_PLATTS,   "COMMODITY", crude_item,
-         "Crude Oil (Dated Brent)", "DEEP", "COMPREHENSIVE", "B_DEEPER"),
-        (_uid(25, 2), OVL_BBG_PLATTS,   "MARKET", _uid(99, 2),
-         "North Sea", "STANDARD", "STANDARD", "EQUAL"),
-        (_uid(25, 3), OVL_PLATTS_ARGUS, "COMMODITY", crude_item,
-         "Crude Oil (Dated Brent)", "COMPREHENSIVE", "DEEP", "A_DEEPER"),
-        (_uid(25, 4), OVL_PLATTS_ARGUS, "COMMODITY", _uid(99, 3),
-         "Crude Oil (WTI)", "STANDARD", "STANDARD", "EQUAL"),
-        (_uid(25, 5), OVL_SPG_KPLER,    "COMMODITY", _uid(99, 4),
-         "LNG Flows", "STANDARD", "DEEP", "B_DEEPER"),
-        (_uid(25, 6), OVL_SPG_KPLER,    "MARKET", _uid(99, 5),
-         "Asia-Pacific", "STANDARD", "STANDARD", "EQUAL"),
-        (_uid(25, 7), OVL_WMAC_ICIS,    "COMMODITY", _uid(99, 6),
-         "LNG & Gas Liquids", "STANDARD", "STANDARD", "EQUAL"),
-        (_uid(25, 8), OVL_WMAC_ICIS,    "COMMODITY", _uid(99, 7),
-         "Petrochemicals", "DEEP", "STANDARD", "A_DEEPER"),
+        # (detail_id, overlap_id, dimension, item_id, item_name, depth_a, depth_b, comparison)
+        (_uid(25, 1), OVL_BBG_PLATTS,   "COMMODITY", crude_item,    "Crude Oil (Dated Brent)", None, None, "NOT_COMPARABLE"),
+        (_uid(25, 2), OVL_BBG_PLATTS,   "MARKET",    _uid(99, 2),   "North Sea",               None, None, "NOT_COMPARABLE"),
+        (_uid(25, 3), OVL_BBG_PLATTS,   "DATATYPE",  _uid(99, 8),   "Spot Price",              "STANDARD", "COMPREHENSIVE", "B_DEEPER"),
+        (_uid(25, 4), OVL_PLATTS_ARGUS, "COMMODITY", crude_item,    "Crude Oil (Dated Brent)", None, None, "NOT_COMPARABLE"),
+        (_uid(25, 5), OVL_PLATTS_ARGUS, "COMMODITY", _uid(99, 3),   "Crude Oil (WTI)",         None, None, "NOT_COMPARABLE"),
+        (_uid(25, 6), OVL_PLATTS_ARGUS, "DATATYPE",  _uid(99, 9),   "Price Assessment",        "COMPREHENSIVE", "ADVANCED", "A_DEEPER"),
+        (_uid(25, 7), OVL_SPG_KPLER,    "COMMODITY", _uid(99, 4),   "LNG Flows",               None, None, "NOT_COMPARABLE"),
+        (_uid(25, 8), OVL_SPG_KPLER,    "MARKET",    _uid(99, 5),   "Asia-Pacific",            None, None, "NOT_COMPARABLE"),
+        (_uid(25, 9), OVL_WMAC_ICIS,    "COMMODITY", _uid(99, 6),   "LNG & Gas Liquids",       None, None, "NOT_COMPARABLE"),
+        (_uid(25, 10), OVL_WMAC_ICIS,   "COMMODITY", _uid(99, 7),   "Petrochemicals",          None, None, "NOT_COMPARABLE"),
     ]
     for (did, ovl_id, dim, item_id, item_name, depth_a, depth_b, comparison) in rows:
         conn.execute(text(f"""
