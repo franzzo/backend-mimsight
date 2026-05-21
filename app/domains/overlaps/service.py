@@ -189,22 +189,29 @@ async def compute_overlaps(
     reporting_currency = tenant.reporting_currency
     fx_map = await get_fx_rate_map(session, reporting_currency, current_user.tenant_id)
 
-    # Normalise annual_cost in each CoverageSet to reporting_currency
-    coverage_sets = [
-        _CS(
-            subscription_id=cs.subscription_id,
-            product_id=cs.product_id,
-            annual_cost=(cs.annual_cost * fx_map.get(cs.currency_code, Decimal("1"))).quantize(Decimal("0.01")),
-            currency_code=reporting_currency,
-            commodity_ids=cs.commodity_ids,
-            market_ids=cs.market_ids,
-            datatype_ids=cs.datatype_ids,
-            datatype_depths=cs.datatype_depths,
-            product_criticality=cs.product_criticality,
-            embeddedness_count=cs.embeddedness_count,
+    # Normalise annual_cost in each CoverageSet to reporting_currency.
+    # R-CST-01: subscriptions whose currency has no FX rate are excluded entirely —
+    # never mix unconverted amounts with normalised ones via a silent Decimal("1") fallback.
+    coverage_sets: list[_CS] = []
+    for cs in raw_coverage_sets:
+        rate = fx_map.get(cs.currency_code)
+        if rate is None and cs.currency_code != reporting_currency:
+            continue
+        normalised_cost = (cs.annual_cost * (rate or Decimal("1"))).quantize(Decimal("0.01"))
+        coverage_sets.append(
+            _CS(
+                subscription_id=cs.subscription_id,
+                product_id=cs.product_id,
+                annual_cost=normalised_cost,
+                currency_code=reporting_currency,
+                commodity_ids=cs.commodity_ids,
+                market_ids=cs.market_ids,
+                datatype_ids=cs.datatype_ids,
+                datatype_depths=cs.datatype_depths,
+                product_criticality=cs.product_criticality,
+                embeddedness_count=cs.embeddedness_count,
+            )
         )
-        for cs in raw_coverage_sets
-    ]
     # Keep reference to raw coverage sets for usage_by_sub lookups (same set of IDs)
     subscriptions = raw_coverage_sets
 
