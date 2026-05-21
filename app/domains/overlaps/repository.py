@@ -28,7 +28,7 @@ from app.domains.vendors.models import (  # cross-domain JOIN dependency
     Vendor,
 )
 from app.domains.usage.models import UsageRecord  # cross-domain JOIN dependency
-from app.shared.enums import DatatypeCoverageDepth, OverlapDimension, SubscriptionStatus
+from app.shared.enums import DatatypeCoverageDepth, OverlapDimension, SubscriptionStatus, UsageType
 
 OVERLAP_SORT_COLUMNS = {
     "composite_overlap_score": OverlapAnalysis.composite_overlap_score,
@@ -509,6 +509,37 @@ async def get_overlap_coverage_details(
     return list(result.scalars().all())
 
 
+async def get_latest_scores_for_pairs(
+    session: AsyncSession,
+    subscription_pairs: list[tuple[UUID, UUID]],
+) -> dict[tuple[UUID, UUID], Decimal]:
+    """Batch-fetch the most recent composite_overlap_score for each subscription pair.
+
+    Returns a dict keyed by canonical (min_id, max_id) tuple → score.
+    Used by compute_overlaps to populate score_delta without N+1 queries.
+    """
+    if not subscription_pairs:
+        return {}
+
+    canonical = _latest_per_pair_subquery()
+    result = await session.execute(
+        select(
+            OverlapAnalysis.subscription_a_id,
+            OverlapAnalysis.subscription_b_id,
+            OverlapAnalysis.composite_overlap_score,
+        )
+        .where(OverlapAnalysis.overlap_id.in_(select(canonical.c.overlap_id)))
+    )
+    scores: dict[tuple[UUID, UUID], Decimal] = {}
+    for row in result.all():
+        key = (
+            min(row.subscription_a_id, row.subscription_b_id),
+            max(row.subscription_a_id, row.subscription_b_id),
+        )
+        scores[key] = row.composite_overlap_score
+    return scores
+
+
 async def get_previous_overlap_id(
     session: AsyncSession,
     overlap_id: UUID,
@@ -769,8 +800,9 @@ async def get_capability_comparison(
 ) -> dict:
     """Compare ProductCapability records between two products.
 
-    Returns dict with product_a_only, product_b_only, and shared capability lists.
-    Cross-domain query (ProductCapability) kept in repository layer per boundary rules.
+    Returns dict with product_a_only, product_b_only, shared capability lists,
+    and vendor names for Venn diagram labels.
+    Cross-domain query (ProductCapability, VendorProduct, Vendor) kept in repository layer.
     """
     stmt_a = select(ProductCapability.capability_code).where(
         ProductCapability.product_id == product_a_id
@@ -782,10 +814,21 @@ async def get_capability_comparison(
     caps_a = set((await session.execute(stmt_a)).scalars().all())
     caps_b = set((await session.execute(stmt_b)).scalars().all())
 
+    # Fetch vendor names for Venn circle labels
+    vn_result = await session.execute(
+        select(VendorProduct.product_id, Vendor.vendor_name)
+        .select_from(VendorProduct)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
+        .where(VendorProduct.product_id.in_([product_a_id, product_b_id]))
+    )
+    vn_map = {row.product_id: row.vendor_name for row in vn_result.all()}
+
     return {
         "product_a_only": list(caps_a - caps_b),
         "product_b_only": list(caps_b - caps_a),
         "shared": list(caps_a & caps_b),
+        "vendor_name_a": vn_map.get(product_a_id),
+        "vendor_name_b": vn_map.get(product_b_id),
     }
 
 
@@ -808,7 +851,7 @@ async def get_overlap_expanded_context(
 
     sub_ids = [overlap.subscription_a_id, overlap.subscription_b_id]
 
-    # Fetch subscription + contract data in one JOIN
+    # Fetch subscription + contract + vendor name in one JOIN
     sub_result = await session.execute(
         select(
             Subscription.subscription_id,
@@ -818,9 +861,12 @@ async def get_overlap_expanded_context(
             Subscription.actual_users,
             Contract.contract_end_date,
             Contract.notice_period_days,
+            Vendor.vendor_name,
         )
         .select_from(Subscription)
         .join(Contract, Contract.contract_id == Subscription.contract_id)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .join(Vendor, Vendor.vendor_id == VendorProduct.vendor_id)
         .where(
             Subscription.subscription_id.in_(sub_ids),
             Subscription.deleted_at.is_(None),
@@ -850,6 +896,18 @@ async def get_overlap_expanded_context(
             )
         )
         last_access[sub_id] = la_result.scalar_one_or_none()
+
+    # Average sessions per week: AVG(usage_value) where usage_type = SESSIONS_PER_WEEK
+    avg_sessions: dict[UUID, Decimal | None] = {}
+    for sub_id in sub_ids:
+        sess_result = await session.execute(
+            select(func.avg(UsageRecord.usage_value))
+            .where(
+                UsageRecord.subscription_id == sub_id,
+                UsageRecord.usage_type == UsageType.SESSIONS_PER_WEEK,
+            )
+        )
+        avg_sessions[sub_id] = sess_result.scalar_one_or_none()
 
     # Shared delivery methods — query once, partition by product_id
     row_a = sub_rows.get(overlap.subscription_a_id)
@@ -903,7 +961,7 @@ async def get_overlap_expanded_context(
         )
         switching_difficulty_avg = sd_result.scalar_one_or_none()
         hard_to_switch = (
-            switching_difficulty_avg is not None and switching_difficulty_avg > Decimal("7")
+            switching_difficulty_avg is not None and switching_difficulty_avg > Decimal("70")
         )
 
         # Check for MISSION_CRITICAL dependencies on the cheaper subscription
@@ -934,6 +992,8 @@ async def get_overlap_expanded_context(
         "contract_a_notice_period_days": sub_a.notice_period_days if sub_a else None,
         "contract_b_end_date": sub_b.contract_end_date if sub_b else None,
         "contract_b_notice_period_days": sub_b.notice_period_days if sub_b else None,
+        "vendor_name_a": sub_a.vendor_name if sub_a else None,
+        "vendor_name_b": sub_b.vendor_name if sub_b else None,
         "preferred_retain_subscription_id": preferred_sub_id,
         "preferred_retain_reason": preferred_reason,
         "shared_delivery_methods": shared_delivery,
@@ -942,12 +1002,14 @@ async def get_overlap_expanded_context(
             "actual_users": sub_a.actual_users if sub_a else None,
             "utilisation_pct": util_data.get(overlap.subscription_a_id),
             "last_access_date": last_access.get(overlap.subscription_a_id),
+            "avg_sessions_per_week": avg_sessions.get(overlap.subscription_a_id),
         },
         "subscription_b": {
             "licensed_seats": sub_b.licensed_seats if sub_b else None,
             "actual_users": sub_b.actual_users if sub_b else None,
             "utilisation_pct": util_data.get(overlap.subscription_b_id),
             "last_access_date": last_access.get(overlap.subscription_b_id),
+            "avg_sessions_per_week": avg_sessions.get(overlap.subscription_b_id),
         },
     }
 

@@ -270,6 +270,11 @@ async def compute_overlaps(
 
     # 7. Persist new overlap records with usage-adjusted severity (Phase 4b + 5)
     now = datetime.now(timezone.utc)
+
+    # Batch-fetch previous scores for all pairs to compute score_delta without N+1
+    all_pairs = [(r.subscription_a_id, r.subscription_b_id) for r in results]
+    prev_scores = await repo.get_latest_scores_for_pairs(session, all_pairs)
+
     overlap_models = []
     for r in results:
         usage_a = usage_by_sub.get(r.subscription_a_id)
@@ -285,6 +290,16 @@ async def compute_overlaps(
             r.combined_annual_cost,
             weights,
             usage_data=usage_context,
+        )
+        pair_key = (
+            min(r.subscription_a_id, r.subscription_b_id),
+            max(r.subscription_a_id, r.subscription_b_id),
+        )
+        prev_score = prev_scores.get(pair_key)
+        delta = (
+            r.composite_overlap_score - prev_score
+            if prev_score is not None
+            else None
         )
         overlap_models.append(
             OverlapAnalysis(
@@ -302,6 +317,7 @@ async def compute_overlaps(
                 potential_savings_low=r.potential_savings_low,
                 potential_savings_high=r.potential_savings_high,
                 currency_code=reporting_currency,  # Bug 18 fix: use actual reporting currency
+                score_delta=delta,
                 last_computed_at=now,
             )
         )
@@ -386,11 +402,14 @@ async def list_overlaps(
 def _overlap_to_read(
     overlap: OverlapAnalysis,
     product_map: "dict[UUID, Any]",
+    sub_cost_map: "dict[UUID, Any] | None" = None,
 ) -> "OverlapRead":
     """Convert a single OverlapAnalysis ORM object to an enriched OverlapRead schema."""
     from app.domains.overlaps.schemas import OverlapRead
     pa = product_map.get(overlap.product_a_id)
     pb = product_map.get(overlap.product_b_id)
+    sub_a = sub_cost_map.get(overlap.subscription_a_id) if sub_cost_map else None
+    sub_b = sub_cost_map.get(overlap.subscription_b_id) if sub_cost_map else None
     return OverlapRead(
         overlap_id=overlap.overlap_id,
         tenant_id=overlap.tenant_id,
@@ -410,9 +429,12 @@ def _overlap_to_read(
         composite_overlap_score=overlap.composite_overlap_score,
         overlap_severity=overlap.overlap_severity,
         combined_annual_cost=overlap.combined_annual_cost,
+        subscription_a_annual_cost=sub_a["annual_cost"] if sub_a else None,
+        subscription_b_annual_cost=sub_b["annual_cost"] if sub_b else None,
         currency_code=overlap.currency_code,
         potential_savings_low=overlap.potential_savings_low,
         potential_savings_high=overlap.potential_savings_high,
+        score_delta=overlap.score_delta,
         is_excluded=overlap.is_excluded,
         exclusion_reason=overlap.exclusion_reason,
         exclusion_reason_type=overlap.exclusion_reason_type,
@@ -428,6 +450,7 @@ async def list_overlaps_read(
     """Return enriched OverlapRead objects — ORM must not cross the service boundary."""
     from sqlalchemy import select as _select
     from app.domains.vendors.models import VendorProduct, Vendor  # cross-domain JOIN dependency
+    from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 
     items, total = await list_overlaps(session, **kwargs)
     if not items:
@@ -455,7 +478,23 @@ async def list_overlaps_read(
         for row in rows
     }
 
-    return [_overlap_to_read(o, product_map) for o in items], total
+    # Batch-load per-subscription annual costs for the two-line cost display
+    all_sub_ids = list(
+        {o.subscription_a_id for o in items} | {o.subscription_b_id for o in items}
+    )
+    sub_rows = (await session.execute(
+        _select(Subscription.subscription_id, Subscription.annual_cost)
+        .where(
+            Subscription.subscription_id.in_(all_sub_ids),
+            Subscription.deleted_at.is_(None),
+        )
+    )).all()
+    sub_cost_map: dict[UUID, dict[str, Any]] = {
+        row.subscription_id: {"annual_cost": row.annual_cost}
+        for row in sub_rows
+    }
+
+    return [_overlap_to_read(o, product_map, sub_cost_map) for o in items], total
 
 
 async def get_overlap(session: AsyncSession, overlap_id: UUID) -> OverlapAnalysis:
@@ -1103,6 +1142,8 @@ async def get_overlap_expanded_context(
         contract_a_notice_period_days=data["contract_a_notice_period_days"],
         contract_b_end_date=data["contract_b_end_date"],
         contract_b_notice_period_days=data["contract_b_notice_period_days"],
+        vendor_name_a=data.get("vendor_name_a"),
+        vendor_name_b=data.get("vendor_name_b"),
         preferred_retain_subscription_id=data["preferred_retain_subscription_id"],
         preferred_retain_reason=data["preferred_retain_reason"],
         shared_delivery_methods=data["shared_delivery_methods"],
@@ -1111,22 +1152,104 @@ async def get_overlap_expanded_context(
     )
 
 
+def _build_recommendation_text(
+    vendor_name_a: str | None,
+    vendor_name_b: str | None,
+    preferred_retain_subscription_id: "UUID | None",
+    subscription_a_id: "UUID",
+    preferred_retain_reason: str | None,
+    savings_low: "Decimal | None",
+    savings_high: "Decimal | None",
+    currency_code: str,
+    shared_commodity_names: list[str],
+) -> str | None:
+    """Generate a plain-English consolidation recommendation."""
+    from decimal import Decimal as _Dec
+
+    if not preferred_retain_reason or not vendor_name_a or not vendor_name_b:
+        return None
+
+    retained_vendor = (
+        vendor_name_a
+        if preferred_retain_subscription_id == subscription_a_id
+        else vendor_name_b
+    )
+    cancelled_vendor = vendor_name_b if retained_vendor == vendor_name_a else vendor_name_a
+
+    savings_str = ""
+    if savings_low is not None and savings_high is not None:
+        def _fmt(v: "Decimal") -> str:
+            k = int(v) // 1000
+            return f"${k:,}K" if k >= 1 else f"${int(v):,}"
+        savings_str = f" Estimated net saving: {_fmt(savings_low)}–{_fmt(savings_high)}/year."
+
+    if preferred_retain_reason == "LOWER_COST":
+        commodity_clause = ""
+        if shared_commodity_names:
+            names = ", ".join(shared_commodity_names[:3])
+            commodity_clause = f" Negotiate {retained_vendor} scope expansion to cover {names}."
+        return (
+            f"Do not renew {cancelled_vendor}.{commodity_clause}{savings_str}"
+        )
+
+    # HARDER_TO_REPLACE
+    return (
+        f"Consider renegotiating {retained_vendor} contract terms. "
+        f"{cancelled_vendor} has significant coverage overlap.{savings_str}"
+    )
+
+
 async def get_overlap_capabilities(
     session: AsyncSession,
     overlap_id: UUID,
 ) -> "OverlapCapabilityComparisonRead":
-    """Return capability Venn diagram data for an overlap pair."""
+    """Return capability Venn diagram data, vendor labels, and recommendation for an overlap pair."""
     from app.domains.overlaps.schemas import OverlapCapabilityComparisonRead
+    from app.domains.overlaps.models import OverlapCoverageDetail
+    from sqlalchemy import select as _sel
+    from app.shared.enums import OverlapDimension as _Dim
 
     overlap = await get_overlap(session, overlap_id)
     caps = await repo.get_capability_comparison(session, overlap.product_a_id, overlap.product_b_id)
+
+    # Fetch preferred-retain data and savings from expanded context for recommendation
+    context_data = await repo.get_overlap_expanded_context(session, overlap_id)
+
+    # Fetch shared commodity names for recommendation text
+    shared_commodity_result = await session.execute(
+        _sel(OverlapCoverageDetail.item_name)
+        .where(
+            OverlapCoverageDetail.overlap_id == overlap_id,
+            OverlapCoverageDetail.dimension == _Dim.COMMODITY,
+            OverlapCoverageDetail.deleted_at.is_(None),
+        )
+        .limit(5)
+    )
+    shared_commodity_names = list(shared_commodity_result.scalars().all())
+
+    recommendation = _build_recommendation_text(
+        vendor_name_a=context_data.get("vendor_name_a"),
+        vendor_name_b=context_data.get("vendor_name_b"),
+        preferred_retain_subscription_id=context_data.get("preferred_retain_subscription_id"),
+        subscription_a_id=overlap.subscription_a_id,
+        preferred_retain_reason=context_data.get("preferred_retain_reason"),
+        savings_low=overlap.potential_savings_low,
+        savings_high=overlap.potential_savings_high,
+        currency_code=overlap.currency_code,
+        shared_commodity_names=shared_commodity_names,
+    )
+
     return OverlapCapabilityComparisonRead(
         overlap_id=overlap_id,
         product_a_id=overlap.product_a_id,
         product_b_id=overlap.product_b_id,
+        vendor_name_a=caps.get("vendor_name_a"),
+        vendor_name_b=caps.get("vendor_name_b"),
+        composite_overlap_score=overlap.composite_overlap_score,
         product_a_only=caps["product_a_only"],
         shared=caps["shared"],
         product_b_only=caps["product_b_only"],
+        recommendation_text=recommendation,
     )
 
 

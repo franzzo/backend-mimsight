@@ -33,9 +33,12 @@ class OverlapRead(ReadBaseModel):
     composite_overlap_score: Decimal
     overlap_severity: OverlapSeverity
     combined_annual_cost: Decimal
+    subscription_a_annual_cost: Decimal | None = None
+    subscription_b_annual_cost: Decimal | None = None
     currency_code: str
     potential_savings_low: Decimal | None
     potential_savings_high: Decimal | None
+    score_delta: Decimal | None = None
     is_excluded: bool
     exclusion_reason: str | None
     exclusion_reason_type: OverlapExclusionReason | None
@@ -332,6 +335,7 @@ class SubscriptionUsageContext(BaseModel):
     actual_users: int | None = None
     utilisation_pct: Decimal | None = None
     last_access_date: date | None = None
+    avg_sessions_per_week: Decimal | None = None
 
 
 class OverlapExpandedContextRead(ApiResponseModel):
@@ -347,6 +351,8 @@ class OverlapExpandedContextRead(ApiResponseModel):
     contract_a_notice_period_days: int | None = None
     contract_b_end_date: date | None = None
     contract_b_notice_period_days: int | None = None
+    vendor_name_a: str | None = None
+    vendor_name_b: str | None = None
     preferred_retain_subscription_id: UUID | None = None
     preferred_retain_reason: str | None = None   # "LOWER_COST" | "HARDER_TO_REPLACE"
     # Overlap Breakdown panel: shared delivery formats
@@ -365,9 +371,13 @@ class OverlapCapabilityComparisonRead(ApiResponseModel):
     overlap_id: UUID
     product_a_id: UUID
     product_b_id: UUID
+    vendor_name_a: str | None = None
+    vendor_name_b: str | None = None
+    composite_overlap_score: Decimal | None = None
     product_a_only: list[str] = []
     shared: list[str] = []
     product_b_only: list[str] = []
+    recommendation_text: str | None = None
 
 
 # ─── Top Alert (contextual banner) ───────────────────────────────────────────

@@ -112,6 +112,7 @@ class UsageType(str, enum.Enum):
     SEATS_USED = "SEATS_USED"
     REPORTS_GENERATED = "REPORTS_GENERATED"
     PEAK_CONCURRENT_USERS = "PEAK_CONCURRENT_USERS"
+    SESSIONS_PER_WEEK = "SESSIONS_PER_WEEK"
 
 
 class DataSource(str, enum.Enum):

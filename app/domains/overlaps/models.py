@@ -64,6 +64,9 @@ class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
     exclusion_reason_type: Mapped[OverlapExclusionReason | None] = mapped_column(
         nullable=True,
     )
+    score_delta: Mapped[Decimal | None] = mapped_column(
+        Numeric(6, 2), nullable=True,
+    )
     last_computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
