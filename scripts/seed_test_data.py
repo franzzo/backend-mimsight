@@ -251,6 +251,15 @@ def _wipe(conn, products: dict[str, str]) -> None:
     live_tid = str(row[0]) if row else T
 
     # Step A — tables without tenant_id (scoped by FK to GETC-owned parent rows)
+    # overlap_cluster_pairs has no tenant_id and its overlap_id FK has no CASCADE;
+    # must be deleted before overlap_analyses (and overlap_clusters).
+    conn.execute(text(f"""
+        DELETE FROM overlap_cluster_pairs
+        WHERE overlap_id IN (
+            SELECT overlap_id FROM overlap_analyses
+            WHERE tenant_id = '{live_tid}'
+        )
+    """))
     conn.execute(text(f"""
         DELETE FROM overlap_coverage_details
         WHERE overlap_id IN (
@@ -1264,7 +1273,7 @@ def _seed_overlap_coverage_details(conn) -> None:
     rows = [
         (_uid(25, 1), OVL_BBG_PLATTS,   "COMMODITY", crude_item,
          "Crude Oil (Dated Brent)", "DEEP", "COMPREHENSIVE", "B_DEEPER"),
-        (_uid(25, 2), OVL_BBG_PLATTS,   "GEOGRAPHY", _uid(99, 2),
+        (_uid(25, 2), OVL_BBG_PLATTS,   "MARKET", _uid(99, 2),
          "North Sea", "STANDARD", "STANDARD", "EQUAL"),
         (_uid(25, 3), OVL_PLATTS_ARGUS, "COMMODITY", crude_item,
          "Crude Oil (Dated Brent)", "COMPREHENSIVE", "DEEP", "A_DEEPER"),
@@ -1272,7 +1281,7 @@ def _seed_overlap_coverage_details(conn) -> None:
          "Crude Oil (WTI)", "STANDARD", "STANDARD", "EQUAL"),
         (_uid(25, 5), OVL_SPG_KPLER,    "COMMODITY", _uid(99, 4),
          "LNG Flows", "STANDARD", "DEEP", "B_DEEPER"),
-        (_uid(25, 6), OVL_SPG_KPLER,    "GEOGRAPHY", _uid(99, 5),
+        (_uid(25, 6), OVL_SPG_KPLER,    "MARKET", _uid(99, 5),
          "Asia-Pacific", "STANDARD", "STANDARD", "EQUAL"),
         (_uid(25, 7), OVL_WMAC_ICIS,    "COMMODITY", _uid(99, 6),
          "LNG & Gas Liquids", "STANDARD", "STANDARD", "EQUAL"),
