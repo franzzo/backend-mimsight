@@ -406,6 +406,14 @@ async def create_subscription(
             f"({contract.contract_start_date} to {contract.contract_end_date})",
         )
 
+    # Validate optional taxonomy fields (p122)
+    from app.domains.taxonomy.service import validate_taxonomy_code as _validate_tax
+    from app.domains.taxonomy.models import TaxonomyPricingModel, TaxonomyLicenseStructure
+    if data.pricing_model is not None:
+        await _validate_tax(session, TaxonomyPricingModel, data.pricing_model, "pricing_model")
+    if data.license_structure is not None:
+        await _validate_tax(session, TaxonomyLicenseStructure, data.license_structure, "license_structure")
+
     sub_data = data.model_dump()
     sub_data["tenant_id"] = current_user.tenant_id
     sub_data["vendor_id"] = product.vendor_id
@@ -526,6 +534,15 @@ async def update_subscription(
                     f"Subscription dates must fall within the contract date range "
                     f"({eff_contract.contract_start_date} to {eff_contract.contract_end_date})",
                 )
+
+    # Validate optional taxonomy fields (p122)
+    if "pricing_model" in updates or "license_structure" in updates:
+        from app.domains.taxonomy.service import validate_taxonomy_code as _validate_tax
+        from app.domains.taxonomy.models import TaxonomyPricingModel, TaxonomyLicenseStructure
+        if "pricing_model" in updates and updates["pricing_model"] is not None:
+            await _validate_tax(session, TaxonomyPricingModel, updates["pricing_model"], "pricing_model")
+        if "license_structure" in updates and updates["license_structure"] is not None:
+            await _validate_tax(session, TaxonomyLicenseStructure, updates["license_structure"], "license_structure")
 
     # Re-compute per_seat_cost if annual_cost or licensed_seats changed
     new_cost = updates.get("annual_cost", sub.annual_cost)

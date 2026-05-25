@@ -216,6 +216,8 @@ class SubscriptionCreate(BaseModel):
     business_justification: str | None = None
     notes: str | None = None
     regulatory_relevance: str | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -241,6 +243,8 @@ class SubscriptionUpdate(BaseModel):
     notes: str | None = None
     criticality_override: str | None = None
     regulatory_relevance: str | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
     @model_validator(mode="after")
     def _validate_dates(self):
@@ -274,6 +278,8 @@ class SubscriptionRead(ReadBaseModel):
     notes: str | None
     criticality_override: str | None = None
     regulatory_relevance: str | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
     highest_criticality: str | None = None
     highest_embeddedness_label: str | None = None
     created_at: datetime

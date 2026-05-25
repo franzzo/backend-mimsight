@@ -154,6 +154,7 @@ async def _fetch_valid_taxonomy(
         taxonomy["market_sectors"] = [r.code for r in await taxonomy_repo.list_market_sectors(session)]
         taxonomy["regions"] = [r.code for r in await taxonomy_repo.list_regions(session)]
         taxonomy["pricing_models"] = [r.code for r in await taxonomy_repo.list_pricing_models(session)]
+        taxonomy["license_structures"] = [r.code for r in await taxonomy_repo.list_license_structures(session)]
 
     elif template_type == TemplateType.PRODUCT_CATALOG:
         taxonomy["product_categories"] = [r.code for r in await taxonomy_repo.list_product_categories(session)]

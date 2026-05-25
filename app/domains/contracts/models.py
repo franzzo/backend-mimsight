@@ -196,6 +196,14 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     regulatory_relevance: Mapped[str | None] = mapped_column(
         String(100), ForeignKey("taxonomy_regulatory_relevance.code", ondelete="RESTRICT"), nullable=True,
     )
+    # p122: tenant-negotiated pricing model (may differ from vendor_products.pricing_model default)
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="RESTRICT"), nullable=True,
+    )
+    # p122: tenant-negotiated license structure (may differ from vendor_products.license_structure default)
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="RESTRICT"), nullable=True,
+    )
 
     contract: Mapped["Contract"] = relationship(back_populates="subscriptions", lazy="selectin")
     cost_history: Mapped[list["SubscriptionCostHistory"]] = relationship(

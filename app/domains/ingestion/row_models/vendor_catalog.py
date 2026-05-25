@@ -35,6 +35,7 @@ class ValidatedVendorCatalogRow(BaseModel):
     pricing_by_terminal: str | None = None
     pricing_by_region: str | None = None
     pricing_by_enterprise: str | None = None
+    license_structure: str | None = None         # p121: vendor-level umbrella license structure
     procurement_negotiation_leverage_notes: str | None = None
     typical_annual_uplift_notes: str | None = None
     parent_vendor_id: UUID | None = None

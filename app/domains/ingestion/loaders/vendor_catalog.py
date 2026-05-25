@@ -87,6 +87,7 @@ async def load_vendor_catalog(
                 pricing_by_terminal=row.pricing_by_terminal,
                 pricing_by_region=row.pricing_by_region,
                 pricing_by_enterprise=row.pricing_by_enterprise,
+                license_structure=row.license_structure,
                 typical_discount_range_low=row.typical_discount_range_low,
                 typical_discount_range_high=row.typical_discount_range_high,
                 typical_annual_uplift_low=row.typical_annual_uplift_low,
@@ -164,6 +165,8 @@ async def load_vendor_catalog(
                 update["pricing_by_region"] = row.pricing_by_region
             if row.pricing_by_enterprise is not None:
                 update["pricing_by_enterprise"] = row.pricing_by_enterprise
+            if row.license_structure is not None:
+                update["license_structure"] = row.license_structure
             if row.typical_discount_range_low is not None:
                 update["typical_discount_range_low"] = row.typical_discount_range_low
             if row.typical_discount_range_high is not None:

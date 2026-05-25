@@ -52,6 +52,7 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
         (Vendor, Vendor.pricing_by_region, "pricing_by_region"),
         (Vendor, Vendor.pricing_by_enterprise, "pricing_by_enterprise"),
         (VendorProduct, VendorProduct.pricing_model, "pricing_model"),
+        (Subscription, Subscription.pricing_model, "pricing_model"),  # p122
     ],
     "criticalities": [
         (VendorProduct, VendorProduct.product_criticality, "product_criticality"),
@@ -91,8 +92,12 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
         (ProductEmbeddednessRating, ProductEmbeddednessRating.rating_code, "rating_code"),
     ],
     # p103: license_structures — vendor_products.license_structure
+    # p121: vendors.license_structure added
+    # p122: subscriptions.license_structure added
     "license_structures": [
         (VendorProduct, VendorProduct.license_structure, "license_structure"),
+        (Vendor, Vendor.license_structure, "license_structure"),
+        (Subscription, Subscription.license_structure, "license_structure"),
     ],
     # p104: regulatory_relevance — subscriptions.regulatory_relevance (tenant-scoped)
     "regulatory_relevance": [

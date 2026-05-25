@@ -288,6 +288,10 @@ async def create_vendor(
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
         )
+    if data.license_structure is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
+        )
     vendor = Vendor(**data.model_dump(exclude={"secondary_segments"}))
     vendor = await repo.create_vendor(session, vendor)
     if data.secondary_segments:
@@ -348,6 +352,10 @@ async def update_vendor(
     if data.pricing_by_enterprise is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
+        )
+    if data.license_structure is not None:
+        await taxonomy_service.validate_taxonomy_code(
+            session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
         )
     if "parent_vendor_id" in updates and updates["parent_vendor_id"] is not None:
         await _check_parent_vendor_cycle(session, vendor_id, updates["parent_vendor_id"])
