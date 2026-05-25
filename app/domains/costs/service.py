@@ -27,6 +27,8 @@ from app.domains.costs.schemas import (
     OptimisationOpportunityRead,
     PerUserCostRead,
     SpendSummaryByBU,
+    SpendSummaryByLicenseStructure,
+    SpendSummaryByPricingModel,
     SpendSummaryByVendor,
 )
 from app.domains.tenants.models import TenantConfiguration
@@ -237,11 +239,18 @@ async def get_cost_summary(
         else Decimal("0")
     )
 
-    # Calculate average cost per seat (only for subscriptions with licensed_seats)
+    # Calculate average cost per seat — PER_SEAT subscriptions only.
+    # Including MODULE_BASED or PER_DATASET blends $/module and $/feed into
+    # the denominator, producing a semantically undefined KPI.
     total_seats = 0
     total_cost_with_seats = Decimal("0")
     for sub in all_subs:
-        if sub.subscription_id in normalised_costs and sub.licensed_seats is not None and sub.licensed_seats > 0:
+        if (
+            sub.subscription_id in normalised_costs
+            and sub.pricing_model == "PER_SEAT"
+            and sub.licensed_seats is not None
+            and sub.licensed_seats > 0
+        ):
             total_seats += sub.licensed_seats
             total_cost_with_seats += normalised_costs[sub.subscription_id]
 
@@ -250,6 +259,50 @@ async def get_cost_summary(
         if total_seats > 0
         else None
     )
+
+    # Aggregate by pricing_model (normalised spend per model)
+    pricing_model_agg: dict[str, dict] = {}
+    for sub in all_subs:
+        if sub.subscription_id not in normalised_costs:
+            continue
+        pm = sub.pricing_model or "UNKNOWN"
+        cost_for_agg = normalised_costs[sub.subscription_id]
+        if pm not in pricing_model_agg:
+            pricing_model_agg[pm] = {"total": Decimal("0"), "count": 0}
+        pricing_model_agg[pm]["total"] += cost_for_agg
+        pricing_model_agg[pm]["count"] += 1
+
+    pricing_model_breakdown: list[SpendSummaryByPricingModel] = [
+        SpendSummaryByPricingModel(
+            pricing_model=pm,
+            total_annual_cost=v["total"],
+            subscription_count=v["count"],
+            reporting_currency=reporting_currency,
+        )
+        for pm, v in sorted(pricing_model_agg.items(), key=lambda x: x[1]["total"], reverse=True)
+    ]
+
+    # Aggregate by license_structure (normalised spend per license type)
+    license_structure_agg: dict[str, dict] = {}
+    for sub in all_subs:
+        if sub.subscription_id not in normalised_costs:
+            continue
+        ls = sub.license_structure or "UNKNOWN"
+        cost_for_agg = normalised_costs[sub.subscription_id]
+        if ls not in license_structure_agg:
+            license_structure_agg[ls] = {"total": Decimal("0"), "count": 0}
+        license_structure_agg[ls]["total"] += cost_for_agg
+        license_structure_agg[ls]["count"] += 1
+
+    license_structure_breakdown: list[SpendSummaryByLicenseStructure] = [
+        SpendSummaryByLicenseStructure(
+            license_structure=ls,
+            total_annual_cost=v["total"],
+            subscription_count=v["count"],
+            reporting_currency=reporting_currency,
+        )
+        for ls, v in sorted(license_structure_agg.items(), key=lambda x: x[1]["total"], reverse=True)
+    ]
 
     # Get optimisation opportunity percentage
     optimisation_result = await get_optimisation_opportunity(session, current_user)
@@ -267,6 +320,8 @@ async def get_cost_summary(
         optimisation_opportunity_pct=optimisation_opportunity_pct,
         vendor_breakdown=vendor_breakdown,
         bu_breakdown=bu_breakdown,
+        pricing_model_breakdown=pricing_model_breakdown,
+        license_structure_breakdown=license_structure_breakdown,
         unconverted_count=unconverted_count,
         unconverted_currencies=sorted(unconverted_currencies),
     )
@@ -306,7 +361,12 @@ async def get_per_user_costs(
         cost_premium_pct: Decimal | None = None
         premium_flag: str | None = None
 
-        if sub.actual_users and sub.actual_users > 0:
+        # cost_per_active_user and cost_premium_pct are only valid for PER_SEAT pricing.
+        # For MODULE_BASED, cost_per_licensed_seat is $/module (not $/user), so dividing
+        # annual_cost by actual_users produces a dimensionally invalid ratio. The filter
+        # on get_subscriptions_with_seat_data() already restricts to PER_SEAT, so this
+        # guard is a belt-and-suspenders defence against future caller changes.
+        if sub.pricing_model == "PER_SEAT" and sub.actual_users and sub.actual_users > 0:
             cost_per_active_user = (sub.annual_cost / Decimal(sub.actual_users)).quantize(
                 Decimal("0.01")
             )
@@ -334,6 +394,8 @@ async def get_per_user_costs(
                 cost_per_active_user=cost_per_active_user,
                 cost_premium_pct=cost_premium_pct,
                 premium_flag=premium_flag,
+                pricing_model=sub.pricing_model,
+                license_structure=sub.license_structure,
             )
         )
 
@@ -397,6 +459,8 @@ async def get_normalised_costs(
                 "normalised_cost": normalised_cost,
                 "reporting_currency": reporting_currency,
                 "fx_rate": fx_rate,
+                "pricing_model": sub.pricing_model,
+                "license_structure": sub.license_structure,
             })
             total_normalised += normalised_cost
         else:
@@ -429,6 +493,8 @@ async def get_normalised_costs(
                 reporting_currency=item["reporting_currency"],
                 fx_rate=item["fx_rate"],
                 pct_of_total=pct_of_total,
+                pricing_model=item["pricing_model"],
+                license_structure=item["license_structure"],
             )
         )
 
@@ -491,14 +557,22 @@ async def get_optimisation_opportunity(
     _vdf = getattr(config, "volume_discount_impact_factor", None)
     volume_discount_factor = _vdf if _vdf is not None else _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR
 
-    # ── Seat reduction savings (R-CST-03) — normalised ─────────────────────
+    # ── Seat reduction savings (R-CST-03) — PER_SEAT only, normalised ──────
+    # get_subscriptions_with_seat_data() already filters to PER_SEAT + non-ENTERPRISE_WIDE.
+    # The guards below are belt-and-suspenders: (licensed_seats − actual_users) is only a
+    # valid surplus count when both quantities measure individual people (PER_SEAT). For
+    # MODULE_BASED the subtraction mixes modules with users (incommensurable units). For
+    # ENTERPRISE_WIDE there is no per-seat ceiling to reduce against.
     seat_subs = await repo.get_subscriptions_with_seat_data(session)
     seat_reduction_savings = Decimal("0")
 
     for sub in seat_subs:
+        if sub.pricing_model != "PER_SEAT":
+            continue
+        if sub.license_structure == "ENTERPRISE_WIDE":
+            continue
         actual = sub.actual_users or 0
         if sub.licensed_seats > actual and sub.per_seat_cost is not None:
-            # Normalise per_seat_cost to reporting currency
             normalised_per_seat, _rate, _src = await normalise_cost(
                 session, sub.per_seat_cost, sub.currency_code, reporting_currency, config
             )
@@ -604,11 +678,13 @@ async def get_optimisation_opportunity(
     else:
         benchmark = "Fragmented"
 
-    # ── Discount band alerts (Phase 1B) ─────────────────────────────────────
-    # Compare actual contract discount % against each vendor's typical range.
+    # ── Discount band alerts (Phase 1B) — segmented by pricing_model ────────
+    # Grouping by (vendor, pricing_model) surfaces per-model discount gaps: a vendor
+    # may give 30% off PER_SEAT but 5% on PER_DATASET. Averaging across models hides
+    # this and can mask actionable negotiation opportunities.
     discount_band_alerts: list[DiscountBandAlert] = []
     avg_discounts = await repo.get_avg_discount_pct_by_vendor(session)
-    for vendor_id, vendor_name, avg_discount in avg_discounts:
+    for vendor_id, vendor_name, pricing_model, avg_discount in avg_discounts:
         intel = await vendor_service.get_vendor_procurement_intel(session, vendor_id)
         if not intel or intel.typical_discount_range_low is None:
             continue
@@ -618,6 +694,7 @@ async def get_optimisation_opportunity(
                 DiscountBandAlert(
                     vendor_id=vendor_id,
                     vendor_name=vendor_name,
+                    pricing_model=pricing_model,
                     actual_discount_pct=Decimal(avg_discount).quantize(Decimal("0.01")),
                     typical_discount_range_low=intel.typical_discount_range_low,
                     typical_discount_range_high=intel.typical_discount_range_high or intel.typical_discount_range_low,
@@ -751,6 +828,9 @@ async def forecast_subscription_cost(
             "notes": "No contract linked",
             "vendor_typical_uplift_low": vendor_uplift_low,
             "vendor_typical_uplift_high": vendor_uplift_high,
+            "pricing_model": sub.pricing_model,
+            "license_structure": sub.license_structure,
+            "forecast_note": None,
         }
 
     # Calculate which contract year the target year corresponds to
@@ -785,6 +865,9 @@ async def forecast_subscription_cost(
             "notes": "No escalation terms defined",
             "vendor_typical_uplift_low": vendor_uplift_low,
             "vendor_typical_uplift_high": vendor_uplift_high,
+            "pricing_model": sub.pricing_model,
+            "license_structure": sub.license_structure,
+            "forecast_note": None,
         }
 
     # Compound forward only from current contract year to target — sub.annual_cost
@@ -815,6 +898,18 @@ async def forecast_subscription_cost(
                 "cost_after": projected,
             })
 
+    # TIERED and PER_DATASET pricing have step-function cost structures: cost jumps
+    # discretely when usage crosses tier boundaries or a new feed is added. Linear
+    # compound escalation smooths over these discontinuities and can diverge
+    # significantly from actual costs. Flag these rows so API consumers are not
+    # misled. A full fix requires tier-boundary data not yet modeled in the DB.
+    forecast_note: str | None = None
+    if sub.pricing_model in ("TIERED", "PER_DATASET"):
+        forecast_note = (
+            f"{sub.pricing_model} pricing: linear escalation model applied; "
+            "actual cost depends on volume tier boundaries not yet modeled."
+        )
+
     norm_cost, rate = _normalise_cost(projected, sub.currency_code, reporting_currency, fx_map)
     return {
         "subscription_id": subscription_id,
@@ -833,6 +928,9 @@ async def forecast_subscription_cost(
         "escalation_history": escalation_history,
         "vendor_typical_uplift_low": vendor_uplift_low,
         "vendor_typical_uplift_high": vendor_uplift_high,
+        "pricing_model": sub.pricing_model,
+        "license_structure": sub.license_structure,
+        "forecast_note": forecast_note,
     }
 
 

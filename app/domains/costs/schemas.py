@@ -58,6 +58,20 @@ class SpendSummaryByBU(ApiResponseModel):
     subscription_count: int
 
 
+class SpendSummaryByPricingModel(ApiResponseModel):
+    pricing_model: str
+    total_annual_cost: Decimal
+    subscription_count: int
+    reporting_currency: str
+
+
+class SpendSummaryByLicenseStructure(ApiResponseModel):
+    license_structure: str
+    total_annual_cost: Decimal
+    subscription_count: int
+    reporting_currency: str
+
+
 class CostSummaryRead(ApiResponseModel):
     total_annual_spend: Decimal
     reporting_currency: str
@@ -72,6 +86,8 @@ class CostSummaryRead(ApiResponseModel):
     # Detailed breakdowns (backend native format)
     vendor_breakdown: list[SpendSummaryByVendor]
     bu_breakdown: list[SpendSummaryByBU]
+    pricing_model_breakdown: list[SpendSummaryByPricingModel] = []
+    license_structure_breakdown: list[SpendSummaryByLicenseStructure] = []
     # R-CST-01: Track subscriptions that could not be normalised (missing FX rate)
     unconverted_count: int = 0
     unconverted_currencies: list[str] = []
@@ -94,6 +110,8 @@ class PerUserCostRead(ApiResponseModel):
     cost_per_active_user: Decimal | None = None
     cost_premium_pct: Decimal | None = None
     premium_flag: str | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 # ─── Normalised Cost (R-CST-01 per subscription) ──────────────────────────
@@ -111,6 +129,8 @@ class NormalisedCostRead(ApiResponseModel):
     reporting_currency: str
     fx_rate: Decimal
     pct_of_total: Decimal
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 # ─── Optimisation Opportunity (R-CST-05) ──────────────────────────────────
@@ -120,6 +140,7 @@ class DiscountBandAlert(ApiResponseModel):
     """Flags a vendor whose tenant discount is below the typical market band."""
     vendor_id: UUID
     vendor_name: str
+    pricing_model: str | None = None
     actual_discount_pct: Decimal
     typical_discount_range_low: Decimal
     typical_discount_range_high: Decimal
@@ -162,6 +183,9 @@ class SubscriptionForecastRead(ApiResponseModel):
     notes: str | None = None
     vendor_typical_uplift_low: Decimal | None = None
     vendor_typical_uplift_high: Decimal | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
+    forecast_note: str | None = None
 
 
 class ContractForecastRead(ApiResponseModel):

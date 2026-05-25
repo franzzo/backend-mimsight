@@ -85,7 +85,7 @@ async def create_fx_rate(
 ) -> TenantFxRate:
     session.add(rate)
     await session.flush()
-    result = await session.execute(select(TenantFxRate).where(TenantFxRate.rate_id == rate.rate_id))
+    result = await session.execute(select(TenantFxRate).where(TenantFxRate.fx_rate_id == rate.fx_rate_id))
     return result.scalar_one()
 
 
@@ -97,7 +97,15 @@ async def get_subscriptions_with_seat_data(
     *,
     bu_ids: list[UUID] | None = None,
 ) -> list[Subscription]:
-    """Return active subscriptions where licensed_seats > 0 (for per-user cost analysis)."""
+    """Return active PER_SEAT subscriptions (non-ENTERPRISE_WIDE) where licensed_seats > 0.
+
+    Only PER_SEAT pricing is semantically valid for per-user cost and seat-reduction
+    savings analysis. MODULE_BASED and PER_DATASET licensed_seats count modules and
+    data feed endpoints respectively — not user seats — making cost_per_active_user
+    and seat-reduction savings dimensionally invalid for those pricing models.
+    ENTERPRISE_WIDE license structure has no per-seat ceiling, so seat reduction is
+    inapplicable regardless of pricing model.
+    """
     q = (
         select(Subscription)
         .where(
@@ -105,6 +113,8 @@ async def get_subscriptions_with_seat_data(
             Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
             Subscription.licensed_seats.isnot(None),
             Subscription.licensed_seats > 0,
+            Subscription.pricing_model == "PER_SEAT",
+            Subscription.license_structure != "ENTERPRISE_WIDE",
         )
         .options(
             selectinload(Subscription.contract),
@@ -143,16 +153,20 @@ async def get_all_active_subscriptions(
 
 async def get_avg_discount_pct_by_vendor(
     session: AsyncSession,
-) -> list[tuple[UUID, str, Decimal]]:
-    """AVG(discount_pct) GROUP BY vendor for active cost components.
+) -> list[tuple[UUID, str, str | None, Decimal]]:
+    """AVG(discount_pct) GROUP BY (vendor, pricing_model) for active cost components.
 
-    Returns list of (vendor_id, vendor_name, avg_discount_pct).
+    Returns list of (vendor_id, vendor_name, pricing_model, avg_discount_pct).
+    Segmenting by pricing_model surfaces per-model discount gaps: a vendor may give
+    30% off on PER_SEAT subscriptions but 5% on PER_DATASET feeds — averaging these
+    together produces a misleading composite.
     Only includes components where discount_pct IS NOT NULL.
     """
     q = (
         select(
             Vendor.vendor_id,
             Vendor.vendor_name,
+            Subscription.pricing_model,
             func.avg(SubscriptionCostComponent.discount_pct).label("avg_discount_pct"),
         )
         .join(Subscription, SubscriptionCostComponent.subscription_id == Subscription.subscription_id)
@@ -164,7 +178,7 @@ async def get_avg_discount_pct_by_vendor(
             Subscription.deleted_at.is_(None),
             Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
         )
-        .group_by(Vendor.vendor_id, Vendor.vendor_name)
+        .group_by(Vendor.vendor_id, Vendor.vendor_name, Subscription.pricing_model)
     )
     result = await session.execute(q)
     return list(result.all())
