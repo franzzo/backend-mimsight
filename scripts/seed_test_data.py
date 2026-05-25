@@ -695,29 +695,31 @@ def _seed_clauses(conn) -> None:
 def _seed_subscriptions(conn, products: dict) -> None:
     p = products  # alias
     rows = [
-        # (sub_id, ctr_id, prod_key, bu_id, status, seats, actual_users, acv, currency, method, per_seat, start_date, end_date)
+        # (sub_id, ctr_id, prod_key, bu_id, status, seats, actual_users, acv, currency, method, per_seat, start_date, end_date, pricing_model, license_structure)
+        # pricing_model / license_structure = tenant-negotiated actuals (p122); NULL = inherit product catalog default.
         # start_date / end_date must sit within the parent contract's span.
         (SUB_BBG_TERM,   CTR_BBG,    "Bloomberg/Bloomberg Terminal",
-         BU_ENERGY,   "ACTIVE",         15, 13, 300000, "USD", "DIRECT",    20000.00, "2024-01-01", "2026-06-30"),
+         BU_ENERGY,   "ACTIVE",         15, 13, 300000, "USD", "DIRECT",    20000.00, "2024-01-01", "2026-06-30", "PER_SEAT",    "NAMED_USER"),
         (SUB_BBG_DATA,   CTR_BBG,    "Bloomberg/Bloomberg Data License",
-         BU_FIN_REP,  "ACTIVE",         None, None, 150000, "USD", "SHARED", None,     "2024-01-01", "2026-06-30"),
+         BU_FIN_REP,  "ACTIVE",         None, None, 150000, "USD", "SHARED", None,     "2024-01-01", "2026-06-30", "TIERED",      "ENTERPRISE_WIDE"),
         (SUB_SPG,        CTR_SPG,    "S&P Global/S&P Global Market Intelligence",
-         BU_COMMODITIES, "ACTIVE",   20, 17, 280000, "USD", "DIRECT",  14000.00,       "2024-01-01", "2026-12-31"),
+         BU_COMMODITIES, "ACTIVE",   20, 17, 280000, "USD", "DIRECT",  14000.00,       "2024-01-01", "2026-12-31", "PER_SEAT",    "NAMED_USER"),
         (SUB_PLATTS_OIL, CTR_PLATTS, "Platts/Platts Oil Price Assessment",
-         BU_ENERGY,   "PENDING_RENEWAL", 10, 7,  120000, "USD", "DIRECT", 12000.00,   "2024-01-01", "2026-08-01"),
+         BU_ENERGY,   "PENDING_RENEWAL", 10, 7,  120000, "USD", "DIRECT", 12000.00,   "2024-01-01", "2026-08-01", "PER_DATASET", "INTERNAL_USE_ONLY"),
         (SUB_PLATTS_GAS, CTR_PLATTS, "Platts/Platts Gas Assessment",
-         BU_METALS,   "PENDING_RENEWAL", 5, 4,   60000, "USD", "DIRECT", 12000.00,    "2024-01-01", "2026-08-01"),
+         BU_METALS,   "PENDING_RENEWAL", 5, 4,   60000, "USD", "DIRECT", 12000.00,    "2024-01-01", "2026-08-01", "PER_DATASET", "INTERNAL_USE_ONLY"),
         (SUB_WMAC,       CTR_WMAC,   "Wood Mackenzie/Wood Mackenzie Lens",
-         BU_COMMODITIES, "ACTIVE",   10, 9,  220000, "USD", "DIRECT",  22000.00,       "2024-03-01", "2026-12-31"),
+         BU_COMMODITIES, "ACTIVE",   10, 9,  220000, "USD", "DIRECT",  22000.00,       "2024-03-01", "2026-12-31", "MODULE_BASED","ENTERPRISE_WIDE"),
         (SUB_KPLER,      CTR_KPLER,  "Kpler/Kpler Commodities Tracker",
-         BU_ENERGY,   "ACTIVE",         None, None, 95000, "USD", "ENTERPRISE", None, "2025-01-01", "2026-12-31"),
+         BU_ENERGY,   "ACTIVE",         None, None, 95000, "USD", "ENTERPRISE", None, "2025-01-01", "2026-12-31", "TIERED",      "INTERNAL_USE_ONLY"),
         (SUB_ICIS,       CTR_ICIS,   "ICIS/ICIS Chemical Business",
-         BU_METALS,   "PENDING_RENEWAL", 5, 3,   75000, "EUR", "DIRECT", 15000.00,    "2024-01-01", "2026-07-15"),
+         BU_METALS,   "PENDING_RENEWAL", 5, 3,   75000, "EUR", "DIRECT", 15000.00,    "2024-01-01", "2026-07-15", "MODULE_BASED","INTERNAL_USE_ONLY"),
         (SUB_ARGUS,      CTR_ARGUS,  "Argus Media/Argus Crude Report",
-         BU_RISK,     "ACTIVE",         None, None, 85000, "USD", "ENTERPRISE", None, "2024-06-01", "2026-06-30"),
+         BU_RISK,     "ACTIVE",         None, None, 85000, "USD", "ENTERPRISE", None, "2024-06-01", "2026-06-30", "PER_DATASET", "INTERNAL_USE_ONLY"),
     ]
     for (sid, cid, prod_key, bu_id, status,
-         seats, actual, acv, currency, method, per_seat, sdate, edate) in rows:
+         seats, actual, acv, currency, method, per_seat, sdate, edate,
+         pricing_model, license_structure) in rows:
         prod_id = p[prod_key]
         seats_sql   = str(seats)    if seats    is not None else "NULL"
         actual_sql  = str(actual)   if actual   is not None else "NULL"
@@ -729,6 +731,7 @@ def _seed_subscriptions(conn, products: dict) -> None:
                 subscription_status, licensed_seats, actual_users,
                 annual_cost, currency_code, cost_allocation_method, per_seat_cost,
                 start_date, end_date,
+                pricing_model, license_structure,
                 internal_owner_id, created_at, updated_at
             ) VALUES (
                 '{sid}', '{T}', '{cid}', CAST(:prod_id AS uuid), '{bu_id}',
@@ -736,10 +739,12 @@ def _seed_subscriptions(conn, products: dict) -> None:
                 :status, {seats_sql}, {actual_sql},
                 {acv}, :currency, :method, {per_seat_sql},
                 :sdate, :edate,
+                :pricing_model, :license_structure,
                 '{DAVID}', NOW(), NOW()
             ) ON CONFLICT DO NOTHING
         """), {"prod_id": prod_id, "status": status, "currency": currency, "method": method,
-               "sdate": sdate, "edate": edate})
+               "sdate": sdate, "edate": edate,
+               "pricing_model": pricing_model, "license_structure": license_structure})
 
 
 def _seed_cost_histories(conn) -> None:
