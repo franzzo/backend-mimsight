@@ -259,6 +259,34 @@ async def get_contract(
                         f"({_pct(intel.typical_discount_range_low)}–{_pct(intel.typical_discount_range_high)}%)"
                     )
 
+    # Advisory: warn when a subscription's pricing_model or license_structure diverges
+    # from the product catalog default — signals a tenant-negotiated deviation worth
+    # surfacing at renewal time.
+    pricing_defaults = await contract_repo.get_subscription_product_pricing_defaults(
+        session, contract_id
+    )
+    for row in pricing_defaults:
+        if (
+            row["pricing_model"] is not None
+            and row["product_pricing_model"] is not None
+            and row["pricing_model"] != row["product_pricing_model"]
+        ):
+            warnings.append(
+                f"{row['product_name']}: subscription pricing model "
+                f"({row['pricing_model']}) differs from product catalog default "
+                f"({row['product_pricing_model']}) — tenant-negotiated deviation"
+            )
+        if (
+            row["license_structure"] is not None
+            and row["product_license_structure"] is not None
+            and row["license_structure"] != row["product_license_structure"]
+        ):
+            warnings.append(
+                f"{row['product_name']}: subscription license structure "
+                f"({row['license_structure']}) differs from product catalog default "
+                f"({row['product_license_structure']}) — tenant-negotiated deviation"
+            )
+
     # Set enrichment attributes for Pydantic serialisation
     contract.procurement_negotiation_leverage_notes = intel.procurement_negotiation_leverage_notes if intel else None
     contract.typical_discount_range_low = intel.typical_discount_range_low if intel else None
@@ -326,6 +354,8 @@ async def list_subscriptions(
     product_id: UUID | None = None,
     contract_id: UUID | None = None,
     embeddedness_level: str | None = None,
+    pricing_model: str | None = Query(None, description="Filter by taxonomy pricing model code (e.g. PER_SEAT, TIERED)"),
+    license_structure: str | None = Query(None, description="Filter by taxonomy license structure code (e.g. NAMED_USER, ENTERPRISE_WIDE)"),
     sort_by: str | None = None,
     sort_dir: str = Query("asc", pattern="^(asc|desc)$"),
 ):
@@ -349,6 +379,8 @@ async def list_subscriptions(
         contract_id=contract_id,
         bu_ids=bu_ids,
         embeddedness_level=embeddedness_level,
+        pricing_model=pricing_model,
+        license_structure=license_structure,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )

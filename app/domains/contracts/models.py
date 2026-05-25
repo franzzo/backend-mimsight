@@ -265,6 +265,15 @@ class SubscriptionCostHistory(TenantScopedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
+    # p125: snapshot of pricing basis at cost-change time — enables audit reconstruction
+    # of "what pricing model were we on when we paid $X in 2024". Nullable FKs with no
+    # ON DELETE RESTRICT since these are historical records, not live references.
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="SET NULL"), nullable=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="SET NULL"), nullable=True,
+    )
     # p16: persist escalation classification at cost-change time for
     # negotiation intelligence (ABOVE_MARKET >5%, SIGNIFICANT >10%)
     escalation_flag: Mapped[EscalationFlag | None] = mapped_column(

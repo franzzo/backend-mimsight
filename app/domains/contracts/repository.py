@@ -48,6 +48,8 @@ SUBSCRIPTION_SORT_COLUMNS = {
     "annual_cost": Subscription.annual_cost,
     "subscription_status": Subscription.subscription_status,
     "created_at": Subscription.created_at,
+    "pricing_model": Subscription.pricing_model,
+    "license_structure": Subscription.license_structure,
 }
 
 
@@ -179,6 +181,8 @@ async def list_subscriptions(
     contract_id: UUID | None = None,
     bu_ids: list[UUID] | None = None,
     embeddedness_level: str | None = None,
+    pricing_model: str | None = None,
+    license_structure: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Subscription], int]:
@@ -244,6 +248,14 @@ async def list_subscriptions(
         )
         base = base.where(filt)
         count_q = count_q.where(filt)
+
+    if pricing_model is not None:
+        base = base.where(Subscription.pricing_model == pricing_model)
+        count_q = count_q.where(Subscription.pricing_model == pricing_model)
+
+    if license_structure is not None:
+        base = base.where(Subscription.license_structure == license_structure)
+        count_q = count_q.where(Subscription.license_structure == license_structure)
 
     if embeddedness_level:
         # Same two-tier resolution as the column: tenant override wins, platform default fallback.
@@ -420,6 +432,45 @@ async def get_subscription_cross_domain_names(
         "highest_criticality": row[3],
         "highest_embeddedness_label": highest_embeddedness_label,
     }
+
+
+async def get_subscription_product_pricing_defaults(
+    session: AsyncSession, contract_id: UUID
+) -> list[dict]:
+    """Return subscription pricing/license vs. product catalog defaults for a contract.
+
+    Used to detect tenant-negotiated deviations from the product catalog default
+    (advisory warning at renewal time).  Returns one dict per active subscription:
+    {subscription_id, pricing_model, license_structure, product_pricing_model,
+     product_license_structure}.
+    """
+    rows = await session.execute(
+        select(
+            Subscription.subscription_id,
+            Subscription.pricing_model,
+            Subscription.license_structure,
+            VendorProduct.pricing_model.label("product_pricing_model"),
+            VendorProduct.license_structure.label("product_license_structure"),
+            VendorProduct.product_name,
+        )
+        .select_from(Subscription)
+        .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    return [
+        {
+            "subscription_id": row.subscription_id,
+            "pricing_model": row.pricing_model,
+            "license_structure": row.license_structure,
+            "product_pricing_model": row.product_pricing_model,
+            "product_license_structure": row.product_license_structure,
+            "product_name": row.product_name,
+        }
+        for row in rows
+    ]
 
 
 async def get_subscription_names_batch(
@@ -834,6 +885,8 @@ async def get_bu_allocation_matrix(
             Vendor.vendor_name,
             Subscription.annual_cost,
             Subscription.currency_code,
+            Subscription.pricing_model,
+            Subscription.license_structure,
             BusinessUnit.unit_name.label("business_unit_name"),
         )
         .join(
@@ -870,6 +923,8 @@ async def get_bu_allocation_matrix(
             Vendor.vendor_name,
             Subscription.annual_cost,
             Subscription.currency_code,
+            Subscription.pricing_model,
+            Subscription.license_structure,
             BusinessUnit.unit_name,
         )
     )
@@ -898,6 +953,8 @@ async def get_bu_allocation_matrix(
             Vendor.vendor_name,
             Subscription.annual_cost,
             Subscription.currency_code,
+            Subscription.pricing_model,
+            Subscription.license_structure,
             null().label("business_unit_name"),
         )
         .join(
@@ -968,6 +1025,8 @@ async def get_bu_allocation_matrix(
             business_unit_name=row.business_unit_name,
             user_count=row.user_count,
             product_category=row.product_category,
+            pricing_model=row.pricing_model,
+            license_structure=row.license_structure,
         )
         for row in rows
     ]
@@ -1002,6 +1061,8 @@ async def get_office_location_matrix(
             Vendor.vendor_name,
             Subscription.annual_cost,
             Subscription.currency_code,
+            Subscription.pricing_model,
+            Subscription.license_structure,
         )
         .join(
             Subscription,
@@ -1032,6 +1093,8 @@ async def get_office_location_matrix(
             Vendor.vendor_name,
             Subscription.annual_cost,
             Subscription.currency_code,
+            Subscription.pricing_model,
+            Subscription.license_structure,
         )
     )
 
@@ -1058,6 +1121,8 @@ async def get_office_location_matrix(
             Vendor.vendor_name,
             Subscription.annual_cost,
             Subscription.currency_code,
+            Subscription.pricing_model,
+            Subscription.license_structure,
         )
         .join(
             VendorProduct,
@@ -1126,6 +1191,8 @@ async def get_office_location_matrix(
             office_location=row.user_office_location,
             user_count=row.user_count,
             product_category=row.product_category,
+            pricing_model=row.pricing_model,
+            license_structure=row.license_structure,
         )
         for row in rows
     ]

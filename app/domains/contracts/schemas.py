@@ -220,9 +220,19 @@ class SubscriptionCreate(BaseModel):
     license_structure: str | None = None
 
     @model_validator(mode="after")
-    def _validate_dates(self):
+    def _validate_dates_and_pricing(self):
         if self.end_date <= self.start_date:
             raise ValueError("end_date must be after start_date")
+        # PER_SEAT pricing model requires licensed_seats to make per_seat_cost meaningful
+        if self.pricing_model == "PER_SEAT" and self.licensed_seats is None:
+            raise ValueError("licensed_seats is required when pricing_model is PER_SEAT")
+        # ENTERPRISE_WIDE license structure implies unlimited access — licensed_seats is semantically
+        # undefined and would produce a misleading per_seat_cost figure
+        if self.license_structure == "ENTERPRISE_WIDE" and self.licensed_seats is not None:
+            raise ValueError(
+                "licensed_seats should not be set when license_structure is ENTERPRISE_WIDE "
+                "(unlimited-access licence; per-seat cost is not applicable)"
+            )
         return self
 
 
@@ -247,10 +257,33 @@ class SubscriptionUpdate(BaseModel):
     license_structure: str | None = None
 
     @model_validator(mode="after")
-    def _validate_dates(self):
+    def _validate_dates_and_pricing(self):
         if self.start_date is not None and self.end_date is not None:
             if self.end_date <= self.start_date:
                 raise ValueError("end_date must be after start_date")
+        # PER_SEAT requires licensed_seats — but only when both fields are explicitly
+        # present in the PATCH payload. If licensed_seats is absent the DB value stands,
+        # so we cannot know here whether the rule is satisfied; the existing DB row is
+        # trusted. model_fields_set contains only the fields the caller included.
+        if (
+            "pricing_model" in self.model_fields_set
+            and self.pricing_model == "PER_SEAT"
+            and "licensed_seats" in self.model_fields_set
+            and self.licensed_seats is None
+        ):
+            raise ValueError("licensed_seats is required when pricing_model is PER_SEAT")
+        # ENTERPRISE_WIDE contradicts a seat count — enforce only when license_structure
+        # and a non-null licensed_seats are both explicitly present in the same payload.
+        if (
+            "license_structure" in self.model_fields_set
+            and self.license_structure == "ENTERPRISE_WIDE"
+            and "licensed_seats" in self.model_fields_set
+            and self.licensed_seats is not None
+        ):
+            raise ValueError(
+                "licensed_seats should not be set when license_structure is ENTERPRISE_WIDE "
+                "(unlimited-access licence; per-seat cost is not applicable)"
+            )
         return self
 
 
@@ -316,6 +349,8 @@ class CostHistoryRead(ReadBaseModel):
     change_reason: CostChangeReason | None
     change_percentage: Decimal | None
     notes: str | None
+    pricing_model: str | None = None
+    license_structure: str | None = None
     created_at: datetime
 
 
@@ -682,6 +717,8 @@ class BUAllocationMatrixRead(ApiResponseModel):
     business_unit_name: str | None
     user_count: int
     product_category: str
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 class OfficeLocationMatrixRead(ApiResponseModel):
@@ -701,3 +738,5 @@ class OfficeLocationMatrixRead(ApiResponseModel):
     office_location: str | None
     user_count: int
     product_category: str
+    pricing_model: str | None = None
+    license_structure: str | None = None

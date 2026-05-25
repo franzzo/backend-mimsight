@@ -96,6 +96,7 @@ class CostChangeReason(str, enum.Enum):
     ESCALATION = "ESCALATION"
     SEAT_CHANGE = "SEAT_CHANGE"
     SCOPE_CHANGE = "SCOPE_CHANGE"
+    PRICING_MODEL_CHANGE = "PRICING_MODEL_CHANGE"
 
 
 # ─── Usage ───────────────────────────────────────────────────────────────────

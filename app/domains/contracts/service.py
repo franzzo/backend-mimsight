@@ -68,9 +68,19 @@ def _compute_notice_deadline(
 
 
 def _compute_per_seat_cost(
-    annual_cost: Decimal, licensed_seats: int | None
+    annual_cost: Decimal,
+    licensed_seats: int | None,
+    pricing_model: str | None,
 ) -> Decimal | None:
-    """Auto-compute per_seat_cost = annual_cost / licensed_seats."""
+    """Compute per_seat_cost only when pricing_model is PER_SEAT.
+
+    For all other pricing models the per-seat figure is economically meaningless
+    — a MODULE_BASED or TIERED subscription with licensed_seats set for capacity
+    tracking would produce a misleading per-seat number if we divided here.
+    Returns None when pricing_model is not PER_SEAT or when licensed_seats is absent.
+    """
+    if pricing_model != "PER_SEAT":
+        return None
     if licensed_seats and licensed_seats > 0:
         return (annual_cost / Decimal(licensed_seats)).quantize(Decimal("0.01"))
     return None
@@ -320,6 +330,8 @@ async def list_subscriptions(
     contract_id: UUID | None = None,
     bu_ids: list[UUID] | None = None,
     embeddedness_level: str | None = None,
+    pricing_model: str | None = None,
+    license_structure: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Subscription], int]:
@@ -335,6 +347,8 @@ async def list_subscriptions(
         contract_id=contract_id,
         bu_ids=bu_ids,
         embeddedness_level=embeddedness_level,
+        pricing_model=pricing_model,
+        license_structure=license_structure,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
@@ -417,15 +431,16 @@ async def create_subscription(
     sub_data = data.model_dump()
     sub_data["tenant_id"] = current_user.tenant_id
     sub_data["vendor_id"] = product.vendor_id
-    # Auto-compute per_seat_cost
+    # Auto-compute per_seat_cost — only meaningful for PER_SEAT pricing model
+    effective_pricing_model = data.pricing_model or product.pricing_model
     sub_data["per_seat_cost"] = _compute_per_seat_cost(
-        data.annual_cost, data.licensed_seats
+        data.annual_cost, data.licensed_seats, effective_pricing_model
     )
 
     sub = Subscription(**sub_data)
     sub = await repo.create_subscription(session, sub)
 
-    # Create initial cost history entry
+    # Create initial cost history entry — snapshot pricing basis at creation time
     initial_history = SubscriptionCostHistory(
         tenant_id=current_user.tenant_id,
         subscription_id=sub.subscription_id,
@@ -434,6 +449,8 @@ async def create_subscription(
         annual_cost=data.annual_cost,
         currency_code=data.currency_code,
         change_reason=CostChangeReason.NEW,
+        pricing_model=sub.pricing_model,
+        license_structure=sub.license_structure,
     )
     await repo.create_cost_history(session, initial_history)
 
@@ -470,6 +487,8 @@ async def update_subscription(
     old = model_to_dict(sub)
     old_cost = sub.annual_cost
     old_seats = sub.licensed_seats
+    old_pricing_model = sub.pricing_model
+    old_license_structure = sub.license_structure
 
     updates = data.model_dump(exclude_unset=True)
     if not updates:
@@ -544,11 +563,12 @@ async def update_subscription(
         if "license_structure" in updates and updates["license_structure"] is not None:
             await _validate_tax(session, TaxonomyLicenseStructure, updates["license_structure"], "license_structure")
 
-    # Re-compute per_seat_cost if annual_cost or licensed_seats changed
+    # Re-compute per_seat_cost if annual_cost, licensed_seats, or pricing_model changed
     new_cost = updates.get("annual_cost", sub.annual_cost)
     new_seats = updates.get("licensed_seats", sub.licensed_seats)
-    if "annual_cost" in updates or "licensed_seats" in updates:
-        updates["per_seat_cost"] = _compute_per_seat_cost(new_cost, new_seats)
+    new_pricing_model = updates.get("pricing_model", sub.pricing_model)
+    if "annual_cost" in updates or "licensed_seats" in updates or "pricing_model" in updates:
+        updates["per_seat_cost"] = _compute_per_seat_cost(new_cost, new_seats, new_pricing_model)
 
     sub = await repo.update_subscription(session, sub, updates)
     await invalidate_dashboard(current_user.tenant_id)
@@ -561,13 +581,22 @@ async def update_subscription(
                 Decimal("0.01")
             )
 
-        # Determine change reason
-        change_reason = None
-        if "licensed_seats" in updates and old_seats != new_seats:
+        # Determine change reason — pricing structure renegotiation takes precedence.
+        # Compare against old_pricing_model/old_license_structure captured before the update
+        # because sub.pricing_model already reflects the new value at this point.
+        pricing_changed = (
+            ("pricing_model" in updates and updates["pricing_model"] != old_pricing_model)
+            or ("license_structure" in updates and updates["license_structure"] != old_license_structure)
+        )
+        if pricing_changed:
+            change_reason = CostChangeReason.PRICING_MODEL_CHANGE
+        elif "licensed_seats" in updates and old_seats != new_seats:
             change_reason = CostChangeReason.SEAT_CHANGE
         else:
             change_reason = CostChangeReason.SCOPE_CHANGE
 
+        # Snapshot the new pricing basis — the subscription has already been updated
+        # so sub.pricing_model / sub.license_structure reflect the new values
         history = SubscriptionCostHistory(
             tenant_id=current_user.tenant_id,
             subscription_id=sub.subscription_id,
@@ -577,6 +606,8 @@ async def update_subscription(
             currency_code=sub.currency_code,
             change_reason=change_reason,
             change_percentage=change_pct,
+            pricing_model=sub.pricing_model,
+            license_structure=sub.license_structure,
         )
         await repo.create_cost_history(session, history)
         await write_audit_log(
@@ -657,6 +688,8 @@ async def create_cost_history(
         change_reason=data.change_reason,
         change_percentage=data.change_percentage,
         notes=data.notes,
+        pricing_model=sub.pricing_model,
+        license_structure=sub.license_structure,
     )
     entry = await repo.create_cost_history(session, entry)
     await invalidate_dashboard(current_user.tenant_id)
@@ -893,48 +926,88 @@ async def compute_per_user_metrics(
 ) -> list[dict]:
     """Compute per-user cost attribution for a subscription.
 
-    Divides the subscription's annual cost equally among all active users
-    to calculate individual cost allocation and usage share.
+    The formula branches on pricing_model and license_structure because an equal
+    cost-per-user split is only economically valid for PER_SEAT + NAMED_USER
+    subscriptions where each seat genuinely corresponds to one user's price.
 
-    Args:
-        session: Database session
-        subscription_id: The subscription to analyze
+    For ENTERPRISE_WIDE licences, adding users does not increase cost — the split
+    would imply cost rises with headcount, which is backwards.
+    For TIERED / MODULE_BASED / BUNDLED, cost is not driven by user count at all.
 
     Returns:
-        List of dicts with keys:
-        - user_identifier: User's unique identifier
-        - user_name: User's display name
-        - allocated_cost: Annual cost allocated to this user
-        - usage_share_pct: Percentage share of subscription (for equal distribution)
+        List of dicts with keys: user_identifier, user_name, allocated_cost,
+        usage_share_pct, attribution_method ('EQUAL_SPLIT' or 'NOT_APPLICABLE').
     """
-    # Get subscription with cost
     subscription = await get_subscription(session, subscription_id)
 
-    # Get all active user assignments (not removed and not deleted)
     active_assignments, _ = await repo.list_user_assignments_by_subscription(
         session,
         subscription_id,
-        limit=10000,  # Large limit to get all users
+        limit=10000,
         include_removed=False,
     )
 
-    # If no active users, return empty list
     if not active_assignments:
         return []
 
-    # Calculate per-user metrics
+    pricing_model = subscription.pricing_model
+    license_structure = subscription.license_structure
+
+    # ENTERPRISE_WIDE: unlimited users — per-user cost attribution is not applicable.
+    # Return total cost once (not per-user) with an explicit NOT_APPLICABLE flag.
+    if license_structure == "ENTERPRISE_WIDE":
+        return [
+            {
+                "user_identifier": a.user_identifier,
+                "user_name": a.user_name,
+                "allocated_cost": None,
+                "usage_share_pct": None,
+                "attribution_method": "NOT_APPLICABLE",
+                "attribution_note": (
+                    "ENTERPRISE_WIDE licence — unlimited access; "
+                    "per-user cost attribution is not meaningful"
+                ),
+            }
+            for a in active_assignments
+        ]
+
+    # PER_SEAT + NAMED_USER: each user corresponds to exactly one seat price.
+    # Equal split is semantically correct here.
+    if pricing_model == "PER_SEAT":
+        total_users = len(active_assignments)
+        allocated_cost_per_user = subscription.annual_cost / Decimal(total_users)
+        usage_share_pct = Decimal("100") / Decimal(total_users)
+        return [
+            {
+                "user_identifier": a.user_identifier,
+                "user_name": a.user_name,
+                "allocated_cost": float(allocated_cost_per_user),
+                "usage_share_pct": float(usage_share_pct),
+                "attribution_method": "EQUAL_SPLIT",
+                "attribution_note": None,
+            }
+            for a in active_assignments
+        ]
+
+    # TIERED / MODULE_BASED / BUNDLED / other: cost is tier-based or volume-based,
+    # not per-user. Return estimates flagged as such — callers must not treat these
+    # as actuals.
     total_users = len(active_assignments)
     allocated_cost_per_user = subscription.annual_cost / Decimal(total_users)
     usage_share_pct = Decimal("100") / Decimal(total_users)
-
     return [
         {
-            "user_identifier": assignment.user_identifier,
-            "user_name": assignment.user_name,
+            "user_identifier": a.user_identifier,
+            "user_name": a.user_name,
             "allocated_cost": float(allocated_cost_per_user),
             "usage_share_pct": float(usage_share_pct),
+            "attribution_method": "ESTIMATED",
+            "attribution_note": (
+                f"pricing_model={pricing_model or 'unknown'} — equal-split is an estimate "
+                "only; actual cost is not driven by user count for this pricing model"
+            ),
         }
-        for assignment in active_assignments
+        for a in active_assignments
     ]
 
 
