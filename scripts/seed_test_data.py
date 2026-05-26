@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import uuid
+from datetime import date
 
 from sqlalchemy import create_engine, text
 
@@ -748,26 +749,65 @@ def _seed_subscriptions(conn, products: dict) -> None:
 
 
 def _seed_cost_histories(conn) -> None:
-    # 2 cost history records per subscription showing price evolution
+    # All dates are computed relative to today so entries always fall inside the
+    # backend's 4-quarter rolling window (period_start >= date_trunc('quarter', today - 12 months)).
+    # Hardcoded calendar years rotted as time passed — this is the grounded fix.
+
+    def _qs(offset: int) -> date:
+        """Return the first day of the quarter that is `offset` quarters from today's quarter.
+        offset=0  → current quarter start
+        offset=-1 → one quarter back, etc.
+        """
+        today = date.today()
+        total_months = today.year * 12 + (today.month - 1) + offset * 3
+        y, m = divmod(total_months, 12)
+        quarter_month = (m // 3) * 3 + 1  # snap to Q start (1, 4, 7, 10)
+        return date(y, quarter_month, 1)
+
+    def _qe(quarter_start: date) -> date:
+        """Last day of the quarter starting on quarter_start."""
+        end_month = quarter_start.month + 2
+        end_year  = quarter_start.year + (end_month - 1) // 12
+        end_month = (end_month - 1) % 12 + 1
+        # last day: first day of next month minus 1 day
+        next_month = end_month % 12 + 1
+        next_year  = end_year + (1 if end_month == 12 else 0)
+        from datetime import timedelta
+        return date(next_year, next_month, 1) - timedelta(days=1)
+
+    # Quarter boundaries relative to today
+    # Q0 = current quarter, Q-1 = one quarter back, … Q-5 = five quarters back
+    q = {i: _qs(i) for i in range(-5, 1)}
+    qe = {i: _qe(q[i]) for i in range(-5, 1)}
+
     rows = [
         # (ch_id, sub_id, period_start, period_end, annual_cost, currency, reason, change_pct, flag)
-        (_uid(5, 1),  SUB_BBG_TERM,   "2023-01-01", "2023-12-31", 285000, "USD", "NEW",        None,  None),
-        (_uid(5, 2),  SUB_BBG_TERM,   "2024-01-01", "2024-12-31", 300000, "USD", "ESCALATION", 5.26,  "ABOVE_MARKET"),
-        (_uid(5, 3),  SUB_BBG_DATA,   "2023-01-01", "2023-12-31", 140000, "USD", "NEW",        None,  None),
-        (_uid(5, 4),  SUB_BBG_DATA,   "2024-01-01", "2024-12-31", 150000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
-        (_uid(5, 5),  SUB_SPG,        "2024-01-01", "2024-12-31", 265000, "USD", "NEW",        None,  None),
-        (_uid(5, 6),  SUB_SPG,        "2025-01-01", "2025-12-31", 280000, "USD", "RENEWAL",    5.66,  "ABOVE_MARKET"),
-        (_uid(5, 7),  SUB_PLATTS_OIL, "2023-06-01", "2024-05-31", 112000, "USD", "NEW",        None,  None),
-        (_uid(5, 8),  SUB_PLATTS_OIL, "2024-06-01", "2025-05-31", 120000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
-        (_uid(5, 9),  SUB_PLATTS_GAS, "2023-06-01", "2024-05-31",  56000, "USD", "NEW",        None,  None),
-        (_uid(5, 10), SUB_PLATTS_GAS, "2024-06-01", "2025-05-31",  60000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
-        (_uid(5, 11), SUB_WMAC,       "2024-03-01", "2025-02-28", 210000, "USD", "NEW",        None,  None),
-        (_uid(5, 12), SUB_WMAC,       "2025-03-01", "2026-02-28", 220000, "USD", "RENEWAL",    4.76,  "NONE"),
-        (_uid(5, 13), SUB_KPLER,      "2025-01-01", "2025-12-31",  95000, "USD", "NEW",        None,  None),
-        (_uid(5, 14), SUB_ICIS,       "2023-09-01", "2024-08-31",  70000, "EUR", "NEW",        None,  None),
-        (_uid(5, 15), SUB_ICIS,       "2024-09-01", "2025-08-31",  75000, "EUR", "RENEWAL",    7.14,  "ABOVE_MARKET"),
-        (_uid(5, 16), SUB_ARGUS,      "2024-06-01", "2025-05-31",  82000, "USD", "NEW",        None,  None),
-        (_uid(5, 17), SUB_ARGUS,      "2025-06-01", "2026-06-30",  85000, "USD", "ESCALATION", 3.66,  "NONE"),
+        # Bloomberg Terminal — initial (Q-5) then escalation (Q-1, current contract year)
+        (_uid(5, 1),  SUB_BBG_TERM,   q[-5], qe[-5], 285000, "USD", "NEW",        None,  None),
+        (_uid(5, 2),  SUB_BBG_TERM,   q[-1], qe[-1], 300000, "USD", "ESCALATION", 5.26,  "ABOVE_MARKET"),
+        # Bloomberg Data License — initial (Q-5) then escalation (Q-2)
+        (_uid(5, 3),  SUB_BBG_DATA,   q[-5], qe[-5], 140000, "USD", "NEW",        None,  None),
+        (_uid(5, 4),  SUB_BBG_DATA,   q[-2], qe[-2], 150000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
+        # S&P Global — initial (Q-4) then renewal (Q-1)
+        (_uid(5, 5),  SUB_SPG,        q[-4], qe[-4], 265000, "USD", "NEW",        None,  None),
+        (_uid(5, 6),  SUB_SPG,        q[-1], qe[-1], 280000, "USD", "RENEWAL",    5.66,  "ABOVE_MARKET"),
+        # Platts Oil — initial (Q-5) then escalation (Q-2)
+        (_uid(5, 7),  SUB_PLATTS_OIL, q[-5], qe[-5], 112000, "USD", "NEW",        None,  None),
+        (_uid(5, 8),  SUB_PLATTS_OIL, q[-2], qe[-2], 120000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
+        # Platts Gas — initial (Q-5) then escalation (Q-2)
+        (_uid(5, 9),  SUB_PLATTS_GAS, q[-5], qe[-5],  56000, "USD", "NEW",        None,  None),
+        (_uid(5, 10), SUB_PLATTS_GAS, q[-2], qe[-2],  60000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
+        # Wood Mackenzie — initial (Q-4) then renewal (Q-1)
+        (_uid(5, 11), SUB_WMAC,       q[-4], qe[-4], 210000, "USD", "NEW",        None,  None),
+        (_uid(5, 12), SUB_WMAC,       q[-1], qe[-1], 220000, "USD", "RENEWAL",    4.76,  "NONE"),
+        # Kpler — single entry (Q-3, new subscription)
+        (_uid(5, 13), SUB_KPLER,      q[-3], qe[-3],  95000, "USD", "NEW",        None,  None),
+        # ICIS — initial (Q-5) then renewal (Q-2)
+        (_uid(5, 14), SUB_ICIS,       q[-5], qe[-5],  70000, "EUR", "NEW",        None,  None),
+        (_uid(5, 15), SUB_ICIS,       q[-2], qe[-2],  75000, "EUR", "RENEWAL",    7.14,  "ABOVE_MARKET"),
+        # Argus — initial (Q-4) then escalation (Q0, current quarter)
+        (_uid(5, 16), SUB_ARGUS,      q[-4], qe[-4],  82000, "USD", "NEW",        None,  None),
+        (_uid(5, 17), SUB_ARGUS,      q[ 0], qe[ 0],  85000, "USD", "ESCALATION", 3.66,  "NONE"),
     ]
     for (chid, sid, pstart, pend, acost, curr, reason, pct, flag) in rows:
         pct_sql  = str(pct)  if pct  is not None else "NULL"
