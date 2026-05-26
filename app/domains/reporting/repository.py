@@ -13,12 +13,15 @@ parameter and convert each subscription's annual_cost to the tenant's
 reporting currency via TenantFxRate (R-CST-01).
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from typing import Any, TypedDict
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.job_utils import KNOWN_TASK_NAMES
 
 from app.domains.contracts.models import Contract, Subscription, SubscriptionCostHistory
 from app.domains.costs.models import TenantFxRate
@@ -1885,3 +1888,107 @@ async def get_overlap_analysis_rows(session: AsyncSession):
     )
     result = await session.execute(q)
     return result.all()
+
+
+# ─── Admin: Job Health ────────────────────────────────────────────────────────
+
+
+class _TaskSummaryRow(TypedDict):
+    task_name: str
+    last_run_at: datetime | None
+    last_status: str | None
+    last_error_msg: str | None
+    last_duration_seconds: Any  # Decimal from EXTRACT; None for RUNNING jobs
+    total_runs_24h: int
+    failed_runs_24h: int
+
+
+class _RunRow(TypedDict):
+    run_id: Any  # uuid.UUID from asyncpg
+    job_key: str
+    task_name: str
+    tenant_id: Any | None  # uuid.UUID or None
+    status: str
+    attempt: int
+    started_at: datetime | None
+    finished_at: datetime | None
+    error_msg: str | None
+    duration_seconds: Any  # Decimal from EXTRACT; None for RUNNING jobs
+
+
+class JobHealthRaw(TypedDict):
+    task_summaries: list[_TaskSummaryRow]
+    recent_runs: list[_RunRow]
+
+
+async def get_job_health(session: AsyncSession) -> JobHealthRaw:
+    """Return per-task summaries and recent 50 job runs for the health dashboard.
+
+    All KNOWN_TASK_NAMES are always returned — tasks with no job_runs rows appear
+    with null last_run_at/last_status so the UI can show them as NEVER RUN.
+    Uses a VALUES clause (never user input) to build the known-tasks anchor.
+    """
+    # Build inline VALUES table from the hardcoded registry — safe, never user input.
+    known_values = ", ".join(f"('{name}')" for name in KNOWN_TASK_NAMES)
+
+    task_rows = await session.execute(
+        text(f"""
+            WITH known_tasks(task_name) AS (
+                VALUES {known_values}
+            ),
+            latest AS (
+                SELECT DISTINCT ON (task_name)
+                       task_name,
+                       status,
+                       started_at,
+                       finished_at,
+                       error_msg,
+                       EXTRACT(EPOCH FROM (finished_at - started_at)) AS duration_seconds
+                FROM job_runs
+                ORDER BY task_name, created_at DESC
+            ),
+            stats_24h AS (
+                SELECT task_name,
+                       COUNT(*)::int AS total_runs_24h,
+                       COUNT(*) FILTER (WHERE status = 'ERROR')::int AS failed_runs_24h
+                FROM job_runs
+                WHERE created_at >= NOW() - INTERVAL '24 hours'
+                GROUP BY task_name
+            )
+            SELECT
+                k.task_name,
+                l.started_at          AS last_run_at,
+                l.status              AS last_status,
+                l.error_msg           AS last_error_msg,
+                l.duration_seconds    AS last_duration_seconds,
+                COALESCE(s.total_runs_24h, 0)  AS total_runs_24h,
+                COALESCE(s.failed_runs_24h, 0) AS failed_runs_24h
+            FROM known_tasks k
+            LEFT JOIN latest l ON l.task_name = k.task_name
+            LEFT JOIN stats_24h s ON s.task_name = k.task_name
+            ORDER BY k.task_name
+        """)
+    )
+
+    run_rows = await session.execute(
+        text("""
+            SELECT run_id,
+                   job_key,
+                   task_name,
+                   tenant_id,
+                   status,
+                   attempt,
+                   started_at,
+                   finished_at,
+                   error_msg,
+                   EXTRACT(EPOCH FROM (finished_at - started_at)) AS duration_seconds
+            FROM job_runs
+            ORDER BY created_at DESC
+            LIMIT 50
+        """)
+    )
+
+    return {
+        "task_summaries": [dict(r._mapping) for r in task_rows.all()],
+        "recent_runs": [dict(r._mapping) for r in run_rows.all()],
+    }

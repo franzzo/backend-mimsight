@@ -40,6 +40,9 @@ from app.domains.reporting.schemas import (
     ExpiryByMonthItem,
     ExecutiveSummaryRead,
     FxImpactSummary,
+    JobHealthResponse,
+    JobRunRead,
+    JobTaskSummary,
     QuarterlySpendItem,
     ReportExportRead,
     ReportExportRequest,
@@ -1283,3 +1286,42 @@ def _build_fallback_html(report_type: ReportType, context: dict) -> str:
     </div>
 </body>
 </html>"""
+
+
+# ─── Admin: Job Health ────────────────────────────────────────────────────────
+
+
+async def get_job_health(session: AsyncSession) -> JobHealthResponse:
+    """Assemble per-task summaries and recent runs for the health dashboard."""
+    raw = await repo.get_job_health(session)
+
+    task_summaries = [
+        JobTaskSummary(
+            task_name=row["task_name"],
+            last_run_at=row["last_run_at"],
+            last_status=row["last_status"],
+            last_error_msg=row["last_error_msg"],
+            last_duration_seconds=float(row["last_duration_seconds"]) if row["last_duration_seconds"] is not None else None,
+            total_runs_24h=int(row["total_runs_24h"]),
+            failed_runs_24h=int(row["failed_runs_24h"]),
+        )
+        for row in raw["task_summaries"]
+    ]
+
+    recent_runs = [
+        JobRunRead(
+            run_id=str(row["run_id"]),
+            job_key=row["job_key"],
+            task_name=row["task_name"],
+            tenant_id=str(row["tenant_id"]) if row["tenant_id"] else None,
+            status=row["status"],
+            attempt=int(row["attempt"]),
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            error_msg=row["error_msg"],
+            duration_seconds=float(row["duration_seconds"]) if row["duration_seconds"] is not None else None,
+        )
+        for row in raw["recent_runs"]
+    ]
+
+    return JobHealthResponse(task_summaries=task_summaries, recent_runs=recent_runs)

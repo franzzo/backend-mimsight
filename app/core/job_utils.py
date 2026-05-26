@@ -26,6 +26,27 @@ def _make_session(engine: AsyncEngine) -> AsyncSession:
     return async_sessionmaker(engine, expire_on_commit=False)()
 
 
+# ─── Pattern 6: Known task registry ──────────────────────────────────────────
+# All business jobs that must appear in the System Health dashboard.
+# Add a new entry here whenever a new arq task is introduced.
+
+KNOWN_TASK_NAMES: list[str] = [
+    "daily_contract_status_update",
+    "daily_fx_rate_ingestion",
+    "daily_renewal_check_dispatcher",
+    "daily_usage_decline_dispatcher",
+    "generate_report_task",
+    "per_tenant_renewal_check",
+    "per_tenant_usage_decline",
+    "portfolio_insights.recompute_all_tenant",
+    "portfolio_insights.recompute_vendor_risk",
+    "portfolio_insights.regenerate_insights",
+    "recompute_overlaps_task",
+    "run_ingestion_load",
+    "run_ingestion_validation",
+]
+
+
 # ─── Pattern 2: Queue routing (all tenants use the same default queue) ────────
 
 
@@ -114,6 +135,10 @@ def job_key_ingest_load(batch_id: UUID | str) -> str:
 
 def job_key_overlap_recompute(tenant_id: UUID, run_date: date | None = None) -> str:
     return f"overlap_recompute:{tenant_id}:{run_date or _today()}"
+
+
+def job_key_recompute_vendor(tenant_id: UUID, vendor_id: UUID, run_date: date | None = None) -> str:
+    return f"recompute_vendor_risk:{tenant_id}:{vendor_id}:{run_date or _today()}"
 
 
 def job_key_fx_ingestion(run_date: date | None = None) -> str:

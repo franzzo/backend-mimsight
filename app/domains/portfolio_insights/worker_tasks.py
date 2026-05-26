@@ -31,6 +31,7 @@ from app.core.job_utils import (
     get_tenant_queue,
     job_key_insight_regen,
     job_key_recompute,
+    job_key_recompute_vendor,
     start_job_run,
 )
 from app.core.logging_config import get_logger, set_log_context
@@ -47,18 +48,37 @@ async def _tenant_session(ctx: dict, tenant_id: UUID) -> AsyncSession:
 
 # ─── On-demand: single vendor recompute ──────────────────────────────────────
 
-async def recompute_vendor_risk_task(ctx: dict, tenant_id: str, vendor_id: str) -> dict:
+async def recompute_vendor_risk_task(
+    ctx: dict, tenant_id: str, vendor_id: str, attempt: int = 1,
+) -> dict:
     """Recompute risk score for one vendor. Fire-and-forget from write-path triggers."""
     set_log_context(tenant_id=tenant_id)
-    session = await _tenant_session(ctx, UUID(tenant_id))
+    tid = UUID(tenant_id)
+    vid = UUID(vendor_id)
+    key = job_key_recompute_vendor(tid, vid)
+
+    if not await start_job_run(
+        ctx["db_engine"], key, "portfolio_insights.recompute_vendor_risk",
+        tenant_id=tid, attempt=attempt,
+    ):
+        return {"status": "skipped", "tenant_id": tenant_id, "vendor_id": vendor_id}
+
+    session = await _tenant_session(ctx, tid)
     try:
         from app.domains.portfolio_insights.service import recompute_vendor_risk
-        await recompute_vendor_risk(session, UUID(tenant_id), UUID(vendor_id))
+        await recompute_vendor_risk(session, tid, vid)
         await session.commit()
+        await finish_job_run(
+            ctx["db_engine"], key, success=True,
+            result={"tenant_id": tenant_id, "vendor_id": vendor_id},
+        )
         return {"tenant_id": tenant_id, "vendor_id": vendor_id, "status": "completed"}
     except Exception as e:
         logger.error("recompute_vendor_risk_task failed: %s", str(e))
         await session.rollback()
+        await finish_job_run(
+            ctx["db_engine"], key, success=False, error_msg=str(e),
+        )
         return {"tenant_id": tenant_id, "vendor_id": vendor_id, "status": "failed"}
     finally:
         await session.close()

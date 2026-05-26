@@ -269,4 +269,34 @@ class ReportExportRead(ReadBaseModel):
     file_size_bytes: int | None
     error_message: str | None
     created_at: datetime
-    completed_at: datetime | None
+
+
+# ─── Admin: Job Health ────────────────────────────────────────────────────────
+
+
+class JobRunRead(ApiResponseModel):
+    run_id: str
+    job_key: str
+    task_name: str
+    tenant_id: str | None = None
+    status: str
+    attempt: int
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error_msg: str | None = None
+    duration_seconds: float | None = None
+
+
+class JobTaskSummary(ApiResponseModel):
+    task_name: str
+    last_run_at: datetime | None = None
+    last_status: str | None = None
+    last_error_msg: str | None = None
+    last_duration_seconds: float | None = None
+    total_runs_24h: int
+    failed_runs_24h: int
+
+
+class JobHealthResponse(ApiResponseModel):
+    task_summaries: list[JobTaskSummary]
+    recent_runs: list[JobRunRead]

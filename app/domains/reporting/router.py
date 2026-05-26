@@ -25,6 +25,7 @@ from app.domains.reporting.schemas import (
     DashboardRenewalsRead,
     DashboardUsageRead,
     ExecutiveSummaryRead,
+    JobHealthResponse,
     ReportExportRead,
     ReportExportRequest,
 )
@@ -351,3 +352,15 @@ async def get_job_status(
         }
     except Exception as e:
         return {"status": "unavailable", "error": str(e), "jobs": []}
+
+
+@admin_router.get(
+    "/job-health",
+    response_model=JobHealthResponse,
+    dependencies=[Depends(require_role("PLATFORM_ADMIN"))],
+)
+async def get_job_health(
+    session: AsyncSession = Depends(get_async_session),
+) -> JobHealthResponse:
+    """Per-task summaries and recent 50 job runs for the system health dashboard."""
+    return await service.get_job_health(session)
