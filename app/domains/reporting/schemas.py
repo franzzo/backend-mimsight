@@ -115,6 +115,12 @@ class QuarterlySpendItem(ApiResponseModel):
     total_spend: Decimal
 
 
+class MonthlySpendItem(ApiResponseModel):
+    month: str
+    total_spend: Decimal
+    budget: Decimal | None = None
+
+
 class VendorSpendTrendItem(ApiResponseModel):
     vendor_name: str
     quarterly_spend: list[QuarterlySpendItem]
@@ -137,7 +143,7 @@ class FxImpactSummary(ApiResponseModel):
 
 
 class DashboardCostsRead(ApiResponseModel):
-    total_spend_trend: list[QuarterlySpendItem]
+    total_spend_trend: list[MonthlySpendItem]
     spend_by_vendor_trend: list[VendorSpendTrendItem]
     avg_cost_per_seat_by_vendor: list[VendorAvgSeatCostItem]
     cost_escalation_trends: list[CostEscalationItem]

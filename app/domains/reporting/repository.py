@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.job_utils import KNOWN_TASK_NAMES
 
+from app.domains.budget.models import BudgetAllocation  # cross-domain JOIN dependency
 from app.domains.contracts.models import Contract, Subscription, SubscriptionCostHistory
 from app.domains.costs.models import TenantFxRate
 from app.domains.overlaps.models import OverlapAnalysis
@@ -1198,6 +1199,94 @@ async def get_quarterly_spend_trend(
     q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
     q = _apply_year_quarter(q, SubscriptionCostHistory.period_start, year=year, quarter=quarter)
     q = q.group_by(quarter_trunc).order_by(quarter_trunc)
+    result = await session.execute(q)
+    return list(result.all())
+
+
+async def get_monthly_spend_trend(
+    session: AsyncSession,
+    months: int = 12,
+    *,
+    bu_ids: list[UUID] | None = None,
+    reporting_currency: str | None = None,
+    tenant_id: UUID | None = None,
+    vendor_id: UUID | None = None,
+) -> list[tuple]:
+    """Return (month_label, total_spend, monthly_budget) for the last N months.
+
+    Budget is derived from company-wide BudgetAllocation.budget_amount / 12
+    for the fiscal year matching each month.  budget is NULL when no
+    company-wide allocation exists for that year.
+    """
+    month_trunc = func.date_trunc(text("'month'"), SubscriptionCostHistory.period_start)
+    month_label = func.to_char(month_trunc, text("'YYYY-Mon'"))
+
+    base_filter = [
+        Subscription.deleted_at.is_(None),
+        SubscriptionCostHistory.period_start >= func.date_trunc(
+            text("'month'"),
+            func.current_date() - text(f"INTERVAL '{months} months'"),
+        ),
+    ]
+
+    # Budget subquery: company-wide allocation prorated monthly
+    budget_sq_q = (
+        select(
+            BudgetAllocation.fiscal_year,
+            (BudgetAllocation.budget_amount / 12).label("monthly_budget"),
+        )
+        .where(
+            BudgetAllocation.business_unit_id.is_(None),
+            BudgetAllocation.deleted_at.is_(None),
+        )
+    )
+    if tenant_id is not None:
+        budget_sq_q = budget_sq_q.where(BudgetAllocation.tenant_id == tenant_id)
+    budget_sq = budget_sq_q.subquery("budget_sq")
+
+    if reporting_currency:
+        fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+        cost_expr = func.coalesce(
+            func.sum(SubscriptionCostHistory.annual_cost * func.coalesce(fx.c.rate, 1)), 0
+        )
+        q = (
+            select(
+                month_label.label("month"),
+                cost_expr.label("spend"),
+                func.max(budget_sq.c.monthly_budget).label("budget"),
+            )
+            .join(
+                Subscription,
+                SubscriptionCostHistory.subscription_id == Subscription.subscription_id,
+            )
+            .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+            .outerjoin(
+                budget_sq,
+                func.extract("year", month_trunc) == budget_sq.c.fiscal_year,
+            )
+            .where(*base_filter)
+        )
+    else:
+        q = (
+            select(
+                month_label.label("month"),
+                func.coalesce(func.sum(SubscriptionCostHistory.annual_cost), 0).label("spend"),
+                func.max(budget_sq.c.monthly_budget).label("budget"),
+            )
+            .join(
+                Subscription,
+                SubscriptionCostHistory.subscription_id == Subscription.subscription_id,
+            )
+            .outerjoin(
+                budget_sq,
+                func.extract("year", month_trunc) == budget_sq.c.fiscal_year,
+            )
+            .where(*base_filter)
+        )
+    if bu_ids is not None:
+        q = q.where(Subscription.business_unit_id.in_(bu_ids))
+    q = _apply_vendor_search(q, vendor_id=vendor_id, search=None)
+    q = q.group_by(month_trunc).order_by(month_trunc)
     result = await session.execute(q)
     return list(result.all())
 

@@ -21,7 +21,7 @@ import json
 import os
 import sys
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import create_engine, text
 
@@ -749,69 +749,74 @@ def _seed_subscriptions(conn, products: dict) -> None:
 
 
 def _seed_cost_histories(conn) -> None:
-    # All dates are computed relative to today so entries always fall inside the
-    # backend's 4-quarter rolling window (period_start >= date_trunc('quarter', today - 12 months)).
-    # Hardcoded calendar years rotted as time passed — this is the grounded fix.
+    # All dates computed relative to today so entries always fall inside the
+    # backend's 12-month rolling window. Monthly granularity.
 
-    def _qs(offset: int) -> date:
-        """Return the first day of the quarter that is `offset` quarters from today's quarter.
-        offset=0  → current quarter start
-        offset=-1 → one quarter back, etc.
-        """
+    def _ms(offset: int) -> date:
+        """First day of month `offset` months from today. offset=0 = current month."""
         today = date.today()
-        total_months = today.year * 12 + (today.month - 1) + offset * 3
-        y, m = divmod(total_months, 12)
-        quarter_month = (m // 3) * 3 + 1  # snap to Q start (1, 4, 7, 10)
-        return date(y, quarter_month, 1)
+        total = today.year * 12 + (today.month - 1) + offset
+        y, m = divmod(total, 12)
+        return date(y, m + 1, 1)
 
-    def _qe(quarter_start: date) -> date:
-        """Last day of the quarter starting on quarter_start."""
-        end_month = quarter_start.month + 2
-        end_year  = quarter_start.year + (end_month - 1) // 12
-        end_month = (end_month - 1) % 12 + 1
-        # last day: first day of next month minus 1 day
-        next_month = end_month % 12 + 1
-        next_year  = end_year + (1 if end_month == 12 else 0)
-        from datetime import timedelta
-        return date(next_year, next_month, 1) - timedelta(days=1)
+    def _me(ms: date) -> date:
+        """Last day of the month starting on ms."""
+        nm = ms.month % 12 + 1
+        ny = ms.year + (1 if ms.month == 12 else 0)
+        return date(ny, nm, 1) - timedelta(days=1)
 
-    # Quarter boundaries relative to today
-    # Q0 = current quarter, Q-1 = one quarter back, … Q-5 = five quarters back
-    q = {i: _qs(i) for i in range(-5, 1)}
-    qe = {i: _qe(q[i]) for i in range(-5, 1)}
+    def _row(uid_domain, uid_n, sub_id, mo, cost, curr, reason, pct, flag):
+        ms = _ms(mo)
+        return (uid_n, sub_id, ms, _me(ms), cost, curr, reason, pct, flag)
 
-    rows = [
-        # (ch_id, sub_id, period_start, period_end, annual_cost, currency, reason, change_pct, flag)
-        # Bloomberg Terminal — initial (Q-5) then escalation (Q-1, current contract year)
-        (_uid(5, 1),  SUB_BBG_TERM,   q[-5], qe[-5], 285000, "USD", "NEW",        None,  None),
-        (_uid(5, 2),  SUB_BBG_TERM,   q[-1], qe[-1], 300000, "USD", "ESCALATION", 5.26,  "ABOVE_MARKET"),
-        # Bloomberg Data License — initial (Q-5) then escalation (Q-2)
-        (_uid(5, 3),  SUB_BBG_DATA,   q[-5], qe[-5], 140000, "USD", "NEW",        None,  None),
-        (_uid(5, 4),  SUB_BBG_DATA,   q[-2], qe[-2], 150000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
-        # S&P Global — initial (Q-4) then renewal (Q-1)
-        (_uid(5, 5),  SUB_SPG,        q[-4], qe[-4], 265000, "USD", "NEW",        None,  None),
-        (_uid(5, 6),  SUB_SPG,        q[-1], qe[-1], 280000, "USD", "RENEWAL",    5.66,  "ABOVE_MARKET"),
-        # Platts Oil — initial (Q-5) then escalation (Q-2)
-        (_uid(5, 7),  SUB_PLATTS_OIL, q[-5], qe[-5], 112000, "USD", "NEW",        None,  None),
-        (_uid(5, 8),  SUB_PLATTS_OIL, q[-2], qe[-2], 120000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
-        # Platts Gas — initial (Q-5) then escalation (Q-2)
-        (_uid(5, 9),  SUB_PLATTS_GAS, q[-5], qe[-5],  56000, "USD", "NEW",        None,  None),
-        (_uid(5, 10), SUB_PLATTS_GAS, q[-2], qe[-2],  60000, "USD", "ESCALATION", 7.14,  "ABOVE_MARKET"),
-        # Wood Mackenzie — initial (Q-4) then renewal (Q-1)
-        (_uid(5, 11), SUB_WMAC,       q[-4], qe[-4], 210000, "USD", "NEW",        None,  None),
-        (_uid(5, 12), SUB_WMAC,       q[-1], qe[-1], 220000, "USD", "RENEWAL",    4.76,  "NONE"),
-        # Kpler — single entry (Q-3, new subscription)
-        (_uid(5, 13), SUB_KPLER,      q[-3], qe[-3],  95000, "USD", "NEW",        None,  None),
-        # ICIS — initial (Q-5) then renewal (Q-2)
-        (_uid(5, 14), SUB_ICIS,       q[-5], qe[-5],  70000, "EUR", "NEW",        None,  None),
-        (_uid(5, 15), SUB_ICIS,       q[-2], qe[-2],  75000, "EUR", "RENEWAL",    7.14,  "ABOVE_MARKET"),
-        # Argus — initial (Q-4) then escalation (Q0, current quarter)
-        (_uid(5, 16), SUB_ARGUS,      q[-4], qe[-4],  82000, "USD", "NEW",        None,  None),
-        (_uid(5, 17), SUB_ARGUS,      q[ 0], qe[ 0],  85000, "USD", "ESCALATION", 3.66,  "NONE"),
+    # Each tuple: (uid_serial, sub_id, month_offset, annual_cost, currency,
+    #              change_reason, change_pct, escalation_flag)
+    # Only the FIRST month of a new cost tier carries change_reason / change_pct / flag;
+    # all other months within that tier have reason=None, pct=None, flag=None.
+    # (renewals/service.py filters .isnot(None) on change_percentage.)
+
+    spec = [
+        # Bloomberg Terminal: M-11→M-4 $285K NEW; M-3→M0 $300K ESCALATION 5.26
+        *[_row(5,  1 + i, SUB_BBG_TERM,   -11 + i, 285000, "USD", "NEW" if i == 0 else None, None if i > 0 else None, None) for i in range(8)],
+        *[_row(5,  9 + i, SUB_BBG_TERM,    -3 + i, 300000, "USD", "ESCALATION" if i == 0 else None, 5.26 if i == 0 else None, "ABOVE_MARKET" if i == 0 else None) for i in range(4)],
+
+        # Bloomberg Data: M-11→M-7 $140K NEW; M-6→M0 $150K ESCALATION 7.14
+        *[_row(5, 13 + i, SUB_BBG_DATA,   -11 + i, 140000, "USD", "NEW" if i == 0 else None, None, None) for i in range(5)],
+        *[_row(5, 18 + i, SUB_BBG_DATA,    -6 + i, 150000, "USD", "ESCALATION" if i == 0 else None, 7.14 if i == 0 else None, "ABOVE_MARKET" if i == 0 else None) for i in range(7)],
+
+        # S&P Global: M-11→M-4 $265K NEW; M-3→M0 $280K RENEWAL 5.66
+        *[_row(5, 25 + i, SUB_SPG,        -11 + i, 265000, "USD", "NEW" if i == 0 else None, None, None) for i in range(8)],
+        *[_row(5, 33 + i, SUB_SPG,         -3 + i, 280000, "USD", "RENEWAL" if i == 0 else None, 5.66 if i == 0 else None, "ABOVE_MARKET" if i == 0 else None) for i in range(4)],
+
+        # Platts Oil: M-11→M-7 $112K NEW; M-6→M0 $120K ESCALATION 7.14
+        *[_row(5, 37 + i, SUB_PLATTS_OIL, -11 + i, 112000, "USD", "NEW" if i == 0 else None, None, None) for i in range(5)],
+        *[_row(5, 42 + i, SUB_PLATTS_OIL,  -6 + i, 120000, "USD", "ESCALATION" if i == 0 else None, 7.14 if i == 0 else None, "ABOVE_MARKET" if i == 0 else None) for i in range(7)],
+
+        # Platts Gas: M-11→M-7 $56K NEW; M-6→M0 $60K ESCALATION 7.14
+        *[_row(5, 49 + i, SUB_PLATTS_GAS, -11 + i,  56000, "USD", "NEW" if i == 0 else None, None, None) for i in range(5)],
+        *[_row(5, 54 + i, SUB_PLATTS_GAS,  -6 + i,  60000, "USD", "ESCALATION" if i == 0 else None, 7.14 if i == 0 else None, "ABOVE_MARKET" if i == 0 else None) for i in range(7)],
+
+        # Wood Mac: M-11→M-4 $210K NEW; M-3→M0 $220K RENEWAL 4.76
+        *[_row(5, 61 + i, SUB_WMAC,       -11 + i, 210000, "USD", "NEW" if i == 0 else None, None, None) for i in range(8)],
+        *[_row(5, 69 + i, SUB_WMAC,        -3 + i, 220000, "USD", "RENEWAL" if i == 0 else None, 4.76 if i == 0 else None, "NONE" if i == 0 else None) for i in range(4)],
+
+        # Kpler: M-8→M0 $95K NEW only (9 months)
+        *[_row(5, 73 + i, SUB_KPLER,       -8 + i,  95000, "USD", "NEW" if i == 0 else None, None, None) for i in range(9)],
+
+        # ICIS: M-11→M-7 €70K NEW; M-6→M0 €75K RENEWAL 7.14
+        *[_row(5, 82 + i, SUB_ICIS,        -11 + i,  70000, "EUR", "NEW" if i == 0 else None, None, None) for i in range(5)],
+        *[_row(5, 87 + i, SUB_ICIS,         -6 + i,  75000, "EUR", "RENEWAL" if i == 0 else None, 7.14 if i == 0 else None, "ABOVE_MARKET" if i == 0 else None) for i in range(7)],
+
+        # Argus: M-11→M-1 $82K NEW; M-0→M0 $85K ESCALATION 3.66
+        *[_row(5, 94 + i, SUB_ARGUS,       -11 + i,  82000, "USD", "NEW" if i == 0 else None, None, None) for i in range(11)],
+        *[_row(5, 105,    SUB_ARGUS,          0,     85000, "USD", "ESCALATION", 3.66, "NONE")],
     ]
-    for (chid, sid, pstart, pend, acost, curr, reason, pct, flag) in rows:
+
+    for (uid_n, sid, pstart, pend, acost, curr, reason, pct, flag) in spec:
+        chid = _uid(5, uid_n)
         pct_sql  = str(pct)  if pct  is not None else "NULL"
         flag_sql = f"'{flag}'" if flag is not None else "NULL"
+        reason_val = reason if reason is not None else None
         conn.execute(text(f"""
             INSERT INTO subscription_cost_histories (
                 cost_history_id, tenant_id, subscription_id,
@@ -822,7 +827,7 @@ def _seed_cost_histories(conn) -> None:
                 :pstart, :pend, {acost}, :curr,
                 :reason, {pct_sql}, {flag_sql}, NOW()
             ) ON CONFLICT DO NOTHING
-        """), {"pstart": pstart, "pend": pend, "curr": curr, "reason": reason})
+        """), {"pstart": pstart, "pend": pend, "curr": curr, "reason": reason_val})
 
 
 def _seed_user_assignments(conn) -> None:
@@ -957,21 +962,61 @@ def _seed_dependencies(conn) -> None:
 
 
 def _seed_usage_records(conn) -> None:
-    rows = [
-        # (ur_id, sub_id, period_start, period_end, usage_type, value, licensed, util_pct, source)
-        (_uid(11, 1), SUB_BBG_TERM,   "2025-10-01", "2025-12-31", "ACTIVE_USERS", 12, 15, 80.00, "VENDOR_REPORT"),
-        (_uid(11, 2), SUB_BBG_TERM,   "2026-01-01", "2026-03-15", "ACTIVE_USERS", 11, 15, 73.33, "VENDOR_REPORT"),
-        (_uid(11, 3), SUB_BBG_DATA,   "2025-10-01", "2025-12-31", "API_CALLS",    4500000, None, None, "SYSTEM_TRACKED"),
-        (_uid(11, 4), SUB_SPG,        "2025-10-01", "2025-12-31", "ACTIVE_USERS", 15, 20, 75.00, "VENDOR_REPORT"),
-        (_uid(11, 5), SUB_PLATTS_OIL, "2025-10-01", "2025-12-31", "ACTIVE_USERS",  5, 10, 50.00, "VENDOR_REPORT"),
-        (_uid(11, 6), SUB_PLATTS_GAS, "2025-10-01", "2025-12-31", "ACTIVE_USERS",  3,  5, 60.00, "VENDOR_REPORT"),
-        (_uid(11, 7), SUB_WMAC,       "2025-10-01", "2025-12-31", "ACTIVE_USERS",  9, 10, 90.00, "VENDOR_REPORT"),
-        (_uid(11, 8), SUB_KPLER,      "2025-10-01", "2025-12-31", "API_CALLS",    820000, None, None, "SYSTEM_TRACKED"),
-        (_uid(11, 9),  SUB_ARGUS, "2025-10-01", "2025-12-31", "DATA_DOWNLOADS", 350, None, None, "VENDOR_REPORT"),
-        # ICIS — two consecutive periods showing utilisation decline: 40% → 20% (50% drop triggers decline alert)
-        (_uid(11, 10), SUB_ICIS,  "2025-10-01", "2025-12-31", "ACTIVE_USERS",   2,   5,  40.00, "VENDOR_REPORT"),
-        (_uid(11, 11), SUB_ICIS,  "2026-01-01", "2026-03-15", "ACTIVE_USERS",   1,   5,  20.00, "VENDOR_REPORT"),
+    # Monthly records for M-5 to M0 (last 6 months) using relative date helpers.
+    # ICIS must decline from ~40% (M-5→M-3) to ~20% (M-2→M0) to preserve the
+    # decline alert in notifications/service.py.
+    # Bloomberg Terminal: ~80% utilisation M-5→M-3, ~73% M-2→M0.
+
+    def _ms(offset: int) -> date:
+        today = date.today()
+        total = today.year * 12 + (today.month - 1) + offset
+        y, m = divmod(total, 12)
+        return date(y, m + 1, 1)
+
+    def _me(ms: date) -> date:
+        nm = ms.month % 12 + 1
+        ny = ms.year + (1 if ms.month == 12 else 0)
+        return date(ny, nm, 1) - timedelta(days=1)
+
+    rows = []
+    serial = 1
+
+    # Bloomberg Terminal — M-5→M-3: 80%, M-2→M0: 73.33%
+    for i, mo in enumerate(range(-5, -2)):
+        ms = _ms(mo)
+        rows.append((_uid(11, serial), SUB_BBG_TERM, ms, _me(ms), "ACTIVE_USERS", 12, 15, 80.00, "VENDOR_REPORT"))
+        serial += 1
+    for mo in range(-2, 1):
+        ms = _ms(mo)
+        rows.append((_uid(11, serial), SUB_BBG_TERM, ms, _me(ms), "ACTIVE_USERS", 11, 15, 73.33, "VENDOR_REPORT"))
+        serial += 1
+
+    # ICIS — M-5→M-3: 40%, M-2→M0: 20% (decline triggers alert)
+    for mo in range(-5, -2):
+        ms = _ms(mo)
+        rows.append((_uid(11, serial), SUB_ICIS, ms, _me(ms), "ACTIVE_USERS", 2, 5, 40.00, "VENDOR_REPORT"))
+        serial += 1
+    for mo in range(-2, 1):
+        ms = _ms(mo)
+        rows.append((_uid(11, serial), SUB_ICIS, ms, _me(ms), "ACTIVE_USERS", 1, 5, 20.00, "VENDOR_REPORT"))
+        serial += 1
+
+    # Other subscriptions — one record per month, M-2→M0
+    others = [
+        (SUB_BBG_DATA,   "API_CALLS",      4500000, None, None, "SYSTEM_TRACKED"),
+        (SUB_SPG,        "ACTIVE_USERS",        15,   20, 75.00, "VENDOR_REPORT"),
+        (SUB_PLATTS_OIL, "ACTIVE_USERS",         5,   10, 50.00, "VENDOR_REPORT"),
+        (SUB_PLATTS_GAS, "ACTIVE_USERS",         3,    5, 60.00, "VENDOR_REPORT"),
+        (SUB_WMAC,       "ACTIVE_USERS",         9,   10, 90.00, "VENDOR_REPORT"),
+        (SUB_KPLER,      "API_CALLS",       820000, None, None, "SYSTEM_TRACKED"),
+        (SUB_ARGUS,      "DATA_DOWNLOADS",     350, None, None, "VENDOR_REPORT"),
     ]
+    for (sid, utype, val, lic, util, source) in others:
+        for mo in range(-2, 1):
+            ms = _ms(mo)
+            rows.append((_uid(11, serial), sid, ms, _me(ms), utype, val, lic, util, source))
+            serial += 1
+
     for (uid, sid, pstart, pend, utype, val, lic, util, source) in rows:
         lic_sql  = str(lic)  if lic  is not None else "NULL"
         util_sql = str(util) if util is not None else "NULL"

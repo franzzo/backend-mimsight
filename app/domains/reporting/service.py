@@ -43,6 +43,7 @@ from app.domains.reporting.schemas import (
     JobHealthResponse,
     JobRunRead,
     JobTaskSummary,
+    MonthlySpendItem,
     QuarterlySpendItem,
     ReportExportRead,
     ReportExportRequest,
@@ -420,13 +421,13 @@ async def get_dashboard_costs(
     tid = current_user.tenant_id
 
     rc = tenant.reporting_currency
-    trend_rows = await repo.get_quarterly_spend_trend(
-        session, quarters=4, bu_ids=bu_ids,
+    trend_rows = await repo.get_monthly_spend_trend(
+        session, months=12, bu_ids=bu_ids,
         reporting_currency=rc, tenant_id=tid,
-        vendor_id=_f.vendor_id, year=_f.renewal_year, quarter=_f.quarter,
+        vendor_id=_f.vendor_id,
     )
     spend_trend = [
-        QuarterlySpendItem(quarter=r[0], total_spend=r[1])
+        MonthlySpendItem(month=r[0], total_spend=r[1], budget=r[2])
         for r in trend_rows
     ]
 
