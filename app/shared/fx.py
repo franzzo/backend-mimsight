@@ -98,7 +98,7 @@ async def get_fx_vol_map(
                   AND tenant_id     = :tenant_id
                   AND source        = 'ECB'
                   AND deleted_at    IS NULL
-                  AND effective_date >= CURRENT_DATE - INTERVAL '252 days'
+                  AND effective_date >= CURRENT_DATE - INTERVAL '365 days'
             ),
             log_returns AS (
                 SELECT
