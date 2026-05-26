@@ -38,7 +38,7 @@ from app.domains.ingestion.schemas import (
 from app.domains.ingestion.service import ASYNC_THRESHOLD_ROWS, get_current_alembic_revision
 from app.domains.ingestion.templates import generate_template_csv, generate_template_xlsx
 from app.domains.ingestion.templates.base import TAXONOMY_TEMPLATE_FACTORIES
-from app.shared.enums import IngestionMode, TemplateType
+from app.shared.enums import IngestionBatchStatus, IngestionMode, TemplateType
 from app.shared.schemas import PaginatedResponse
 
 
