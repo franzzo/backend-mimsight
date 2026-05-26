@@ -26,32 +26,15 @@ def _make_session(engine: AsyncEngine) -> AsyncSession:
     return async_sessionmaker(engine, expire_on_commit=False)()
 
 
-# ─── Pattern 2: Priority queue routing ────────────────────────────────────────
-
-_TIER_QUEUE: dict[str, str] = {
-    "ENTERPRISE": "critical",
-    "PROFESSIONAL": "default",
-    "STANDARD": "default",
-    "PILOT": "low",
-}
+# ─── Pattern 2: Queue routing (all tenants use the same default queue) ────────
 
 
 def queue_for_tier(subscription_tier: str) -> str:
-    """Map a tenant subscription tier to the correct arq queue name."""
-    return _TIER_QUEUE.get(subscription_tier, "default")
+    return "default"
 
 
 async def get_tenant_queue(engine: AsyncEngine, tenant_id: UUID) -> str:
-    """Lookup a tenant's priority queue from the DB."""
-    async with _make_session(engine) as session:
-        row = await session.execute(
-            text(
-                "SELECT subscription_tier FROM tenants "
-                "WHERE tenant_id = CAST(:tid AS uuid) AND deleted_at IS NULL"
-            ).bindparams(tid=str(tenant_id))
-        )
-        tier = row.scalar_one_or_none()
-        return queue_for_tier(str(tier)) if tier else "default"
+    return "default"
 
 
 # ─── Exponential backoff (gap fix) ────────────────────────────────────────────
