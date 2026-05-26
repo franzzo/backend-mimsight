@@ -133,6 +133,10 @@ def job_key_overlap_recompute(tenant_id: UUID, run_date: date | None = None) -> 
     return f"overlap_recompute:{tenant_id}:{run_date or _today()}"
 
 
+def job_key_fx_ingestion(run_date: date | None = None) -> str:
+    return f"fx_ingestion:{run_date or _today()}"
+
+
 # ─── Pattern 5 + 6: JobRun write helpers ──────────────────────────────────────
 
 async def start_job_run(

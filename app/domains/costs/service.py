@@ -23,6 +23,7 @@ from app.domains.costs.models import TenantFxRate
 from app.domains.costs.schemas import (
     CostSummaryRead,
     DiscountBandAlert,
+    FxRateCreate,
     NormalisedCostRead,
     OptimisationOpportunityRead,
     PerUserCostRead,
@@ -35,7 +36,7 @@ from app.domains.tenants.models import TenantConfiguration
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
 from app.shared.enums import FxRateSource
-from app.shared.fx import get_fx_rate_map
+from app.shared.fx import get_fx_rate_map, get_fx_vol_map
 
 # ---------------------------------------------------------------------------
 # R-CST-01  Cost Normalisation (Phase 3: temporal range lookups, no hardcoded fallbacks)
@@ -308,6 +309,53 @@ async def get_cost_summary(
     optimisation_result = await get_optimisation_opportunity(session, current_user)
     optimisation_opportunity_pct = optimisation_result.optimisation_opportunity_pct
 
+    # ── YoY % change vs prior year (R-CST-01 exclusion rule applies) ──────────
+    yoy_total_spend_pct: Decimal | None = None
+    yoy_avg_per_vendor_pct: Decimal | None = None
+    yoy_avg_per_seat_pct: Decimal | None = None
+
+    prior_rows = await repo.get_prior_year_cost_snapshot(session)
+    if prior_rows:
+        fx_map = await get_fx_rate_map(session, reporting_currency, current_user.tenant_id)
+        prior_total = Decimal("0")
+        prior_vendors: set = set()
+        prior_seat_count = 0
+        prior_seat_cost = Decimal("0")
+
+        for row in prior_rows:
+            annual_cost, currency_code, vendor_id, pricing_model, licensed_seats = row
+            rate = fx_map.get(currency_code)
+            if rate is None and currency_code != reporting_currency:
+                continue  # R-CST-01: exclude unconvertible rows from prior-year aggregate
+            normalised = annual_cost * (rate or Decimal("1"))
+            prior_total += normalised
+            if vendor_id:
+                prior_vendors.add(vendor_id)
+            if pricing_model == "PER_SEAT" and licensed_seats and licensed_seats > 0:
+                prior_seat_count += licensed_seats
+                prior_seat_cost += normalised
+
+        if prior_total > 0:
+            yoy_total_spend_pct = (
+                (total_annual_spend - prior_total) / prior_total * 100
+            ).quantize(Decimal("0.01"))
+
+        prior_vendor_count = len(prior_vendors)
+        if prior_vendor_count > 0 and vendor_count > 0 and prior_total > 0:
+            prior_avg_vendor = prior_total / prior_vendor_count
+            current_avg_vendor = total_annual_spend / vendor_count
+            if prior_avg_vendor > 0:
+                yoy_avg_per_vendor_pct = (
+                    (current_avg_vendor - prior_avg_vendor) / prior_avg_vendor * 100
+                ).quantize(Decimal("0.01"))
+
+        if prior_seat_count > 0 and average_cost_per_seat is not None:
+            prior_avg_seat = prior_seat_cost / prior_seat_count
+            if prior_avg_seat > 0:
+                yoy_avg_per_seat_pct = (
+                    (average_cost_per_seat - prior_avg_seat) / prior_avg_seat * 100
+                ).quantize(Decimal("0.01"))
+
     return CostSummaryRead(
         total_annual_spend=total_annual_spend,
         reporting_currency=reporting_currency,
@@ -318,6 +366,9 @@ async def get_cost_summary(
         average_cost_per_vendor=average_cost_per_vendor,
         average_cost_per_seat=average_cost_per_seat,
         optimisation_opportunity_pct=optimisation_opportunity_pct,
+        yoy_total_spend_pct=yoy_total_spend_pct,
+        yoy_avg_per_vendor_pct=yoy_avg_per_vendor_pct,
+        yoy_avg_per_seat_pct=yoy_avg_per_seat_pct,
         vendor_breakdown=vendor_breakdown,
         bu_breakdown=bu_breakdown,
         pricing_model_breakdown=pricing_model_breakdown,
@@ -427,6 +478,9 @@ async def get_normalised_costs(
         session, [s.subscription_id for s in subscriptions]
     )
 
+    # Pre-fetch vol map once — None entries mean < 90 ECB observations (frontend falls back)
+    vol_map = await get_fx_vol_map(session, reporting_currency, current_user.tenant_id)
+
     # First pass: normalise all costs and calculate total
     normalised_items = []
     total_normalised = Decimal("0")
@@ -448,6 +502,12 @@ async def get_normalised_costs(
         )
 
         if normalised_cost is not None:
+            # Attach 1-year realised vol for cross-currency subscriptions only.
+            # Same-currency subs have fx_rate=1 and no meaningful vol exposure.
+            fx_1y_vol: Decimal | None = None
+            if sub.currency_code != reporting_currency:
+                fx_1y_vol = vol_map.get(sub.currency_code)
+
             normalised_items.append({
                 "subscription_id": sub.subscription_id,
                 "vendor_id": sub.vendor_id,
@@ -461,6 +521,7 @@ async def get_normalised_costs(
                 "fx_rate": fx_rate,
                 "pricing_model": sub.pricing_model,
                 "license_structure": sub.license_structure,
+                "fx_1y_vol": fx_1y_vol,
             })
             total_normalised += normalised_cost
         else:
@@ -495,6 +556,7 @@ async def get_normalised_costs(
                 pct_of_total=pct_of_total,
                 pricing_model=item["pricing_model"],
                 license_structure=item["license_structure"],
+                fx_1y_vol=item["fx_1y_vol"],
             )
         )
 
@@ -724,12 +786,10 @@ async def get_optimisation_opportunity(
 
 async def create_fx_rate(
     session: AsyncSession,
-    data: "FxRateCreate",
+    data: FxRateCreate,
     current_user: CurrentUser,
 ) -> TenantFxRate:
     """Create a custom FX rate for the tenant. Audit-logged."""
-    from app.domains.costs.schemas import FxRateCreate
-
     rate = TenantFxRate(
         tenant_id=current_user.tenant_id,
         from_currency=data.from_currency,
@@ -1076,9 +1136,11 @@ async def forecast_tenant_spend(
         contract_forecasts.append(forecast)
         # FX-convert each contract's costs to reporting currency before summing
         contract_currency = forecast.get("currency_code", reporting_currency)
-        fx_rate = fx_map.get(contract_currency, Decimal("1"))
-        current_total += forecast["current_total_cost"] * fx_rate
-        projected_total += forecast["projected_total_cost"] * fx_rate
+        rate = fx_map.get(contract_currency)
+        if rate is None and contract_currency != reporting_currency:
+            continue  # R-CST-01: exclude — cannot mix unconverted currency into aggregates
+        current_total += forecast["current_total_cost"] * (rate or Decimal("1"))
+        projected_total += forecast["projected_total_cost"] * (rate or Decimal("1"))
 
     return {
         "tenant_id": current_user.tenant_id,

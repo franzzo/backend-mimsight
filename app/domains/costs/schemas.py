@@ -83,6 +83,10 @@ class CostSummaryRead(ApiResponseModel):
     average_cost_per_vendor: Decimal
     average_cost_per_seat: Decimal | None = None
     optimisation_opportunity_pct: Decimal
+    # YoY % change vs prior year (None when no history exists yet)
+    yoy_total_spend_pct: Decimal | None = None   # +8.3 means +8.3%
+    yoy_avg_per_vendor_pct: Decimal | None = None
+    yoy_avg_per_seat_pct: Decimal | None = None
     # Detailed breakdowns (backend native format)
     vendor_breakdown: list[SpendSummaryByVendor]
     bu_breakdown: list[SpendSummaryByBU]
@@ -131,6 +135,9 @@ class NormalisedCostRead(ApiResponseModel):
     pct_of_total: Decimal
     pricing_model: str | None = None
     license_structure: str | None = None
+    # Annualised 1-year realised FX vol (STDDEV_POP of daily log-returns * sqrt(252)).
+    # None when < 90 ECB history rows exist — frontend falls back to 5% stress scenario.
+    fx_1y_vol: Decimal | None = None
 
 
 # ─── Optimisation Opportunity (R-CST-05) ──────────────────────────────────

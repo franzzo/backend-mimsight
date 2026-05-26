@@ -40,6 +40,7 @@ from app.core.job_utils import (
     get_all_active_tenant_ids,
     get_tenant_queue,
     job_key_contract_status,
+    job_key_fx_ingestion,
     job_key_insight_regen,
     job_key_ingest_load,
     job_key_ingest_validate,
@@ -671,6 +672,107 @@ async def run_ingestion_load(
         logger.exception("run_ingestion_load failed", extra={"batch_id": batch_id})
 
 
+# ─── Daily: ECB FX rate ingestion (cross-tenant) ─────────────────────────────
+
+async def daily_fx_rate_ingestion(ctx: dict) -> dict:
+    """Fetch today's ECB reference rates and fan out to every active tenant.
+
+    One HTTP request to ECB.  One INSERT batch + one purge per tenant.
+    Only ECB-sourced rows are managed; BUDGET/MANUAL rates are never touched.
+    Idempotent: skips pairs already present for today's date.
+    """
+    from app.shared.fx_ingestion import (
+        FX_RETENTION_DAYS,
+        compute_cross_rates,
+        fetch_ecb_eur_rates,
+        insert_daily_fx_rows,
+        purge_old_fx_rows,
+    )
+    from app.domains.tenants.models import Tenant
+    from sqlalchemy import select as sa_select
+
+    key = job_key_fx_ingestion()
+    if not await start_job_run(ctx["db_engine"], key, "daily_fx_rate_ingestion"):
+        return {"status": "skipped"}
+
+    try:
+        today = date.today()
+
+        # Fetch ECB rates once — global, not per-tenant
+        eur_rates = await fetch_ecb_eur_rates()
+        if not eur_rates:
+            await finish_job_run(
+                ctx["db_engine"], key, success=False,
+                error_msg="ECB returned no rates",
+            )
+            return {"status": "failed", "reason": "ECB returned no rates"}
+
+        tenant_ids = await get_all_active_tenant_ids(ctx["db_engine"])
+        total_inserted = 0
+        total_purged = 0
+
+        for tenant_id in tenant_ids:
+            set_log_context(tenant_id=str(tenant_id))
+            try:
+                # Resolve the tenant's reporting_currency without RLS
+                async with ctx["db_session"]() as session:
+                    row = await session.execute(
+                        text(
+                            "SELECT reporting_currency FROM tenants "
+                            "WHERE tenant_id = CAST(:tid AS uuid) AND deleted_at IS NULL"
+                        ).bindparams(tid=str(tenant_id))
+                    )
+                    r = row.fetchone()
+                    if not r:
+                        continue
+                    reporting_currency: str = r[0]
+
+                # Derive cross-rates for this tenant's reporting currency
+                cross_rates = compute_cross_rates(eur_rates, reporting_currency)
+                if not cross_rates:
+                    logger.warning(
+                        "No cross-rates for reporting_currency=%s, skipping tenant=%s",
+                        reporting_currency, tenant_id,
+                    )
+                    continue
+
+                # Set RLS context and write
+                validated_tid = str(tenant_id)
+                async with ctx["db_session"]() as session:
+                    await session.execute(
+                        text(f"SET LOCAL app.current_tenant_id = '{validated_tid}'")
+                    )
+                    n_inserted = await insert_daily_fx_rows(
+                        session, tenant_id, cross_rates, reporting_currency, today,
+                    )
+                    n_purged = await purge_old_fx_rows(
+                        session, tenant_id, FX_RETENTION_DAYS,
+                    )
+                    await session.commit()
+
+                total_inserted += n_inserted
+                total_purged += n_purged
+
+            except Exception as exc:
+                logger.error(
+                    "daily_fx_rate_ingestion failed for tenant %s: %s",
+                    tenant_id, exc,
+                )
+
+        outcome = {
+            "tenants": len(tenant_ids),
+            "rows_inserted": total_inserted,
+            "rows_purged": total_purged,
+            "effective_date": today.isoformat(),
+        }
+        await finish_job_run(ctx["db_engine"], key, success=True, result=outcome)
+        return {"status": "completed", **outcome}
+
+    except Exception as exc:
+        await finish_job_run(ctx["db_engine"], key, success=False, error_msg=str(exc))
+        raise
+
+
 # ─── Pattern 2: Worker Settings per queue tier ────────────────────────────────
 
 from app.domains.portfolio_insights.worker_tasks import (
@@ -684,6 +786,7 @@ _FUNCTIONS = [
     dispatch_tenant_jobs,
     # Daily cross-tenant dispatchers
     daily_contract_status_update,
+    daily_fx_rate_ingestion,
     daily_renewal_check_dispatcher,
     daily_usage_decline_dispatcher,
     # Per-tenant workers (consumed from priority queues)
@@ -705,6 +808,7 @@ _CRON_JOBS = [
     cron(dispatch_tenant_jobs, minute={0, 15, 30, 45}),
     # Daily cross-tenant work (dispatchers only — per-tenant jobs enqueued by them)
     cron(daily_contract_status_update, hour=5, minute=0),
+    cron(daily_fx_rate_ingestion, hour=7, minute=30),  # after ECB publishes ~16:00 CET prev day
     cron(daily_renewal_check_dispatcher, hour=6, minute=0),
     cron(daily_usage_decline_dispatcher, hour=6, minute=30),
 ]

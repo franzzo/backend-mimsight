@@ -3,7 +3,7 @@
 All SQL lives here — never in service or router.
 """
 
-from datetime import date as date_type
+from datetime import date as date_type, timedelta
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -149,6 +149,42 @@ async def get_all_active_subscriptions(
     q = q.order_by(Subscription.annual_cost.desc())
     result = await session.execute(q)
     return list(result.scalars().all())
+
+
+async def get_prior_year_cost_snapshot(
+    session: AsyncSession,
+) -> list:
+    """Return cost records for subscriptions active as of 365 days ago.
+
+    Queries subscription_cost_histories for rows where:
+      period_start <= (today - 365 days) AND
+      (period_end IS NULL OR period_end > (today - 365 days))
+      AND subscription.deleted_at IS NULL
+
+    Returns rows of (annual_cost, currency_code, vendor_id, pricing_model, licensed_seats)
+    for computing prior-year totals and YoY % comparisons.
+    """
+    cutoff = date_type.today() - timedelta(days=365)
+    q = (
+        select(
+            SubscriptionCostHistory.annual_cost,
+            SubscriptionCostHistory.currency_code,
+            Subscription.vendor_id,
+            Subscription.pricing_model,
+            Subscription.licensed_seats,
+        )
+        .join(Subscription, SubscriptionCostHistory.subscription_id == Subscription.subscription_id)
+        .where(
+            SubscriptionCostHistory.period_start <= cutoff,
+            or_(
+                SubscriptionCostHistory.period_end.is_(None),
+                SubscriptionCostHistory.period_end > cutoff,
+            ),
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    result = await session.execute(q)
+    return list(result.all())
 
 
 async def get_avg_discount_pct_by_vendor(
