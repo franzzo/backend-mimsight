@@ -41,6 +41,7 @@ main.py
 # Internal dev docs
 PHASE-PROMPTS.md
 LOGGING_OPTIMIZATION.md
+docs/
 
 # Test tooling caches
 .pytest_cache/
