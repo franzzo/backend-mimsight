@@ -69,7 +69,7 @@ async def load_product_catalog(
                 product_name=row.product_name,
                 product_code=row.product_code,
                 product_category=row.product_category,
-                update_frequency=row.update_frequency or None,
+                update_frequency=row.update_frequency,
                 pricing_model=row.pricing_model,
                 license_structure=row.license_structure,
                 benchmark_accreditation=row.benchmark_accreditation,
