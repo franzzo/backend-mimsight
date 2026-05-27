@@ -376,6 +376,43 @@ async def get_playbook_detail(
                 else:
                     detail_data["realistic_discount_target_pct"] = discount_high
 
+        # 5f: Post-cap rule — override realistic discount based on vendor pricing model mix.
+        # Query vendor_products.pricing_model for the vendor; follow cross-domain boundary
+        # rules by querying via repository layer rather than ORM traversal.
+        from app.domains.vendors.models import VendorProduct
+        vp_pm_result = await session.execute(
+            select(VendorProduct.pricing_model)
+            .where(
+                VendorProduct.vendor_id == playbook.vendor_id,
+                VendorProduct.deleted_at.is_(None),
+                VendorProduct.pricing_model.is_not(None),
+            )
+        )
+        vendor_pm_values = [row[0] for row in vp_pm_result.all()]
+
+        if vendor_pm_values:
+            if "EXCHANGE_REDISTRIBUTOR_FEE" in vendor_pm_values:
+                # Exchange redistributor fees are non-negotiable: override to zero.
+                detail_data["realistic_discount_target_pct"] = Decimal("0.00")
+                existing_notes = detail_data.get("procurement_negotiation_leverage_notes") or ""
+                suffix = (
+                    " Note: exchange redistributor fees are non-negotiable with this vendor; "
+                    "realistic discount target has been set to 0%."
+                )
+                detail_data["procurement_negotiation_leverage_notes"] = (
+                    existing_notes.rstrip() + suffix if existing_notes else suffix.strip()
+                )
+            elif vendor_pm_values:
+                # Determine dominant pricing model (most frequent across vendor's products).
+                from collections import Counter
+                dominant_pm = Counter(vendor_pm_values).most_common(1)[0][0]
+                if dominant_pm == "HYBRID":
+                    current_target = detail_data.get("realistic_discount_target_pct")
+                    if current_target is not None:
+                        detail_data["realistic_discount_target_pct"] = (
+                            current_target * Decimal("0.40")
+                        ).quantize(Decimal("0.01"))
+
     return NegotiationPlaybookDetailRead(**detail_data)
 
 
@@ -751,6 +788,29 @@ async def create_event(
         if primary_contact:
             event_data["vendor_contact_id"] = primary_contact.contact_id
 
+    # 5a: Auto-inject pricing_model_code / license_structure_code from active subscriptions.
+    # If ALL active subscriptions share exactly one distinct non-null value, silently default
+    # the field. Multiple distinct values → leave as None (don't guess).
+    from app.domains.contracts.models import Subscription
+    subs_result = await session.execute(
+        select(Subscription).where(
+            Subscription.contract_id == contract_id,
+            Subscription.tenant_id == current_user.tenant_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    active_subs = subs_result.scalars().all()
+
+    if event_data.get("pricing_model_code") is None:
+        distinct_pm = {s.pricing_model for s in active_subs if s.pricing_model is not None}
+        if len(distinct_pm) == 1:
+            event_data["pricing_model_code"] = next(iter(distinct_pm))
+
+    if event_data.get("license_structure_code") is None:
+        distinct_ls = {s.license_structure for s in active_subs if s.license_structure is not None}
+        if len(distinct_ls) == 1:
+            event_data["license_structure_code"] = next(iter(distinct_ls))
+
     event = NegotiationEvent(
         tenant_id=current_user.tenant_id,
         contract_id=contract_id,
@@ -839,11 +899,27 @@ async def create_outcome(
     if not contract_result.scalar_one_or_none():
         raise EntityNotFound("Contract", contract_id)
 
+    outcome_data = data.model_dump()
+
+    # §2.1: When pricing_model_at_start != pricing_model_agreed a structural
+    # reprice occurred, making discount_from_ask_pct semantically meaningless.
+    # Null it out so stale percentage values are never persisted against a
+    # changed pricing model.
+    pm_start = outcome_data.get("pricing_model_at_start")
+    pm_agreed = outcome_data.get("pricing_model_agreed")
+    if (
+        pm_start is not None
+        and pm_agreed is not None
+        and pm_start != pm_agreed
+        and outcome_data.get("discount_from_ask_pct") is not None
+    ):
+        outcome_data["discount_from_ask_pct"] = None
+
     outcome = NegotiationOutcome(
         tenant_id=current_user.tenant_id,
         contract_id=contract_id,
         conducted_by=current_user.user_id,
-        **data.model_dump(),
+        **outcome_data,
     )
     outcome = await repo.create_outcome(session, outcome)
     await write_audit_log(
@@ -904,6 +980,19 @@ async def get_vendor_negotiation_summary(
         reverse=True,
     )[:3]
 
+    # 5d: avg_discount_by_pricing_model — group outcomes by pricing_model_at_start.
+    # Skip outcomes where pricing_model_at_start is None.
+    pm_discount_groups: dict[str, list[float]] = {}
+    for o in outcomes_orm:
+        if o.pricing_model_at_start is not None and o.discount_from_ask_pct is not None:
+            pm_discount_groups.setdefault(o.pricing_model_at_start, []).append(
+                float(o.discount_from_ask_pct)
+            )
+    avg_discount_by_pricing_model: dict[str, float] = {
+        pm: round(sum(vals) / len(vals), 1)
+        for pm, vals in pm_discount_groups.items()
+    }
+
     return VendorNegotiationSummary(
         vendor_id=vendor_id,
         vendor_name=vendor_name,
@@ -912,6 +1001,7 @@ async def get_vendor_negotiation_summary(
         best_discount_from_ask_pct=best_discount,
         most_effective_tactics=most_effective,
         outcomes=outcomes_read,
+        avg_discount_by_pricing_model=avg_discount_by_pricing_model,
     )
 
 
@@ -987,6 +1077,7 @@ async def compute_batna_score(
     total_switching_cost: Decimal | None = None
     has_high_dependency = False
     avg_utilisation_pct: float | None = None
+    sub_ids: list = []  # initialised here; populated below if product_ids is non-empty
     if product_ids:
         sub_result = await session.execute(
             select(Subscription).where(
@@ -1089,6 +1180,53 @@ async def compute_batna_score(
         elif avg_utilisation_pct > utilisation_high_threshold:
             score -= 10.0
 
+    # Initialise rationale list here so the pricing-model block (5b) below can
+    # append to it before the main narrative section builds further entries.
+    rationale_parts: list[str] = [
+        f"{viable_count} viable alternative(s) identified via overlap analysis.",
+    ]
+
+    # 5b: Pricing Model Complexity Factor (range: -8 to +5 points)
+    # Load distinct pricing_model values from the contract's subscriptions.
+    pricing_model_codes: list[str] = []
+    pricing_model_complexity_modifier = 0.0
+    pricing_model_rationale: str | None = None
+    if sub_ids:
+        pm_result = await session.execute(
+            select(Subscription.pricing_model)
+            .where(
+                Subscription.subscription_id.in_(sub_ids),
+                Subscription.tenant_id == current_user.tenant_id,
+                Subscription.pricing_model.is_not(None),
+            )
+            .distinct()
+        )
+        pricing_model_codes = sorted([row[0] for row in pm_result.all()])
+        pm_set = set(pricing_model_codes)
+
+        if pm_set & {"HYBRID", "EXCHANGE_REDISTRIBUTOR_FEE"}:
+            pricing_model_complexity_modifier = -8.0
+            pricing_model_rationale = (
+                "Pricing model complexity penalty (-8 pts): HYBRID or exchange redistributor "
+                "fee structure makes alternative comparison and negotiation significantly harder."
+            )
+        elif "BUNDLED" in pm_set:
+            pricing_model_complexity_modifier = -5.0
+            pricing_model_rationale = (
+                "Pricing model complexity penalty (-5 pts): bundled pricing obscures per-component "
+                "cost, reducing negotiation leverage."
+            )
+        elif pm_set and pm_set <= {"USAGE_BASED", "PER_API_CALL"}:
+            pricing_model_complexity_modifier = 5.0
+            pricing_model_rationale = (
+                "Pricing model complexity bonus (+5 pts): usage-based / per-API-call structure "
+                "enables precise cost benchmarking and strengthens BATNA."
+            )
+
+    score += pricing_model_complexity_modifier
+    if pricing_model_rationale:
+        rationale_parts.append(pricing_model_rationale)
+
     # Phase 4: Quadrant-aware BATNA adjustments
     vendor_quadrant = vendor_risk.quadrant if vendor_risk else None
     if vendor_quadrant == "STRATEGIC_LOCKIN":
@@ -1113,9 +1251,6 @@ async def compute_batna_score(
     else:
         strength = BatnaStrength.WEAK
 
-    rationale_parts = [
-        f"{viable_count} viable alternative(s) identified via overlap analysis.",
-    ]
     if max_overlap_score is not None:
         rationale_parts.append(f"Highest overlap score: {max_overlap_score:.0f}%.")
     if has_lock_in:
@@ -1156,15 +1291,24 @@ async def compute_batna_score(
         vendor_quadrant=vendor_quadrant,
         vendor_business_criticality=vendor_risk.business_criticality if vendor_risk else None,
         vendor_final_risk_score=vendor_risk.final_score if vendor_risk else None,
+        pricing_model_codes=pricing_model_codes,
     )
 
 
 async def get_leverage_tactic_effectiveness(
     session: AsyncSession,
     current_user: CurrentUser,
+    pricing_model: str | None = None,
 ) -> LeverageEffectivenessRead:
-    """Compute success rate of each leverage tactic across all outcomes."""
+    """Compute success rate of each leverage tactic across all outcomes.
+
+    When pricing_model is provided, only outcomes whose pricing_model_at_start
+    matches that value are included, enabling per-pricing-model benchmarking.
+    """
     outcomes = await repo.get_all_outcomes_for_tenant(session, current_user.tenant_id)
+
+    if pricing_model is not None:
+        outcomes = [o for o in outcomes if o.pricing_model_at_start == pricing_model]
 
     tactic_uses: dict[str, int] = {}
     tactic_wins: dict[str, int] = {}
@@ -1227,6 +1371,27 @@ async def get_renewal_decision_pack(
 
     product_ids = [sub.product_id for sub in (contract.subscriptions or [])]
     sub_ids = [sub.subscription_id for sub in (contract.subscriptions or [])]
+
+    # 5c: Collect distinct pricing_model and license_structure values from subscriptions.
+    subscription_pricing_models: list[str] = []
+    subscription_license_structures: list[str] = []
+    if sub_ids:
+        from app.domains.contracts.models import Subscription as _Subscription
+        pm_ls_result = await session.execute(
+            select(_Subscription.pricing_model, _Subscription.license_structure)
+            .where(
+                _Subscription.subscription_id.in_(sub_ids),
+                _Subscription.tenant_id == current_user.tenant_id,
+                _Subscription.deleted_at.is_(None),
+            )
+        )
+        pm_ls_rows = pm_ls_result.all()
+        subscription_pricing_models = sorted({
+            row[0] for row in pm_ls_rows if row[0] is not None
+        })
+        subscription_license_structures = sorted({
+            row[1] for row in pm_ls_rows if row[1] is not None
+        })
 
     # Fetch vendor name via cross-domain service (vendor_name was removed from Contract in prior session)
     vendor_identity = await vendor_service.get_vendor_identity(session, contract.vendor_id)
@@ -1304,6 +1469,8 @@ async def get_renewal_decision_pack(
         latest_outcome=latest_outcome,
         batna=batna,
         recent_events=recent_events,
+        subscription_pricing_models=subscription_pricing_models,
+        subscription_license_structures=subscription_license_structures,
     )
 
 

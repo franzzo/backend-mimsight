@@ -568,6 +568,8 @@ def _event_to_read(row) -> NegotiationEventRead:
         notes=e.notes,
         lessons_learned=e.lessons_learned,
         linked_scenario_id=e.linked_scenario_id,
+        pricing_model_code=e.pricing_model_code,
+        license_structure_code=e.license_structure_code,
         created_at=e.created_at,
         updated_at=e.updated_at,
     )
@@ -642,6 +644,10 @@ def _outcome_to_read(row) -> NegotiationOutcomeRead:
         playbook_id=o.playbook_id,
         playbook_name=o.playbook.playbook_name if o.playbook else None,
         lessons_learned=o.lessons_learned,
+        pricing_model_at_start=o.pricing_model_at_start,
+        pricing_model_agreed=o.pricing_model_agreed,
+        license_structure_at_start=o.license_structure_at_start,
+        license_structure_agreed=o.license_structure_agreed,
         created_at=o.created_at,
         updated_at=o.updated_at,
     )

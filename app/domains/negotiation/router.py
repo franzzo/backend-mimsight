@@ -232,11 +232,18 @@ async def update_instantiated_step(
     "/leverage-effectiveness", response_model=LeverageEffectivenessRead
 )
 async def get_leverage_effectiveness(
+    pricing_model: str | None = None,
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
-    """Analyse which leverage tactics have historically worked best."""
-    return await service.get_leverage_tactic_effectiveness(session, current_user)
+    """Analyse which leverage tactics have historically worked best.
+
+    Pass ?pricing_model=PER_SEAT (or any taxonomy code) to restrict analysis
+    to outcomes that started under that pricing model.
+    """
+    return await service.get_leverage_tactic_effectiveness(
+        session, current_user, pricing_model=pricing_model
+    )
 
 
 # ─── Contract-Scoped Negotiation Endpoints ───────────────────────────────────

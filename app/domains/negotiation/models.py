@@ -119,6 +119,13 @@ class NegotiationEvent(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base)
     currency_code: Mapped[str] = mapped_column(
         String(3), nullable=False,
     )
+    # p128: taxonomy dimensions — plain String, no FK object (consistent with contracts domain)
+    pricing_model_code: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
+    )
+    license_structure_code: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
+    )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,
@@ -192,6 +199,19 @@ class NegotiationOutcome(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Bas
     # p17/p05: ERM §1.1 — monetary values must carry explicit currency_code (NOT NULL)
     currency_code: Mapped[str] = mapped_column(
         String(3), nullable=False,
+    )
+    # p128: taxonomy dimensions — plain String, no FK object (consistent with contracts domain)
+    pricing_model_at_start: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
+    )
+    pricing_model_agreed: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
+    )
+    license_structure_at_start: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
+    )
+    license_structure_agreed: Mapped[str | None] = mapped_column(
+        String(100), nullable=True,
     )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(

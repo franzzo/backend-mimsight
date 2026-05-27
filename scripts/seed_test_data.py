@@ -2148,33 +2148,72 @@ def _seed_instantiated_playbooks(conn) -> None:
 
 
 def _seed_negotiation_outcomes(conn, vendors: dict) -> None:
+    # p128: rows extended with currency + 4 taxonomy fields:
+    #   pricing_model_at_start, pricing_model_agreed,
+    #   license_structure_at_start, license_structure_agreed
+    #
+    # Pricing model alignment with subscriptions (for avg_discount_by_pricing_model validation):
+    #   Bloomberg    → PER_SEAT   (Terminal focus; BBG Data License is TIERED but Terminal drove the negotiation)
+    #   S&P Global   → PER_SEAT   (single PER_SEAT subscription)
+    #   Platts       → PER_DATASET (both Oil + Gas subs are PER_DATASET — uniform)
+    #   Wood Mac     → MODULE_BASED (single MODULE_BASED subscription)
+    #   Argus        → PER_DATASET (enterprise PER_DATASET)
+    #   ICIS         → MODULE_BASED (single MODULE_BASED subscription, EUR-denominated)
+    #   Kpler        → TIERED      (single TIERED subscription)
+    #
+    # E2E check for avg_discount_by_pricing_model:
+    #   PER_SEAT:    Bloomberg 10.94% + S&P Global 8.62% → avg 9.8%
+    #   PER_DATASET: Platts 2.61%    + Argus 7.61%       → avg 5.1%
+    #   MODULE_BASED:Wood Mac 6.38%  + ICIS 6.25%        → avg 6.3%
+    #   TIERED:      Kpler 6.86%                         → avg 6.9%
     rows = [
-        # (oid, ctr_id, vname, year, start_pos, target, final, disc_ask, disc_list,
-        #  tactics, concessions, duration, batna, rating, conductor, playbook)
+        # (oid, ctr_id, vname, year, start, target, final, disc_ask, disc_list,
+        #  tactics, concessions, duration, batna, rating, conductor, playbook, currency,
+        #  pm_at_start, pm_agreed, ls_at_start, ls_agreed)
         (_uid(27, 1), CTR_BBG, "Bloomberg", 2023,
          320000, 285000, 285000, 10.94, 20.00,
          ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"], "Extended support contract to 3 years.",
-         45, "MODERATE", "GOOD", DAVID, PB_RENEWAL),
+         45, "MODERATE", "GOOD", DAVID, PB_RENEWAL, "USD",
+         "PER_SEAT", "PER_SEAT", "NAMED_USER", "NAMED_USER"),
         (_uid(27, 2), CTR_SPG, "S&P Global", 2024,
          290000, 265000, 265000,  8.62, 12.50,
          ["ALTERNATIVE_PRESENTED", "SEAT_REDUCTION"], "Added ESG module at no extra charge.",
-         30, "MODERATE", "GOOD", EMILY, PB_RENEWAL),
+         30, "MODERATE", "GOOD", EMILY, PB_RENEWAL, "USD",
+         "PER_SEAT", "PER_SEAT", "NAMED_USER", "NAMED_USER"),
         (_uid(27, 3), CTR_PLATTS, "Platts", 2023,
          115000, 110000, 112000,  2.61,  5.00,
          ["VOLUME_COMMITMENT"], "No concessions from vendor.",
-         20, "WEAK", "ACCEPTABLE", EMILY, None),
+         20, "WEAK", "ACCEPTABLE", EMILY, None, "USD",
+         "PER_DATASET", "PER_DATASET", "INTERNAL_USE_ONLY", "INTERNAL_USE_ONLY"),
         (_uid(27, 4), CTR_WMAC, "Wood Mackenzie", 2024,
          235000, 220000, 220000,  6.38, 17.00,
          ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"],
          "Added LNG module at no extra charge for Year 1.",
-         35, "MODERATE", "GOOD", EMILY, PB_RENEWAL),
+         35, "MODERATE", "GOOD", EMILY, PB_RENEWAL, "USD",
+         "MODULE_BASED", "MODULE_BASED", "ENTERPRISE_WIDE", "ENTERPRISE_WIDE"),
         (_uid(27, 5), CTR_ARGUS, "Argus Media", 2024,
           92000,  85000,  85000,  7.61, 15.00,
          ["REDUCE_SEATS"], "No additional concessions from Argus.",
-         14, "WEAK", "ACCEPTABLE", EMILY, None),
+         14, "WEAK", "ACCEPTABLE", EMILY, None, "USD",
+         "PER_DATASET", "PER_DATASET", "INTERNAL_USE_ONLY", "INTERNAL_USE_ONLY"),
+        # p128 — ICIS: MODULE_BASED / EUR — adds second data point for MODULE_BASED group
+        (_uid(27, 6), CTR_ICIS, "ICIS", 2023,
+          80000,  72000,  75000,  6.25, 16.67,
+         ["ALTERNATIVE_PRESENTED"],
+         "No additional concessions. Vendor cited editorial cost increases.",
+         25, "WEAK", "ACCEPTABLE", EMILY, None, "EUR",
+         "MODULE_BASED", "MODULE_BASED", "INTERNAL_USE_ONLY", "INTERNAL_USE_ONLY"),
+        # p128 — Kpler: TIERED / USD — sole representative of TIERED pricing model group
+        (_uid(27, 7), CTR_KPLER, "Kpler", 2025,
+         102000,  92000,  95000,  6.86, 13.64,
+         ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"],
+         "Added two additional commodity verticals at no extra cost.",
+         18, "MODERATE", "GOOD", EMILY, None, "USD",
+         "TIERED", "TIERED", "INTERNAL_USE_ONLY", "INTERNAL_USE_ONLY"),
     ]
     for (oid, ctr_id, vname, year, start, target, final, disc_ask, disc_list,
-         tactics, concessions, duration, batna, rating, conductor, pb) in rows:
+         tactics, concessions, duration, batna, rating, conductor, pb, currency,
+         pm_at_start, pm_agreed, ls_at_start, ls_agreed) in rows:
         vid = vendors[vname]
         pb_sql = f"'{pb}'" if pb else "NULL"
         conn.execute(text(f"""
@@ -2185,6 +2224,8 @@ def _seed_negotiation_outcomes(conn, vendors: dict) -> None:
                 tactics_used, vendor_concessions, duration_days,
                 batna_strength_at_start, outcome_rating,
                 conducted_by, playbook_id, currency_code,
+                pricing_model_at_start, pricing_model_agreed,
+                license_structure_at_start, license_structure_agreed,
                 created_at, updated_at
             ) VALUES (
                 '{oid}', '{T}', '{ctr_id}', CAST(:vid AS uuid), {year},
@@ -2192,48 +2233,74 @@ def _seed_negotiation_outcomes(conn, vendors: dict) -> None:
                 {disc_ask}, {disc_list},
                 :tactics, :concessions, {duration},
                 :batna, :rating,
-                '{conductor}', {pb_sql}, 'USD',
+                '{conductor}', {pb_sql}, :currency,
+                :pm_at_start, :pm_agreed,
+                :ls_at_start, :ls_agreed,
                 NOW(), NOW()
             ) ON CONFLICT DO NOTHING
         """), {"vid": vid, "tactics": tactics, "concessions": concessions,
-               "batna": batna, "rating": rating})
+               "batna": batna, "rating": rating, "currency": currency,
+               "pm_at_start": pm_at_start, "pm_agreed": pm_agreed,
+               "ls_at_start": ls_at_start, "ls_agreed": ls_agreed})
 
 
 def _seed_negotiation_events(conn) -> None:
+    # p128: rows extended with pricing_model_code and license_structure_code.
+    #
+    # Auto-inject logic (service layer 5a) behaviour reflected in seed data:
+    #   Platts events   → PER_DATASET / INTERNAL_USE_ONLY — both Platts subs share the same
+    #                     pricing model; 5a would auto-inject these on any new event created
+    #                     via API. Seeded explicitly here to show the expected final state.
+    #   Bloomberg event → NULL / NULL — CTR_BBG has two subs with DIFFERENT pricing models
+    #                     (PER_SEAT Terminal + TIERED Data License). 5a detects >1 distinct
+    #                     value and correctly leaves both fields NULL. New events via API
+    #                     will also receive NULL for this contract.
+    #   S&P Global event→ PER_SEAT / NAMED_USER — single uniform subscription; 5a would
+    #                     auto-inject. Seeded explicitly to match auto-inject output.
     rows = [
         # (eid, ctr_id, etype, edate, conductor, contact_id,
-        #  vendor_ask, our_target, agreed, disc_pct, leverage, outcome, notes, currency, linked_scenario_id)
-        (_uid(28, 1), CTR_PLATTS, "INITIAL_OFFER",      "2026-01-15",
-         EMILY, CONTACT_PLATTS_AM, 196000, 160000, None,   None,
+        #  vendor_ask, our_target, agreed, disc_pct, leverage, outcome, notes, currency,
+        #  linked_scenario_id, pricing_model_code, license_structure_code)
+        (_uid(28, 1), CTR_PLATTS, "INITIAL_OFFER",       "2026-01-15",
+         EMILY, CONTACT_PLATTS_AM, 196000, 160000, None, None,
          ["SEAT_REDUCTION"], None,
          "Platts proposed 9% uplift citing CPI. We countered with usage data showing 50% utilisation.",
-         "USD", None),
-        (_uid(28, 2), CTR_PLATTS, "COUNTER_OFFER",      "2026-02-10",
-         EMILY, CONTACT_PLATTS_AM, 192000, 165000, None,   None,
+         "USD", None,
+         "PER_DATASET", "INTERNAL_USE_ONLY"),
+        (_uid(28, 2), CTR_PLATTS, "COUNTER_OFFER",       "2026-02-10",
+         EMILY, CONTACT_PLATTS_AM, 192000, 165000, None, None,
          ["ALTERNATIVE_PRESENTED"], None,
          "Presented Argus Crude Report as direct substitute. Vendor softened but not enough.",
-         "USD", None),
+         "USD", None,
+         "PER_DATASET", "INTERNAL_USE_ONLY"),
         (_uid(28, 3), CTR_PLATTS, "INTENT_TO_NOT_RENEW", "2026-03-05",
-         DAVID, CONTACT_PLATTS_AM, None,   None,   None,   None,
+         DAVID, CONTACT_PLATTS_AM, None, None, None, None,
          ["ALTERNATIVE_PRESENTED", "VOLUME_COMMITMENT"], None,
          "Formally notified vendor of non-renewal intent pending Energy Desk validation of BBG+Argus coverage.",
-         "USD", None),
-        # Bloomberg — initial offer linked to the APPROVED renegotiation scenario
-        (_uid(28, 4), CTR_BBG,   "INITIAL_OFFER",      "2025-09-20",
-         DAVID, CONTACT_BBG_AM,   490000, 450000, None,   None,
+         "USD", None,
+         "PER_DATASET", "INTERNAL_USE_ONLY"),
+        # Bloomberg — initial offer linked to the APPROVED renegotiation scenario.
+        # CTR_BBG has PER_SEAT (Terminal) + TIERED (Data License) — two distinct pricing
+        # models. 5a does NOT auto-inject; pricing_model_code remains NULL.
+        (_uid(28, 4), CTR_BBG, "INITIAL_OFFER",          "2025-09-20",
+         DAVID, CONTACT_BBG_AM, 490000, 450000, None, None,
          ["VOLUME_COMMITMENT"], None,
          "Bloomberg proposed 4% uplift. We pre-presented usage metrics and committed to 3-year term.",
-         "USD", SCEN_BBG_RENEG),
-        # S&P Global 2024 — concluded negotiation (demonstrates FINAL_AGREEMENT event with agreed_amount)
-        (_uid(28, 5), CTR_SPG,   "FINAL_AGREEMENT",    "2024-01-10",
-         EMILY, _uid(29, 4),      290000, 265000, 265000, 8.62,
+         "USD", SCEN_BBG_RENEG,
+         None, None),
+        # S&P Global 2024 — concluded negotiation (demonstrates FINAL_AGREEMENT with agreed_amount).
+        # CTR_SPG has a single PER_SEAT subscription; 5a would auto-inject PER_SEAT/NAMED_USER.
+        (_uid(28, 5), CTR_SPG, "FINAL_AGREEMENT",        "2024-01-10",
+         EMILY, _uid(29, 4), 290000, 265000, 265000, 8.62,
          ["ALTERNATIVE_PRESENTED", "REDUCE_SEATS"], "GOOD",
          "S&P Global agreed 8.6% discount from initial ask. Added ESG module at no extra charge for Year 1.",
-         "USD", None),
+         "USD", None,
+         "PER_SEAT", "NAMED_USER"),
     ]
     for (eid, ctr_id, etype, edate, conductor, contact_id,
          vendor_ask, our_target, agreed, disc_pct,
-         leverage, outcome, notes, currency, linked_scen) in rows:
+         leverage, outcome, notes, currency, linked_scen,
+         pm_code, ls_code) in rows:
         vendor_ask_sql = str(vendor_ask) if vendor_ask is not None else "NULL"
         our_target_sql = str(our_target) if our_target is not None else "NULL"
         agreed_sql     = str(agreed)     if agreed     is not None else "NULL"
@@ -2248,6 +2315,7 @@ def _seed_negotiation_events(conn) -> None:
                 discount_achieved_pct, leverage_used,
                 outcome_assessment, notes, currency_code,
                 linked_scenario_id,
+                pricing_model_code, license_structure_code,
                 created_at, updated_at
             ) VALUES (
                 '{eid}', '{T}', '{ctr_id}', :etype, :edate,
@@ -2256,10 +2324,12 @@ def _seed_negotiation_events(conn) -> None:
                 {disc_sql}, :leverage,
                 {outcome_sql}, :notes, :currency,
                 {linked_sql},
+                :pm_code, :ls_code,
                 NOW(), NOW()
             ) ON CONFLICT DO NOTHING
         """), {"etype": etype, "edate": edate, "leverage": leverage,
-               "notes": notes, "currency": currency})
+               "notes": notes, "currency": currency,
+               "pm_code": pm_code, "ls_code": ls_code})
 
 
 def _seed_approval_chains(conn) -> None:

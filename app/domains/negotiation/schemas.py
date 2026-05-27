@@ -103,6 +103,8 @@ class NegotiationEventCreate(BaseModel):
     notes: str | None = None
     lessons_learned: str | None = None
     linked_scenario_id: UUID | None = None
+    pricing_model_code: str | None = None
+    license_structure_code: str | None = None
 
 
 class NegotiationEventUpdate(BaseModel):
@@ -119,6 +121,8 @@ class NegotiationEventUpdate(BaseModel):
     notes: str | None = None
     lessons_learned: str | None = None
     linked_scenario_id: UUID | None = None
+    pricing_model_code: str | None = None
+    license_structure_code: str | None = None
 
 
 class NegotiationEventRead(ReadBaseModel):
@@ -143,6 +147,8 @@ class NegotiationEventRead(ReadBaseModel):
     notes: str | None
     lessons_learned: str | None
     linked_scenario_id: UUID | None
+    pricing_model_code: str | None
+    license_structure_code: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -166,6 +172,10 @@ class NegotiationOutcomeCreate(BaseModel):
     outcome_rating: OutcomeAssessment
     playbook_id: UUID | None = None
     lessons_learned: str | None = None
+    pricing_model_at_start: str | None = None
+    pricing_model_agreed: str | None = None
+    license_structure_at_start: str | None = None
+    license_structure_agreed: str | None = None
 
 
 class NegotiationOutcomeRead(ReadBaseModel):
@@ -192,6 +202,10 @@ class NegotiationOutcomeRead(ReadBaseModel):
     playbook_id: UUID | None
     playbook_name: str | None
     lessons_learned: str | None
+    pricing_model_at_start: str | None
+    pricing_model_agreed: str | None
+    license_structure_at_start: str | None
+    license_structure_agreed: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -215,6 +229,8 @@ class BatnaScoreRead(ApiResponseModel):
     vendor_quadrant: str | None = None
     vendor_business_criticality: Decimal | None = None
     vendor_final_risk_score: Decimal | None = None
+    # p128: pricing model codes present on subscriptions under this contract
+    pricing_model_codes: list[str] = Field(default_factory=list)
 
 
 class LeverageTacticStat(ApiResponseModel):
@@ -249,6 +265,9 @@ class RenewalDecisionPackRead(ApiResponseModel):
     latest_outcome: NegotiationOutcomeRead | None
     batna: BatnaScoreRead | None
     recent_events: list[NegotiationEventRead]
+    # p128: distinct pricing model and license structure codes from contract subscriptions
+    subscription_pricing_models: list[str] = Field(default_factory=list)
+    subscription_license_structures: list[str] = Field(default_factory=list)
 
 
 class VendorNegotiationSummary(ApiResponseModel):
@@ -260,6 +279,8 @@ class VendorNegotiationSummary(ApiResponseModel):
     best_discount_from_ask_pct: float | None
     most_effective_tactics: list[str]
     outcomes: list[NegotiationOutcomeRead]
+    # p128: average discount achieved grouped by pricing model at start of negotiation
+    avg_discount_by_pricing_model: dict[str, float] = Field(default_factory=dict)
 
 
 # ─── Playbook Instantiation (Persisted) ──────────────────────────────────────
