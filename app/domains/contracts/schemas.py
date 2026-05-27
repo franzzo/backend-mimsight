@@ -304,6 +304,8 @@ class SubscriptionRead(ReadBaseModel):
     currency_code: str
     cost_allocation_method: CostAllocationMethod
     per_seat_cost: Decimal | None
+    # Billing cycle: denormalized read-only from parent Contract.payment_frequency
+    payment_frequency: PaymentFrequency | None = None
     start_date: date
     end_date: date
     internal_owner_id: UUID | None

@@ -102,6 +102,8 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
             "business_unit_name": cross["business_unit_name"],
             "highest_criticality": cross["highest_criticality"],
             "highest_embeddedness_label": cross["highest_embeddedness_label"],
+            # Billing cycle: sourced from parent contract, read-only on subscription
+            "payment_frequency": cross["payment_frequency"],
         }
     )
 

@@ -374,11 +374,13 @@ async def get_subscription_cross_domain_names(
                 Subscription.criticality_override,
                 platform_criticality_subq,
             ).label("highest_criticality"),
+            Contract.payment_frequency,
         )
         .select_from(Subscription)
         .join(VendorProduct, VendorProduct.product_id == Subscription.product_id)
         .join(Vendor, Vendor.vendor_id == Subscription.vendor_id)
         .join(BusinessUnit, BusinessUnit.business_unit_id == Subscription.business_unit_id)
+        .join(Contract, Contract.contract_id == Subscription.contract_id)
         .where(Subscription.subscription_id == subscription_id)
     )
     row = result.one_or_none()
@@ -389,6 +391,7 @@ async def get_subscription_cross_domain_names(
             "business_unit_name": None,
             "highest_criticality": None,
             "highest_embeddedness_label": None,
+            "payment_frequency": None,
         }
 
     # Two-tier resolution — tenant override wins, platform default is fallback.
@@ -430,6 +433,7 @@ async def get_subscription_cross_domain_names(
         "product_name": row[1],
         "business_unit_name": row[2],
         "highest_criticality": row[3],
+        "payment_frequency": row[4],
         "highest_embeddedness_label": highest_embeddedness_label,
     }
 
