@@ -1970,6 +1970,16 @@ async def get_total_subscription_cost(
     )
 
 
+async def get_ownership_history(
+    session: AsyncSession,
+    contract_id: UUID,
+    current_user: CurrentUser,
+):
+    """Return the ownership-change audit trail for a contract."""
+    await get_contract(session, contract_id)
+    return await repo.get_ownership_history(session, contract_id, current_user.tenant_id)
+
+
 async def reassign_owner(
     session: AsyncSession,
     contract_id: UUID,

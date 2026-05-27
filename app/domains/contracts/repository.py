@@ -22,7 +22,8 @@ from app.domains.contracts.models import (
     SubscriptionDependency,
     SubscriptionUserAssignment,
 )
-from app.domains.contracts.schemas import BUAllocationMatrixRead, OfficeLocationMatrixRead
+from app.domains.contracts.schemas import BUAllocationMatrixRead, ContractOwnershipHistoryEntryRead, OfficeLocationMatrixRead
+from app.domains.ingestion.models import AuditLog  # cross-domain JOIN dependency
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
 from app.domains.taxonomy.models import TaxonomyCriticality, TaxonomyRatingLevel  # cross-domain JOIN dependency
@@ -1691,3 +1692,58 @@ async def get_total_subscription_cost_normalised(
     )
     result = await session.execute(q)
     return result.scalar_one()
+
+
+async def get_ownership_history(
+    session: AsyncSession,
+    contract_id: UUID,
+    tenant_id: UUID,
+) -> list[ContractOwnershipHistoryEntryRead]:
+    """Return ownership-change events for a contract from the audit log.
+
+    Joins user_accounts twice to resolve previous_owner_id and internal_owner_id
+    (both stored as UUIDs in new_values JSONB) to display names, and once more
+    to resolve the user who performed the change (user_id on the audit log row).
+    """
+    PrevOwner = aliased(UserAccount, name="prev_owner")
+    NewOwner = aliased(UserAccount, name="new_owner")
+    ChangedBy = aliased(UserAccount, name="changed_by")
+
+    stmt = (
+        select(
+            AuditLog.created_at.label("changed_at"),
+            AuditLog.new_values.label("new_values"),
+            PrevOwner.full_name.label("previous_owner_name"),
+            NewOwner.full_name.label("new_owner_name"),
+            ChangedBy.full_name.label("changed_by_name"),
+        )
+        .select_from(AuditLog)
+        .outerjoin(
+            PrevOwner,
+            func.cast(AuditLog.new_values["previous_owner_id"].astext, UUID) == PrevOwner.user_id,
+        )
+        .outerjoin(
+            NewOwner,
+            func.cast(AuditLog.new_values["internal_owner_id"].astext, UUID) == NewOwner.user_id,
+        )
+        .outerjoin(ChangedBy, AuditLog.user_id == ChangedBy.user_id)
+        .where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.entity_type == "CONTRACT",
+            AuditLog.entity_id == contract_id,
+            AuditLog.action == "contract.owner_reassign",
+        )
+        .order_by(AuditLog.created_at.desc())
+    )
+
+    rows = (await session.execute(stmt)).all()
+    return [
+        ContractOwnershipHistoryEntryRead(
+            changed_at=row.changed_at.isoformat(),
+            previous_owner_name=row.previous_owner_name,
+            new_owner_name=row.new_owner_name,
+            reason=row.new_values.get("reason") if row.new_values else None,
+            changed_by_name=row.changed_by_name,
+        )
+        for row in rows
+    ]

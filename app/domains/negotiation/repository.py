@@ -592,6 +592,14 @@ def _make_event_join_query():
     ), Conductor
 
 
+async def delete_event(
+    session: AsyncSession, event: NegotiationEvent
+) -> None:
+    from datetime import datetime, timezone
+    event.deleted_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
 async def list_events_read(
     session: AsyncSession,
     tenant_id: UUID,
@@ -600,7 +608,11 @@ async def list_events_read(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[NegotiationEventRead], int]:
-    where = [NegotiationEvent.tenant_id == tenant_id, NegotiationEvent.contract_id == contract_id]
+    where = [
+        NegotiationEvent.tenant_id == tenant_id,
+        NegotiationEvent.contract_id == contract_id,
+        NegotiationEvent.deleted_at.is_(None),
+    ]
     count_q = select(func.count()).select_from(NegotiationEvent).where(*where)
     total = (await session.execute(count_q)).scalar_one()
     stmt, _ = _make_event_join_query()

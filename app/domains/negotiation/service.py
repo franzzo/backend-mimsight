@@ -830,6 +830,27 @@ async def create_event(
     return await repo.get_event_read(session, event.event_id, current_user.tenant_id)
 
 
+async def delete_event(
+    session: AsyncSession,
+    event_id: UUID,
+    contract_id: UUID,
+    current_user: CurrentUser,
+) -> None:
+    event = await get_event(session, event_id, current_user)
+    if event.contract_id != contract_id:
+        raise EntityNotFound("NegotiationEvent", event_id)
+    await repo.delete_event(session, event)
+    await write_audit_log(
+        session,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.user_id,
+        action="negotiation_event.delete",
+        entity_type="NEGOTIATION_EVENT",
+        entity_id=event_id,
+        old_values=model_to_dict(event),
+    )
+
+
 async def update_event(
     session: AsyncSession,
     event_id: UUID,

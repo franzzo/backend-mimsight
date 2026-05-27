@@ -33,6 +33,19 @@ Steps: repo method → `ApiResponseModel` subclass → `response_model=list[XxxR
 
 ---
 
+## HTTP Method Convention
+
+| Method | When to use |
+|---|---|
+| `PATCH` | Partial update — body is `Partial[XxxUpdate]` or a subset of fields. **Default for all update endpoints.** |
+| `PUT` | Full replacement or upsert — the entire resource is always sent (e.g. budget allocations, scoring config overrides, contact records). |
+
+**Rule:** If the Update schema is `Optional`-field-heavy or derives from `Partial`, use `PATCH`. If the operation is idempotent and replaces the whole resource, use `PUT`. When in doubt, use `PATCH`.
+
+This convention is enforced at the frontend by `openapi-fetch` — a method mismatch is a TypeScript compile error. Do not add both `PUT` and `PATCH` to the same route as a workaround.
+
+---
+
 ## Key Conventions
 
 | Convention | Rule |

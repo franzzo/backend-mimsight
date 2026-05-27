@@ -141,6 +141,15 @@ class ContractOwnerUpdate(BaseModel):
     reason: str | None = Field(None, description="Reason for reassignment (audit trail)")
 
 
+class ContractOwnershipHistoryEntryRead(ApiResponseModel):
+    """One ownership-change event reconstructed from the audit log."""
+    changed_at: str
+    previous_owner_name: str | None
+    new_owner_name: str | None
+    reason: str | None
+    changed_by_name: str | None
+
+
 class ContractOwnershipEntry(ApiResponseModel):
     """A single contract row in the ownership directory."""
     contract_id: UUID

@@ -285,7 +285,7 @@ async def create_negotiation_event(
     return event
 
 
-@contract_negotiation_router.put(
+@contract_negotiation_router.patch(
     "/negotiations/{event_id}", response_model=NegotiationEventRead
 )
 async def update_negotiation_event(
@@ -299,6 +299,21 @@ async def update_negotiation_event(
     event = await service.update_event(session, event_id, contract_id, body, current_user)
     await session.commit()
     return event
+
+
+@contract_negotiation_router.delete(
+    "/negotiations/{event_id}", response_model=MessageResponse
+)
+async def delete_negotiation_event(
+    contract_id: UUID,
+    event_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Soft-delete a negotiation event."""
+    await service.delete_event(session, event_id, contract_id, current_user)
+    await session.commit()
+    return MessageResponse(detail="Negotiation event deleted")
 
 
 @contract_negotiation_router.get(

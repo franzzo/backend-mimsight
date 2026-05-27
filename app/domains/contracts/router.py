@@ -23,6 +23,7 @@ from app.domains.contracts.schemas import (
     ContractCreate,
     ContractDetailRead,
     ContractOwnerUpdate,
+    ContractOwnershipHistoryEntryRead,
     ContractRead,
     ContractUpdate,
     CostComponentCreate,
@@ -318,6 +319,16 @@ async def delete_contract(
     await service.delete_contract(session, contract_id, current_user)
     await session.commit()
     return MessageResponse(detail="Contract deleted")
+
+
+@contract_router.get("/{contract_id}/ownership-history", response_model=list[ContractOwnershipHistoryEntryRead])
+async def get_contract_ownership_history(
+    contract_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Return the ownership-change audit trail for a contract."""
+    return await service.get_ownership_history(session, contract_id, current_user)
 
 
 @contract_router.patch("/{contract_id}/owner", response_model=ContractRead)
