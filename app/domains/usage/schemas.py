@@ -75,6 +75,8 @@ class UtilisationSummaryRead(ReadBaseModel):
     actual_users: int | None
     latest_usage_date: datetime | None
     is_stale: bool
+    pricing_model: str | None = None
+    license_structure: str | None = None
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
     embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
@@ -106,6 +108,7 @@ class UnderUtilisedRead(ReadBaseModel):
     embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
     contract_reference: str | None = None
     pricing_model: str | None = None
+    license_structure: str | None = None
     vendor_switching_difficulty: Decimal | None = None
     cancellation_friction_level: str | None = None  # LOW | MEDIUM | HIGH
 
@@ -123,6 +126,8 @@ class DormantSubscriptionRead(ReadBaseModel):
     months_dormant: int
     last_usage_date: date | None
     licensed_seats: int | None
+    pricing_model: str | None = None
+    license_structure: str | None = None
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
     embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness
@@ -142,6 +147,8 @@ class UsageDeclineAlertRead(ApiResponseModel):
     prior_usage_value: Decimal
     decline_pct: Decimal
     threshold_pct: int
+    pricing_model: str | None = None
+    license_structure: str | None = None
     delivery_method: list[str] | None = None
     product_criticality: str | None = None
     embeddedness_label: str | None = None  # HIGH | MEDIUM | LOW from tenant_subscription_embeddedness

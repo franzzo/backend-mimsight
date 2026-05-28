@@ -102,16 +102,22 @@ async def _resolve_vendor_name(
 
 
 def determine_utilisation_method(subscription: Subscription) -> UtilisationMethod:
-    """R-USG-01: Auto-select utilisation method.
+    pricing_model = subscription.pricing_model
+    license_structure = subscription.license_structure
 
-    - If subscription has licensed_seats -> SEAT_BASED
-    - Else by usage_type: LOGIN_COUNT -> LOGIN_FREQUENCY, API_CALLS -> API_VOLUME
-    - Else QUALITATIVE
-    """
-    if subscription.licensed_seats and subscription.licensed_seats > 0:
+    if pricing_model in ("PER_API_CALL", "USAGE_BASED", "TIERED"):
+        return UtilisationMethod.API_VOLUME
+    if (
+        pricing_model in ("PER_SEAT", "MODULE_BASED")
+        and license_structure in ("NAMED_USER", "CONCURRENT_USER")
+        and subscription.licensed_seats
+        and subscription.licensed_seats > 0
+    ):
         return UtilisationMethod.SEAT_BASED
-    # Fallback: cannot determine from subscription alone; caller should
-    # use usage_type to refine (see compute_utilisation_pct).
+    if license_structure == "ENTERPRISE_WIDE":
+        return UtilisationMethod.QUALITATIVE
+    if license_structure == "MACHINE_READABLE_LICENSE":
+        return UtilisationMethod.API_VOLUME
     return UtilisationMethod.QUALITATIVE
 
 
@@ -130,19 +136,18 @@ def compute_utilisation_pct(
     capacity: Decimal | None,
     subscription: Subscription,
 ) -> Decimal | None:
-    """R-USG-01: Compute utilisation_pct = (usage_value / capacity) * 100.
-
-    If no explicit licensed_capacity, try subscription.licensed_seats as fallback.
-    Returns None if no capacity reference is available.
-    """
     effective_capacity = capacity
     if effective_capacity is None or effective_capacity <= 0:
-        if subscription.licensed_seats and subscription.licensed_seats > 0:
+        if (
+            subscription.pricing_model in ("PER_SEAT", "MODULE_BASED")
+            and subscription.license_structure in ("NAMED_USER", "CONCURRENT_USER")
+            and subscription.licensed_seats
+            and subscription.licensed_seats > 0
+        ):
             effective_capacity = Decimal(subscription.licensed_seats)
     if effective_capacity is None or effective_capacity <= 0:
         return None
     pct = (usage_value / effective_capacity) * Decimal("100")
-    # Cap at 999.99 to fit Numeric(5,2)
     return min(pct, Decimal("999.99")).quantize(Decimal("0.01"))
 
 
@@ -359,6 +364,8 @@ async def get_utilisation_summary(
                 actual_users=sub.actual_users,
                 latest_usage_date=latest_date,
                 is_stale=is_stale,
+                pricing_model=sub.pricing_model,
+                license_structure=sub.license_structure,
                 delivery_method=delivery_method,
                 product_criticality=criticality,
                 embeddedness_label=embeddedness_label,
@@ -411,9 +418,12 @@ async def get_under_utilised(
     for sub, usage in rows:
         utilisation_pct = usage.utilisation_pct or Decimal("0")
         normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
-        waste_cost = normalised_cost * (
-            Decimal("1") - utilisation_pct / Decimal("100")
-        )
+        if sub.pricing_model == "USAGE_BASED":
+            waste_cost = Decimal("0")
+        else:
+            waste_cost = normalised_cost * (
+                Decimal("1") - utilisation_pct / Decimal("100")
+            )
         waste_cost = waste_cost.quantize(Decimal("0.01"))
 
         _un = under_sub_names.get(sub.subscription_id, {})
@@ -461,7 +471,8 @@ async def get_under_utilised(
                 product_criticality=criticality,
                 embeddedness_label=embeddedness_label,
                 contract_reference=sub.contract.contract_reference if sub.contract else None,
-                pricing_model=None,
+                pricing_model=sub.pricing_model,
+                license_structure=sub.license_structure,
                 vendor_switching_difficulty=vendor_switching_difficulty,
                 cancellation_friction_level=cancellation_friction_level,
             )
@@ -534,6 +545,7 @@ async def get_dormant_subscriptions(
         embeddedness_label = embed.embeddedness_label if embed else None
 
         normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
+        waste_cost = Decimal("0") if sub.pricing_model == "USAGE_BASED" else normalised_cost
         results.append(
             DormantSubscriptionRead(
                 subscription_id=sub.subscription_id,
@@ -541,10 +553,12 @@ async def get_dormant_subscriptions(
                 vendor_name=vendor_name,
                 business_unit_name=bu_name,
                 annual_cost=normalised_cost,
-                waste_cost=normalised_cost,  # 100% waste for dormant subscriptions
+                waste_cost=waste_cost,
                 months_dormant=months_dormant,
                 last_usage_date=last_usage_date,
                 licensed_seats=sub.licensed_seats,
+                pricing_model=sub.pricing_model,
+                license_structure=sub.license_structure,
                 delivery_method=delivery_method,
                 product_criticality=criticality,
                 embeddedness_label=embeddedness_label,
@@ -590,6 +604,9 @@ async def get_usage_decline_alerts(
         # Fetch subscription for product context
         subscription = await contract_repo.get_subscription_by_id(session, sub_id)
         if not subscription:
+            continue
+
+        if subscription.pricing_model == "USAGE_BASED":
             continue
 
         # Tier 1a: tighter threshold for CRITICAL products
@@ -642,6 +659,8 @@ async def get_usage_decline_alerts(
                     prior_usage_value=prior_record.usage_value,
                     decline_pct=decline_pct,
                     threshold_pct=threshold_pct,
+                    pricing_model=subscription.pricing_model,
+                    license_structure=subscription.license_structure,
                     delivery_method=delivery_method,
                     product_criticality=criticality,
                     embeddedness_label=embeddedness_label,
@@ -717,9 +736,12 @@ async def _compute_raw_kpis(
         _fx(sub.annual_cost, sub.currency_code)
         * (Decimal("1") - (usage.utilisation_pct or Decimal("0")) / Decimal("100"))
         for sub, usage in under_rows
+        if sub.pricing_model != "USAGE_BASED"
     )
     dormant_waste = sum(
-        _fx(sub.annual_cost, sub.currency_code) for sub in dormant_subs
+        _fx(sub.annual_cost, sub.currency_code)
+        for sub in dormant_subs
+        if sub.pricing_model != "USAGE_BASED"
     )
     total_waste = (under_waste + dormant_waste).quantize(Decimal("0.01"))
 
@@ -841,13 +863,22 @@ async def generate_insights(
             seats_text = f"Only {top.actual_users} of {top.licensed_seats} licensed seats are active."
         else:
             seats_text = f"Usage is at {top.utilisation_pct:.0f}% of licensed capacity."
+        pm = top.pricing_model
+        if pm in ("PER_SEAT", "MODULE_BASED"):
+            action_text = "Consider reducing seat count at next renewal"
+        elif pm == "TIERED":
+            action_text = "Consider negotiating a lower tier"
+        elif pm in ("PER_DATASET", "DATA_FEED_LICENSING"):
+            action_text = "Consider reducing dataset entitlements"
+        else:
+            action_text = "Consider renegotiating contract scope"
         insights.append(
             UsageInsightCard(
                 insight_type="under_utilised_opportunity",
                 severity="warning",
                 title=f"{top.product_name} at {top.utilisation_pct:.0f}%",
                 body=(
-                    f"{seats_text} Consider reducing seat count at next renewal "
+                    f"{seats_text} {action_text} "
                     f"to save ~{_fmt_currency(top.waste_cost, currency)}."
                 ),
                 action_label="View seat breakdown",
