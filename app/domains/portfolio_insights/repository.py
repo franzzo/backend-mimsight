@@ -796,6 +796,28 @@ async def get_vendor_risk_score_by_vendor(
     return result.scalar_one_or_none()
 
 
+async def get_vendor_risk_scores_batch(
+    session: AsyncSession,
+    tenant_id: UUID,
+    vendor_ids: list[UUID],
+) -> dict[UUID, VendorRiskScore]:
+    """Return vendor risk scores keyed by vendor_id for a batch of vendors.
+
+    Single query; never N+1. Vendors with no computed score are absent from
+    the returned dict (callers should .get(vendor_id) with a None default).
+    """
+    if not vendor_ids:
+        return {}
+    result = await session.execute(
+        select(VendorRiskScore).where(
+            VendorRiskScore.tenant_id == tenant_id,
+            VendorRiskScore.vendor_id.in_(vendor_ids),
+            VendorRiskScore.deleted_at.is_(None),
+        )
+    )
+    return {row.vendor_id: row for row in result.scalars().all()}
+
+
 async def get_bu_ids_for_office_location(
     session: AsyncSession,
     tenant_id: UUID,

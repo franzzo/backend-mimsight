@@ -249,12 +249,15 @@ class DashboardFilters(BaseModel):
     renewal_year: int | None = None
     quarter: str | None = None   # "Q1" | "Q2" | "Q3" | "Q4"
     search: str | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
     @property
     def has_filters(self) -> bool:
         return any(v is not None for v in (
             self.business_unit_id, self.vendor_id, self.market_sector,
             self.office_location, self.renewal_year, self.quarter, self.search,
+            self.pricing_model, self.license_structure,
         ))
 
 

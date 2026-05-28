@@ -22,6 +22,7 @@ logger = get_logger(__name__)
 from app.core.security import CurrentUser
 from app.domains.renewals import repository as repo
 from app.domains.renewals.models import RenewalMilestone
+from app.domains.renewals.repository import SPECIALTY_LICENSE_STRUCTURES
 from app.domains.renewals.schemas import (
     CalendarContractRead,
     ComputeResponse,
@@ -476,12 +477,16 @@ _SD_MEDIUM    = Decimal("25")
 
 
 def _compute_alternative_score(
-    alt_count: int, switching_difficulty_score: Decimal | None = None
+    alt_count: int,
+    switching_difficulty_score: Decimal | None = None,
+    has_specialty_license: bool = False,
 ) -> float:
     """Score based on alternative product availability: fewer alts = higher risk.
 
     When switching_difficulty_score (0–100) is provided from vendor_risk_scores,
     the base score is raised for high-difficulty vendors (harder to replace = higher risk).
+    When has_specialty_license is True, an additional +25 boost applies (stacks with the
+    switching difficulty boost, capped at 100).
     """
     if alt_count == 0:
         base = 100.0
@@ -499,6 +504,9 @@ def _compute_alternative_score(
             base = min(base + 15.0, 100.0)
         elif switching_difficulty_score >= _SD_MEDIUM:
             base = min(base + 5.0, 100.0)
+
+    if has_specialty_license:
+        base = min(base + 25.0, 100.0)
 
     return base
 
@@ -540,6 +548,8 @@ async def compute_risk_scores(
         search=_f.search,
         renewal_year=_f.renewal_year,
         quarter=_f.quarter,
+        pricing_model=_f.pricing_model,
+        license_structure=_f.license_structure,
     )
     if not contracts:
         return [], 0
@@ -560,14 +570,20 @@ async def compute_risk_scores(
     today = date.today()
     results: list[RiskScoreRead] = []
 
-    # Batch-load product labels and negotiation readiness data to avoid N+1
+    # Batch-load all per-contract/per-vendor data to avoid N+1
     from app.domains.negotiation import repository as neg_repo
     from app.domains.negotiation import service as neg_service
+    from app.domains.portfolio_insights import repository as pi_repo
     contract_ids = [c.contract_id for c in contracts]
+    vendor_ids = [c.vendor_id for c in contracts]
 
     product_labels = await repo.get_product_labels_batch(session, contract_ids)
+    pricing_and_license = await repo.get_pricing_and_license_by_contracts_batch(session, contract_ids)
     neg_event_counts = await neg_repo.count_events_for_contracts_batch(
         session, current_user.tenant_id, contract_ids
+    )
+    vendor_risk_map = await pi_repo.get_vendor_risk_scores_batch(
+        session, current_user.tenant_id, vendor_ids
     )
     # Compute BATNA strength per contract (lightweight — catch errors to avoid breaking risk scores)
     # TODO: Refactor compute_batna_score to accept a batch of contract_ids
@@ -585,19 +601,21 @@ async def compute_risk_scores(
         total_users = await repo.get_total_users_for_contract(
             session, contract.contract_id
         )
-        alt_count = await repo.count_alternative_products(
+        contract_lic_structs = await repo.get_license_structures_for_contract(
             session, contract.contract_id
         )
+        alt_count, has_specialty_license = await repo.count_alternative_products(
+            session, contract.contract_id, contract_lic_structs
+        )
+        pl_data = pricing_and_license.get(contract.contract_id, {
+            "pricing_models": [], "license_structures": [], "has_specialty_license": False,
+        })
 
         # Fetch vendor procurement intel via cross-domain service API
         procurement_intel = await vendor_service.get_vendor_procurement_intel(
             session, contract.vendor_id
         )
-        # Fetch vendor risk score (Phase 4) — read-only, null-safe
-        from app.domains.portfolio_insights import repository as pi_repo
-        vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
-            session, current_user.tenant_id, contract.vendor_id
-        )
+        vendor_risk = vendor_risk_map.get(contract.vendor_id)
         switching_difficulty_score = vendor_risk.switching_difficulty if vendor_risk else None
 
         value_score = _compute_value_score(contract.annual_contract_value, max_value)
@@ -606,12 +624,14 @@ async def compute_risk_scores(
             contract.auto_renewal, contract.notice_deadline_date
         )
         dependency_score = _compute_dependency_score(total_users)
-        alternative_score = _compute_alternative_score(alt_count, switching_difficulty_score)
+        alternative_score = _compute_alternative_score(
+            alt_count, switching_difficulty_score, has_specialty_license
+        )
 
         # R-REN-03 enhancement: if contract's historical escalation exceeds
         # vendor's known uplift band, boost urgency score
         if procurement_intel and procurement_intel.typical_annual_uplift_high is not None:
-            _, avg_escalation_pct, _ = await repo.get_escalation_data_for_contract(
+            _, avg_escalation_pct, _, _ = await repo.get_escalation_data_for_contract(
                 session, contract.contract_id
             )
             if (
@@ -683,11 +703,21 @@ async def compute_risk_scores(
                 vendor_final_risk_score=vendor_risk.final_score if vendor_risk else None,
                 vendor_switching_difficulty=vendor_risk.switching_difficulty if vendor_risk else None,
                 no_easy_exit=(
-                    vendor_risk is not None
-                    and vendor_risk.switching_difficulty_max >= Decimal("75")
-                    and contract.auto_renewal
-                    and days_remaining <= 60
+                    (
+                        vendor_risk is not None
+                        and vendor_risk.switching_difficulty_max >= Decimal("75")
+                        and contract.auto_renewal
+                        and days_remaining <= 60
+                    )
+                    or (
+                        has_specialty_license
+                        and contract.auto_renewal
+                        and days_remaining <= 60
+                    )
                 ),
+                pricing_models=pl_data["pricing_models"],
+                license_structures=pl_data["license_structures"],
+                has_specialty_license=has_specialty_license,
             )
         )
 
@@ -735,6 +765,15 @@ async def get_calendar_contracts(
 
     max_value = await repo.get_max_contract_value(session)
     today = date.today()
+    from app.domains.portfolio_insights import repository as pi_repo
+    cal_contract_ids = [c.contract_id for c in contracts]
+    cal_vendor_ids = [c.vendor_id for c in contracts]
+    cal_pricing_and_license = await repo.get_pricing_and_license_by_contracts_batch(
+        session, cal_contract_ids
+    )
+    cal_vendor_risk_map = await pi_repo.get_vendor_risk_scores_batch(
+        session, current_user.tenant_id, cal_vendor_ids
+    )
     results: list[CalendarContractRead] = []
 
     for contract in contracts:
@@ -745,20 +784,30 @@ async def get_calendar_contracts(
         sub_count = await repo.get_subscription_count_for_contract(
             session, contract.contract_id
         )
-        alt_count = await repo.count_alternative_products(
+        cal_lic_structs = await repo.get_license_structures_for_contract(
             session, contract.contract_id
         )
+        alt_count, cal_has_specialty = await repo.count_alternative_products(
+            session, contract.contract_id, cal_lic_structs
+        )
+        cal_pl_data = cal_pricing_and_license.get(contract.contract_id, {
+            "pricing_models": [], "license_structures": [], "has_specialty_license": False,
+        })
         procurement_intel = await vendor_service.get_vendor_procurement_intel(
             session, contract.vendor_id
         )
+        cal_vendor_risk = cal_vendor_risk_map.get(contract.vendor_id)
+        cal_switching_difficulty = cal_vendor_risk.switching_difficulty if cal_vendor_risk else None
         value_score = _compute_value_score(contract.annual_contract_value, max_value)
         urgency_score = _compute_urgency_score(days_remaining)
         notice_score = _compute_notice_score(contract.auto_renewal, contract.notice_deadline_date)
         dependency_score = _compute_dependency_score(total_users)
-        alternative_score = _compute_alternative_score(alt_count)
+        alternative_score = _compute_alternative_score(
+            alt_count, cal_switching_difficulty, cal_has_specialty
+        )
 
         if procurement_intel and procurement_intel.typical_annual_uplift_high is not None:
-            _, avg_escalation_pct, _ = await repo.get_escalation_data_for_contract(
+            _, avg_escalation_pct, _, _ = await repo.get_escalation_data_for_contract(
                 session, contract.contract_id
             )
             if avg_escalation_pct is not None and avg_escalation_pct > procurement_intel.typical_annual_uplift_high:
@@ -792,6 +841,8 @@ async def get_calendar_contracts(
                 total_subscriptions=sub_count,
                 total_users=total_users,
                 risk_level=_classify_risk(composite),
+                pricing_models=cal_pl_data["pricing_models"],
+                license_structures=cal_pl_data["license_structures"],
             )
         )
 
@@ -813,6 +864,10 @@ async def get_upcoming_contracts(
         session, days=days, limit=limit, offset=offset,
     )
     today = date.today()
+    upcoming_contract_ids = [c.contract_id for c in contracts]
+    upcoming_pricing_and_license = await repo.get_pricing_and_license_by_contracts_batch(
+        session, upcoming_contract_ids
+    )
     results: list[UpcomingContractRead] = []
 
     for contract in contracts:
@@ -824,6 +879,9 @@ async def get_upcoming_contracts(
         )
         vi = await vendor_service.get_vendor_identity(session, contract.vendor_id)
         vendor_name = vi.vendor_name if vi else "Unknown"
+        upl_data = upcoming_pricing_and_license.get(contract.contract_id, {
+            "pricing_models": [], "license_structures": [], "has_specialty_license": False,
+        })
 
         results.append(
             UpcomingContractRead(
@@ -842,6 +900,8 @@ async def get_upcoming_contracts(
                 internal_owner_id=contract.internal_owner_id,
                 total_subscriptions=sub_count,
                 total_users=total_users,
+                pricing_models=upl_data["pricing_models"],
+                license_structures=upl_data["license_structures"],
             )
         )
 
@@ -881,7 +941,7 @@ async def get_escalation_tracking(
     results: list[EscalationTrackingRead] = []
 
     for contract in contracts:
-        renewal_count, avg_pct, max_pct = await repo.get_escalation_data_for_contract(
+        renewal_count, avg_pct, max_pct, dominant_pricing_model = await repo.get_escalation_data_for_contract(
             session, contract.contract_id
         )
         vi = await vendor_service.get_vendor_identity(session, contract.vendor_id)
@@ -900,6 +960,7 @@ async def get_escalation_tracking(
                 avg_escalation_pct=avg_pct,
                 max_escalation_pct=max_pct,
                 escalation_flag=_classify_escalation(avg_pct),
+                pricing_model=dominant_pricing_model,
             )
         )
 

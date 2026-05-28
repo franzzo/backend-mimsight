@@ -27,6 +27,13 @@ MILESTONE_SORT_COLUMNS = {
     "created_at": RenewalMilestone.created_at,
 }
 
+# Defined once here; imported into service.py. Never scatter this literal set.
+SPECIALTY_LICENSE_STRUCTURES: frozenset[str] = frozenset({
+    "REDISTRIBUTION_LICENSE",
+    "MACHINE_READABLE_LICENSE",
+    "BENCHMARK_LICENSE",
+})
+
 
 # ─── Milestone CRUD ─────────────────────────────────────────────────────────
 
@@ -265,6 +272,8 @@ async def get_contracts_expiring_within(
     search: str | None = None,
     renewal_year: int | None = None,
     quarter: str | None = None,
+    pricing_model: str | None = None,
+    license_structure: str | None = None,
 ) -> tuple[list[Contract], int]:
     """Paginated list of contracts expiring within N days.
 
@@ -332,6 +341,30 @@ async def get_contracts_expiring_within(
         q_int = _QUARTER_TO_INT[quarter]
         base = base.where(func.extract("quarter", Contract.contract_end_date) == q_int)
         count_q = count_q.where(func.extract("quarter", Contract.contract_end_date) == q_int)
+
+    # pricing_model — contract must have a subscription with this pricing_model
+    if pricing_model is not None:
+        pm_exists = exists(
+            select(Subscription.subscription_id).where(
+                Subscription.contract_id == Contract.contract_id,
+                Subscription.pricing_model == pricing_model,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        base = base.where(pm_exists)
+        count_q = count_q.where(pm_exists)
+
+    # license_structure — contract must have a subscription with this license_structure
+    if license_structure is not None:
+        ls_exists = exists(
+            select(Subscription.subscription_id).where(
+                Subscription.contract_id == Contract.contract_id,
+                Subscription.license_structure == license_structure,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        base = base.where(ls_exists)
+        count_q = count_q.where(ls_exists)
 
     total = (await session.execute(count_q)).scalar_one()
     result = await session.execute(
@@ -401,13 +434,40 @@ async def get_subscription_count_for_contract(
     return result.scalar_one()
 
 
-async def count_alternative_products(
+async def get_license_structures_for_contract(
     session: AsyncSession, contract_id: UUID
-) -> int:
+) -> list[str]:
+    """Return distinct non-null license_structure values for a contract's active subscriptions."""
+    result = await session.execute(
+        select(Subscription.license_structure)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+            Subscription.license_structure.isnot(None),
+        )
+        .distinct()
+    )
+    return [row[0] for row in result.all()]
+
+
+async def count_alternative_products(
+    session: AsyncSession,
+    contract_id: UUID,
+    license_structures: list[str] | None = None,
+) -> tuple[int, bool]:
     """Count distinct vendor products in the same category as the contract's products,
     excluding the contract's own vendor.
+
+    When any value in license_structures is a specialty license, narrows the count to
+    competing products that also carry a specialty license_structure.
+    Returns (count, has_specialty_license).
     """
-    # Get the vendor_id and product categories for this contract
+    has_specialty = bool(
+        license_structures
+        and SPECIALTY_LICENSE_STRUCTURES.intersection(license_structures)
+    )
+
     sub_q = (
         select(Subscription.product_id)
         .where(
@@ -428,15 +488,21 @@ async def count_alternative_products(
         Contract.contract_id == contract_id,
     )
 
-    result = await session.execute(
-        select(func.count(VendorProduct.product_id.distinct())).where(
-            VendorProduct.product_category.in_(cat_q),
-            VendorProduct.vendor_id != vendor_q.scalar_subquery(),
-            VendorProduct.deleted_at.is_(None),
-            VendorProduct.is_active.is_(True),
+    where_clauses = [
+        VendorProduct.product_category.in_(cat_q),
+        VendorProduct.vendor_id != vendor_q.scalar_subquery(),
+        VendorProduct.deleted_at.is_(None),
+        VendorProduct.is_active.is_(True),
+    ]
+    if has_specialty:
+        where_clauses.append(
+            VendorProduct.license_structure.in_(list(SPECIALTY_LICENSE_STRUCTURES))
         )
+
+    result = await session.execute(
+        select(func.count(VendorProduct.product_id.distinct())).where(*where_clauses)
     )
-    return result.scalar_one()
+    return result.scalar_one(), has_specialty
 
 
 async def get_max_discount_for_contract(
@@ -465,12 +531,13 @@ async def get_max_discount_for_contract(
 
 async def get_escalation_data_for_contract(
     session: AsyncSession, contract_id: UUID
-) -> tuple[int, Decimal | None, Decimal | None]:
-    """Return (renewal_count, avg_escalation_pct, max_escalation_pct) for a contract.
+) -> tuple[int, Decimal | None, Decimal | None, str | None]:
+    """Return (renewal_count, avg_escalation_pct, max_escalation_pct, dominant_pricing_model).
 
     Considers cost history entries with change_reason IN (RENEWAL, ESCALATION).
+    dominant_pricing_model uses Postgres mode() WITHIN GROUP — None when all rows have NULL
+    pricing_model.
     """
-    # Get subscription IDs under this contract
     sub_ids_q = (
         select(Subscription.subscription_id)
         .where(
@@ -484,6 +551,7 @@ async def get_escalation_data_for_contract(
             func.count(SubscriptionCostHistory.cost_history_id),
             func.avg(SubscriptionCostHistory.change_percentage),
             func.max(SubscriptionCostHistory.change_percentage),
+            func.mode().within_group(SubscriptionCostHistory.pricing_model.asc()),
         ).where(
             SubscriptionCostHistory.subscription_id.in_(sub_ids_q),
             SubscriptionCostHistory.change_reason.in_(
@@ -496,7 +564,8 @@ async def get_escalation_data_for_contract(
     count = row[0] or 0
     avg_pct = Decimal(str(round(row[1], 2))) if row[1] is not None else None
     max_pct = Decimal(str(round(row[2], 2))) if row[2] is not None else None
-    return count, avg_pct, max_pct
+    dominant_pricing_model: str | None = row[3]
+    return count, avg_pct, max_pct, dominant_pricing_model
 
 
 # ─── Product label queries ───────────────────────────────────────────────────
@@ -536,3 +605,48 @@ async def get_product_labels_batch(
         cid: " · ".join(names) if names else None
         for cid, names in grouped.items()
     }
+
+
+async def get_pricing_and_license_by_contracts_batch(
+    session: AsyncSession, contract_ids: list[UUID]
+) -> dict[UUID, dict]:
+    """Batch-fetch distinct pricing_model and license_structure values per contract.
+
+    Returns dict[contract_id, {"pricing_models": list[str], "license_structures": list[str],
+    "has_specialty_license": bool}]. Contracts with no active subscriptions get empty lists.
+    Single query; never N+1.
+    """
+    if not contract_ids:
+        return {}
+
+    rows = await session.execute(
+        select(
+            Subscription.contract_id,
+            Subscription.pricing_model,
+            Subscription.license_structure,
+        )
+        .where(
+            Subscription.contract_id.in_(contract_ids),
+            Subscription.deleted_at.is_(None),
+            Subscription.subscription_status.in_(["ACTIVE", "PENDING_RENEWAL"]),
+        )
+    )
+
+    grouped: dict[UUID, tuple[set[str], set[str]]] = {}
+    for contract_id, pricing_model, license_structure in rows:
+        if contract_id not in grouped:
+            grouped[contract_id] = (set(), set())
+        if pricing_model is not None:
+            grouped[contract_id][0].add(pricing_model)
+        if license_structure is not None:
+            grouped[contract_id][1].add(license_structure)
+
+    result: dict[UUID, dict] = {}
+    for cid in contract_ids:
+        pm_set, ls_set = grouped.get(cid, (set(), set()))
+        result[cid] = {
+            "pricing_models": sorted(pm_set),
+            "license_structures": sorted(ls_set),
+            "has_specialty_license": bool(SPECIALTY_LICENSE_STRUCTURES.intersection(ls_set)),
+        }
+    return result

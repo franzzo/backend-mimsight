@@ -151,7 +151,22 @@ class RiskScoreRead(ReadBaseModel):
     )
     no_easy_exit: bool = Field(
         False,
-        description="True when switching_difficulty ≥ 75 AND auto-renewal active AND notice/expiry ≤ 60 days",
+        description=(
+            "True when (switching_difficulty_max ≥ 75 OR specialty license structure) "
+            "AND auto-renewal active AND notice/expiry ≤ 60 days. "
+            "Specialty licenses: REDISTRIBUTION_LICENSE, MACHINE_READABLE_LICENSE, BENCHMARK_LICENSE."
+        ),
+    )
+
+    # Taxonomy context — subscription-level aggregates for this contract
+    pricing_models: list[str] = Field(
+        default_factory=list, description="Distinct subscription-level pricing model values"
+    )
+    license_structures: list[str] = Field(
+        default_factory=list, description="Distinct subscription-level license structure values"
+    )
+    has_specialty_license: bool = Field(
+        False, description="True when any subscription license structure is a specialty license"
     )
 
 
@@ -174,6 +189,8 @@ class UpcomingContractRead(ReadBaseModel):
     internal_owner_id: UUID | None
     total_subscriptions: int
     total_users: int
+    pricing_models: list[str] = Field(default_factory=list)
+    license_structures: list[str] = Field(default_factory=list)
 
 
 # ─── Calendar Contracts ─────────────────────────────────────────────────────
@@ -195,6 +212,8 @@ class CalendarContractRead(ReadBaseModel):
     total_subscriptions: int
     total_users: int
     risk_level: RenewalRiskLevel
+    pricing_models: list[str] = Field(default_factory=list)
+    license_structures: list[str] = Field(default_factory=list)
 
 
 # ─── Escalation Tracking ────────────────────────────────────────────────────
@@ -212,6 +231,7 @@ class EscalationTrackingRead(ReadBaseModel):
     avg_escalation_pct: Decimal | None
     max_escalation_pct: Decimal | None
     escalation_flag: EscalationFlag
+    pricing_model: str | None = None
 
 
 # ─── Compute Response ───────────────────────────────────────────────────────

@@ -134,6 +134,8 @@ async def get_risk_scores(
     search: str | None = Query(default=None),
     renewal_year: int | None = Query(default=None, ge=2000, le=2100),
     quarter: str | None = Query(default=None, pattern="^Q[1-4]$"),
+    pricing_model: str | None = Query(default=None),
+    license_structure: str | None = Query(default=None),
 ):
     """Compute and return renewal risk scores for approaching contracts.
 
@@ -142,7 +144,8 @@ async def get_risk_scores(
     alternative availability (15%).
 
     All dashboard filter params are supported: vendor_id, business_unit_id,
-    market_sector, office_location, search, renewal_year, quarter.
+    market_sector, office_location, search, renewal_year, quarter,
+    pricing_model, license_structure.
     """
     filters = DashboardFilters(
         vendor_id=vendor_id,
@@ -152,6 +155,8 @@ async def get_risk_scores(
         search=search,
         renewal_year=renewal_year,
         quarter=quarter,
+        pricing_model=pricing_model,
+        license_structure=license_structure,
     )
     items, total = await service.compute_risk_scores(
         session, current_user,
