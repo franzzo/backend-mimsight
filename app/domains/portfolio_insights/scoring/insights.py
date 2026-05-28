@@ -81,6 +81,8 @@ class RenewalSnapshot:
     notice_deadline_days: int | None
     criticality_value: Decimal
     annual_cost: Decimal
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 @dataclass
@@ -92,6 +94,8 @@ class UtilisationSnapshot:
     licensed_seats: int | None
     active_seats: int | None
     annual_cost: Decimal
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 @dataclass
@@ -112,6 +116,8 @@ class BenchmarkSnapshot:
     product_id: UUID
     benchmark_delta_pct: Decimal | None
     discount_vs_typical_pct: Decimal | None
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 # ─── Context ──────────────────────────────────────────────────────────────────
@@ -1296,6 +1302,172 @@ class CrossSegmentOverlapSprawlRule:
         )]
 
 
+# ─── LICENSE_RISK and PRICING_MODEL rules (Fix 2) ─────────────────────────────
+
+class LicenseRiskRedistributionAutoRenewRule:
+    """Fires when a redistribution/machine-readable license is on auto-renewal within notice window.
+
+    These license types create downstream API/system dependencies; auto-renewal without
+    legal review locks in redistribution rights and downstream usage commitments.
+    """
+    code = "LICENSE_RISK_REDISTRIBUTION_AUTO_RENEW"
+    insight_type = "LICENSE_RISK"
+
+    _RISK_LICENSE_TYPES = frozenset({"REDISTRIBUTION_LICENSE", "MACHINE_READABLE_LICENSE"})
+
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        results = []
+        for r in ctx.renewals:
+            if r.license_structure not in self._RISK_LICENSE_TYPES:
+                continue
+            if not r.auto_renewal:
+                continue
+            if r.notice_deadline_days is None:
+                continue
+            if r.notice_deadline_days > params.license_risk_notice_days:
+                continue
+            if r.notice_deadline_days <= 0:
+                confidence = min(
+                    Decimal("100"),
+                    Decimal("65") + Decimal(str(abs(r.notice_deadline_days))),
+                )
+            else:
+                confidence = Decimal("55")
+            if confidence < _MIN_CONFIDENCE:
+                continue
+            results.append(RulePrimitiveResult(
+                rule_code=self.code,
+                severity=_severity(confidence),
+                confidence=confidence,
+                vendor_ids=[r.vendor_id],
+                subscription_ids=[r.subscription_id],
+                metric_json={
+                    "license_structure": r.license_structure,
+                    "notice_deadline_days": r.notice_deadline_days,
+                    "annual_cost": float(r.annual_cost),
+                },
+                message=(
+                    f"{_action_verb(confidence)}: {r.vendor_name} has a "
+                    f"{r.license_structure} subscription on auto-renewal — "
+                    f"downstream usage obligations will lock in without legal review "
+                    f"(notice window: {r.notice_deadline_days} days)"
+                ),
+                suggested_action=(
+                    "Engage legal before the notice deadline to review redistribution/"
+                    "machine-readable terms before auto-renewal commits downstream usage"
+                ),
+            ))
+        return results
+
+
+class PricingModelTieredSeatOvercommitRule:
+    """Fires when a TIERED+NAMED_USER or TIERED+CONCURRENT_USER sub is underutilised.
+
+    Tiered pricing means the cost per unused capacity unit is higher than flat pricing —
+    the organisation has committed to a tier it doesn't consume.
+    """
+    code = "PRICING_MODEL_TIERED_SEAT_OVERCOMMIT"
+    insight_type = "USAGE"
+
+    _SEAT_LICENSE_TYPES = frozenset({"NAMED_USER", "CONCURRENT_USER"})
+
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        threshold = params.tiered_overcommit_util_threshold
+        results = []
+        for u in ctx.utilisation:
+            if u.pricing_model != "TIERED":
+                continue
+            if u.license_structure not in self._SEAT_LICENSE_TYPES:
+                continue
+            if u.avg_utilisation_pct is None:
+                continue
+            if u.avg_utilisation_pct >= threshold:
+                continue
+            confidence = min(
+                Decimal("100"),
+                (threshold - u.avg_utilisation_pct) * Decimal("2"),
+            )
+            if confidence < _MIN_CONFIDENCE:
+                continue
+            results.append(RulePrimitiveResult(
+                rule_code=self.code,
+                severity=_severity(confidence),
+                confidence=confidence,
+                vendor_ids=[u.vendor_id],
+                subscription_ids=[u.subscription_id],
+                metric_json={
+                    "pricing_model": u.pricing_model,
+                    "license_structure": u.license_structure,
+                    "avg_utilisation_pct": float(u.avg_utilisation_pct),
+                    "annual_cost": float(u.annual_cost),
+                },
+                message=(
+                    f"{_action_verb(confidence)}: {u.vendor_name} is "
+                    f"{u.avg_utilisation_pct:.0f}% utilised on a TIERED pricing model "
+                    f"({u.license_structure}) — unused tier capacity costs more per unit "
+                    f"than flat pricing"
+                ),
+                suggested_action=(
+                    "Review tier commitment and right-size at next renewal to recover "
+                    "unused tier cost"
+                ),
+            ))
+        return results
+
+
+class LicenseRiskBenchmarkNoPricingDataRule:
+    """Fires when a BENCHMARK_LICENSING product has no benchmark aggregate data.
+
+    Benchmark-licensed products are priced by an accreditation body (e.g. IOSCO-accredited PRA).
+    Without benchmark aggregate data the pricing factor defaults to neutral 50 —
+    no negotiation leverage can be assessed.
+    """
+    code = "LICENSE_RISK_BENCHMARK_NO_PRICING_DATA"
+    insight_type = "LICENSE_RISK"
+
+    def evaluate(
+        self,
+        ctx: TenantAnalyticsContext,
+        params: "InsightRuleParams",
+    ) -> list[RulePrimitiveResult]:
+        results = []
+        for bm in ctx.benchmarks:
+            if bm.pricing_model != "BENCHMARK_LICENSING":
+                continue
+            if bm.benchmark_delta_pct is not None:
+                continue
+            confidence = Decimal("40")
+            results.append(RulePrimitiveResult(
+                rule_code=self.code,
+                severity=_severity(confidence),
+                confidence=confidence,
+                vendor_ids=[bm.vendor_id],
+                subscription_ids=[bm.subscription_id],
+                metric_json={
+                    "pricing_model": bm.pricing_model,
+                },
+                message=(
+                    f"Monitor: {bm.vendor_name} uses BENCHMARK_LICENSING "
+                    f"(accreditation-body-set pricing) but no benchmark aggregate data "
+                    f"exists — pricing factor defaults to neutral 50, "
+                    f"no negotiation leverage can be assessed"
+                ),
+                suggested_action=(
+                    "Request benchmark aggregate data from procurement team or data "
+                    "provider to enable pricing assessment"
+                ),
+            ))
+        return results
+
+
 # ─── Registry and runner ───────────────────────────────────────────────────────
 
 _ALL_RULES: list[Rule] = [
@@ -1325,6 +1497,9 @@ _ALL_RULES: list[Rule] = [
     SeatInflationRule(),
     MajorityContractsUnownedRule(),
     CrossSegmentOverlapSprawlRule(),
+    LicenseRiskRedistributionAutoRenewRule(),
+    PricingModelTieredSeatOvercommitRule(),
+    LicenseRiskBenchmarkNoPricingDataRule(),
 ]
 
 _SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}

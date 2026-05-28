@@ -67,6 +67,7 @@ def _classify_opportunity(
     *,
     has_regulatory: bool = False,
     max_embeddedness: str | None = None,
+    has_redistribution_license: bool = False,
 ) -> str:
     # Regulatory mandates cannot be consolidated without compliance review.
     if has_regulatory:
@@ -74,6 +75,13 @@ def _classify_opportunity(
     # Highly embedded vendors carry prohibitive switching cost — cap at RATIONALIZE.
     if max_embeddedness == "HIGH":
         return "RATIONALIZE" if overlap_pct >= Decimal("35") else "DIFFERENTIATED"
+    # Redistribution license transfers require legal review — cannot consolidate.
+    if has_redistribution_license:
+        if overlap_pct >= Decimal("35"):
+            return "RATIONALIZE"
+        if vendor_count >= 2 and overlap_pct > Decimal("0"):
+            return "HIGH_SAVINGS"
+        return "DIFFERENTIATED"
     if overlap_pct >= Decimal("60"):
         return "CONSOLIDATE"
     if overlap_pct >= Decimal("35"):
@@ -244,6 +252,10 @@ class VendorRiskRecomputeData:
     # Dependency-matrix axes
     max_criticality_score: Decimal       # 0–100 from taxonomy_criticalities.numeric_value
 
+    # Pricing/license context — majority-vote across vendor's active subscriptions
+    dominant_pricing_model: str | None = None
+    dominant_license_structure: str | None = None
+
 
 # ─── Embeddedness data loaders (Phase 2a) ────────────────────────────────────
 
@@ -401,6 +413,8 @@ async def compute_and_persist_switching_scores(
                 vp.product_name,
                 s.vendor_id,
                 s.annual_cost                                       AS product_spend,
+                s.pricing_model,
+                s.license_structure,
                 COALESCE(tse.embeddedness_score, 0)                 AS embed_score,
                 COALESCE(MAX(sd.switchover_time_days), 0)           AS max_days,
                 COALESCE(SUM(sd.switchover_cost_estimate), 0)       AS total_cost,
@@ -422,7 +436,8 @@ async def compute_and_persist_switching_scores(
             WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
             GROUP BY
                 s.subscription_id, s.product_id, vp.product_name,
-                s.vendor_id, s.annual_cost, tse.embeddedness_score
+                s.vendor_id, s.annual_cost, s.pricing_model, s.license_structure,
+                tse.embeddedness_score
         """).bindparams(sub_ids=sub_ids_pg, tid=str(tenant_id))
     )
     subs = rows.mappings().all()
@@ -432,8 +447,8 @@ async def compute_and_persist_switching_scores(
     now = datetime.now(timezone.utc)
 
     # ── Step 1: score + persist each subscription ─────────────────────────────
-    # product_id → list of (score, spend) for rollup
-    product_buckets: dict[str, list[tuple[Decimal, Decimal, str]]] = defaultdict(list)
+    # product_id → list of (score, spend, product_name, pricing_model, license_structure)
+    product_buckets: dict[str, list[tuple[Decimal, Decimal, str, str | None, str | None]]] = defaultdict(list)
 
     for sub in subs:
         sub_score = _score_one_product(
@@ -446,6 +461,8 @@ async def compute_and_persist_switching_scores(
             has_regulatory=bool(sub["has_regulatory"]),
             sw_weights=sw_weights,
         )
+        sub_pricing_model: str | None = sub["pricing_model"]
+        sub_license_structure: str | None = sub["license_structure"]
         sub_row = SubscriptionSwitchingScore(
             tenant_id=tenant_id,
             subscription_id=UUID(str(sub["subscription_id"])),
@@ -457,23 +474,33 @@ async def compute_and_persist_switching_scores(
             no_alt_count=int(sub["no_alt_count"] or 0),
             total_deps=int(sub["total_deps"] or 0),
             has_regulatory=bool(sub["has_regulatory"]),
+            pricing_model=sub_pricing_model,
+            license_structure=sub_license_structure,
             computed_at=now,
         )
         await upsert_subscription_switching_score(session, sub_row)
         product_buckets[str(sub["product_id"])].append(
-            (sub_score, Decimal(str(sub["product_spend"])), str(sub["product_name"]))
+            (sub_score, Decimal(str(sub["product_spend"])), str(sub["product_name"]),
+             sub_pricing_model, sub_license_structure)
         )
 
     # ── Step 2: compute + persist product-level scores ────────────────────────
     # vendor level buckets: product_avg → list of (avg, total_spend) for vendor rollup
     vendor_buckets: list[tuple[Decimal, Decimal]] = []
 
+    from collections import Counter as _Counter
     for product_id_str, entries in product_buckets.items():
         total_spend = sum(e[1] for e in entries)
         product_name = entries[0][2]
         spend_base = total_spend if total_spend > 0 else Decimal("1")
-        product_avg = sum(score * spend / spend_base for score, spend, _ in entries)
-        product_max = max(score for score, _, _ in entries)
+        product_avg = sum(score * spend / spend_base for score, spend, *_ in entries)
+        product_max = max(score for score, *_ in entries)
+
+        # Majority-vote dominant pricing/license across subscriptions in this product
+        pm_vals = [e[3] for e in entries if e[3] is not None]
+        ls_vals = [e[4] for e in entries if e[4] is not None]
+        dominant_pm: str | None = _Counter(pm_vals).most_common(1)[0][0] if pm_vals else None
+        dominant_ls: str | None = _Counter(ls_vals).most_common(1)[0][0] if ls_vals else None
 
         prod_row = ProductSwitchingScore(
             tenant_id=tenant_id,
@@ -484,6 +511,8 @@ async def compute_and_persist_switching_scores(
             switching_difficulty_max=product_max.quantize(Decimal("0.01")),
             subscription_count=len(entries),
             total_spend=total_spend,
+            dominant_pricing_model=dominant_pm,
+            dominant_license_structure=dominant_ls,
             computed_at=now,
         )
         await upsert_product_switching_score(session, prod_row)
@@ -576,6 +605,8 @@ async def upsert_subscription_switching_score(
         existing.no_alt_count = row.no_alt_count
         existing.total_deps = row.total_deps
         existing.has_regulatory = row.has_regulatory
+        existing.pricing_model = row.pricing_model
+        existing.license_structure = row.license_structure
         existing.computed_at = row.computed_at
         await session.flush()
         target_id = existing.score_id
@@ -612,6 +643,8 @@ async def upsert_product_switching_score(
         existing.switching_difficulty_max = row.switching_difficulty_max
         existing.subscription_count = row.subscription_count
         existing.total_spend = row.total_spend
+        existing.dominant_pricing_model = row.dominant_pricing_model
+        existing.dominant_license_structure = row.dominant_license_structure
         existing.computed_at = row.computed_at
         await session.flush()
         target_id = existing.score_id
@@ -970,6 +1003,7 @@ async def get_cluster_rows_by_segment(
                 SELECT
                     c.vendor_id,
                     BOOL_OR(sd.dependency_type = 'REGULATORY_REQUIREMENT') AS has_regulatory,
+                    BOOL_OR(s.license_structure = 'REDISTRIBUTION_LICENSE') AS has_redistribution_license,
                     MAX(CASE WHEN tse.embeddedness_label = 'HIGH' THEN 2
                              WHEN tse.embeddedness_label = 'MEDIUM' THEN 1
                              ELSE 0 END) AS embed_rank
@@ -1010,6 +1044,7 @@ async def get_cluster_rows_by_segment(
                 array_agg(vm.vendor_id::text ORDER BY vm.spend DESC) AS vendor_id_strs,
                 array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names,
                 BOOL_OR(COALESCE(ss.has_regulatory, false)) AS has_regulatory,
+                BOOL_OR(COALESCE(ss.has_redistribution_license, false)) AS has_redistribution_license,
                 MAX(COALESCE(ss.embed_rank, 0)) AS max_embed_rank
             FROM vendor_meta vm
             LEFT JOIN sub_signals ss ON ss.vendor_id = vm.vendor_id
@@ -1029,6 +1064,7 @@ async def get_cluster_rows_by_segment(
                 Decimal(str(r.overlap_pct)),
                 len(r.vendor_id_strs),
                 has_regulatory=bool(r.has_regulatory),
+                has_redistribution_license=bool(r.has_redistribution_license),
                 max_embeddedness=(
                     "HIGH" if r.max_embed_rank == 2
                     else "MEDIUM" if r.max_embed_rank == 1
@@ -1078,6 +1114,7 @@ async def get_cluster_rows_by_market_sector(
                 SELECT
                     c.vendor_id,
                     BOOL_OR(sd.dependency_type = 'REGULATORY_REQUIREMENT') AS has_regulatory,
+                    BOOL_OR(s.license_structure = 'REDISTRIBUTION_LICENSE') AS has_redistribution_license,
                     MAX(CASE WHEN tse.embeddedness_label = 'HIGH' THEN 2
                              WHEN tse.embeddedness_label = 'MEDIUM' THEN 1
                              ELSE 0 END) AS embed_rank
@@ -1118,6 +1155,7 @@ async def get_cluster_rows_by_market_sector(
                 array_agg(vm.vendor_id::text ORDER BY vm.spend DESC) AS vendor_id_strs,
                 array_agg(vm.vendor_name ORDER BY vm.spend DESC) AS vendor_names,
                 BOOL_OR(COALESCE(ss.has_regulatory, false)) AS has_regulatory,
+                BOOL_OR(COALESCE(ss.has_redistribution_license, false)) AS has_redistribution_license,
                 MAX(COALESCE(ss.embed_rank, 0)) AS max_embed_rank
             FROM vendor_meta vm
             LEFT JOIN sub_signals ss ON ss.vendor_id = vm.vendor_id
@@ -1137,6 +1175,7 @@ async def get_cluster_rows_by_market_sector(
                 Decimal(str(r.overlap_pct)),
                 len(r.vendor_id_strs),
                 has_regulatory=bool(r.has_regulatory),
+                has_redistribution_license=bool(r.has_redistribution_license),
                 max_embeddedness=(
                     "HIGH" if r.max_embed_rank == 2
                     else "MEDIUM" if r.max_embed_rank == 1
@@ -1423,7 +1462,9 @@ async def load_tenant_analytics_context(
                 (c.internal_owner_id IS NOT NULL OR c.backup_owner_id IS NOT NULL
                  OR s.internal_owner_id IS NOT NULL) AS has_owner,
                 COALESCE(tcwo.numeric_value, tc.numeric_value, 1) AS criticality_value,
-                s.annual_cost
+                s.annual_cost,
+                s.pricing_model,
+                s.license_structure
             FROM subscriptions s
             JOIN contracts c ON c.contract_id = s.contract_id
             JOIN vendors v ON v.vendor_id = c.vendor_id
@@ -1458,6 +1499,8 @@ async def load_tenant_analytics_context(
             notice_deadline_days=notice_deadline_days,
             criticality_value=Decimal(str(r.criticality_value)),
             annual_cost=Decimal(str(r.annual_cost)),
+            pricing_model=r.pricing_model,
+            license_structure=r.license_structure,
         ))
 
     # ── UtilisationSnapshot ──────────────────────────────────────────────────
@@ -1469,7 +1512,9 @@ async def load_tenant_analytics_context(
                 AVG(ur.utilisation_pct) AS avg_util,
                 s.licensed_seats,
                 NULL::int AS active_seats,
-                s.annual_cost
+                s.annual_cost,
+                s.pricing_model,
+                s.license_structure
             FROM subscriptions s
             JOIN contracts c ON c.contract_id = s.contract_id
             JOIN vendors v ON v.vendor_id = c.vendor_id
@@ -1479,7 +1524,8 @@ async def load_tenant_analytics_context(
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND s.deleted_at IS NULL AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
-            GROUP BY s.subscription_id, c.vendor_id, v.vendor_name, s.licensed_seats, s.annual_cost
+            GROUP BY s.subscription_id, c.vendor_id, v.vendor_name,
+                     s.licensed_seats, s.annual_cost, s.pricing_model, s.license_structure
         """).bindparams(tid=str(tenant_id))
     )
     utilisation = [
@@ -1491,6 +1537,8 @@ async def load_tenant_analytics_context(
             licensed_seats=r.licensed_seats,
             active_seats=int(r.active_seats) if r.active_seats is not None else None,
             annual_cost=Decimal(str(r.annual_cost)),
+            pricing_model=r.pricing_model,
+            license_structure=r.license_structure,
         )
         for r in util_rows
     ]
@@ -1535,6 +1583,8 @@ async def load_tenant_analytics_context(
                 s.subscription_id,
                 c.vendor_id, v.vendor_name,
                 vp.product_id,
+                s.pricing_model,
+                s.license_structure,
                 CASE
                     WHEN ba.median_annual_cost > 0
                     THEN ((s.annual_cost / ba.median_annual_cost) - 1) * 100
@@ -1567,6 +1617,8 @@ async def load_tenant_analytics_context(
             product_id=UUID(str(r.product_id)),
             benchmark_delta_pct=Decimal(str(r.benchmark_delta_pct)) if r.benchmark_delta_pct is not None else None,
             discount_vs_typical_pct=Decimal(str(r.discount_vs_typical_pct)) if r.discount_vs_typical_pct is not None else None,
+            pricing_model=r.pricing_model,
+            license_structure=r.license_structure,
         )
         for r in bench_rows
     ]
@@ -1648,6 +1700,8 @@ async def get_vendor_risk_recompute_data(
             SELECT
                 s.subscription_id,
                 s.annual_cost,
+                s.pricing_model,
+                s.license_structure,
                 s.internal_owner_id         AS sub_owner_id,
                 c.contract_end_date,
                 c.notice_period_days,
@@ -1690,6 +1744,13 @@ async def get_vendor_risk_recompute_data(
             nd = d - notice_pd
             if notice_deadline_days is None or nd < notice_deadline_days:
                 notice_deadline_days = nd
+
+    # Majority-vote dominant pricing/license across all active subscriptions
+    from collections import Counter as _VRCounter
+    _pm_vals = [r["pricing_model"] for r in subs if r["pricing_model"] is not None]
+    _ls_vals = [r["license_structure"] for r in subs if r["license_structure"] is not None]
+    dominant_pricing_model: str | None = _VRCounter(_pm_vals).most_common(1)[0][0] if _pm_vals else None
+    dominant_license_structure: str | None = _VRCounter(_ls_vals).most_common(1)[0][0] if _ls_vals else None
 
     # ── Overlap (max composite score for vendor's subscriptions) ─────────────
     sub_ids = [str(r["subscription_id"]) for r in subs]
@@ -1851,6 +1912,8 @@ async def get_vendor_risk_recompute_data(
         avg_utilisation_pct=avg_utilisation_pct,
         missing_attestations_count=missing_attestations_count,
         max_criticality_score=max_criticality_score,
+        dominant_pricing_model=dominant_pricing_model,
+        dominant_license_structure=dominant_license_structure,
     )
 
 
@@ -1880,7 +1943,9 @@ async def get_portfolio_overview_rows(
                 vrs.tenant_spend,
                 vrs.currency_code,
                 vrs.spend_share_pct,
-                COUNT(DISTINCT c.contract_id)      AS contract_count
+                COUNT(DISTINCT c.contract_id)      AS contract_count,
+                pricing_ctx.dominant_pricing_model,
+                pricing_ctx.dominant_license_structure
             FROM vendor_risk_scores vrs
             JOIN vendors v
                 ON v.vendor_id = vrs.vendor_id
@@ -1890,6 +1955,18 @@ async def get_portfolio_overview_rows(
                AND c.tenant_id = CAST(:tid AS uuid)
                AND c.deleted_at IS NULL
                AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+            LEFT JOIN LATERAL (
+                SELECT
+                    MODE() WITHIN GROUP (ORDER BY s.pricing_model)    AS dominant_pricing_model,
+                    MODE() WITHIN GROUP (ORDER BY s.license_structure) AS dominant_license_structure
+                FROM subscriptions s
+                JOIN contracts c2 ON c2.contract_id = s.contract_id
+                WHERE c2.vendor_id = vrs.vendor_id
+                  AND c2.tenant_id = CAST(:tid AS uuid)
+                  AND s.deleted_at IS NULL
+                  AND c2.deleted_at IS NULL
+                  AND c2.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+            ) pricing_ctx ON true
             WHERE vrs.tenant_id = CAST(:tid AS uuid)
               AND vrs.deleted_at IS NULL
               {vendor_filter}
@@ -1901,7 +1978,9 @@ async def get_portfolio_overview_rows(
                 v.market_sector,
                 vrs.tenant_spend,
                 vrs.currency_code,
-                vrs.spend_share_pct
+                vrs.spend_share_pct,
+                pricing_ctx.dominant_pricing_model,
+                pricing_ctx.dominant_license_structure
             ORDER BY vrs.tenant_spend DESC NULLS LAST
     """)
 
@@ -1922,6 +2001,8 @@ async def get_portfolio_overview_rows(
             currency_code=r.currency_code,
             spend_share_pct=Decimal(str(r.spend_share_pct)),
             contract_count=int(r.contract_count),
+            dominant_pricing_model=r.dominant_pricing_model,
+            dominant_license_structure=r.dominant_license_structure,
         )
         for r in rows
     ]

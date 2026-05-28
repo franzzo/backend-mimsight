@@ -56,7 +56,7 @@ Adding a rule requires:
 4. Write ≥ 3 unit tests (no-emit, low-confidence, high-confidence) in
    `tests/domains/portfolio_insights/scoring/test_insights.py`.
 
-**Current rule count: 25 (target per §19.1 3a).**
+**Current rule count: 29 (25 original + 3 license/pricing rules added in restructuring + CrossSegmentOverlapSprawlRule).**
 
 ---
 

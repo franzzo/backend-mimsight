@@ -53,6 +53,8 @@ class InsightRuleParams(BaseModel):
     embed_double_jeopardy_score: Decimal = Decimal("7")
     seat_inflation_ratio: Decimal = Decimal("2.0")
     overlap_cross_segment_threshold: Decimal = Decimal("45")
+    license_risk_notice_days: int = 60
+    tiered_overcommit_util_threshold: Decimal = Decimal("40")
 
 
 # ─── VendorRiskScoreRead — shared cross-domain read type ─────────────────────
@@ -206,6 +208,8 @@ class SubscriptionSwitchingScoreRead(ReadBaseModel):
     no_alt_count: int          # dependencies with no alternative subscription
     total_deps: int
     has_regulatory: bool
+    pricing_model: str | None
+    license_structure: str | None
     computed_at: datetime
 
 class ProductSwitchingScoreRead(ApiResponseModel):
@@ -217,6 +221,8 @@ class ProductSwitchingScoreRead(ApiResponseModel):
     switching_difficulty_max: Decimal  # worst subscription (compliance gate)
     subscription_count: int
     total_spend: Decimal
+    dominant_pricing_model: str | None
+    dominant_license_structure: str | None
     computed_at: datetime
     subscriptions: list[SubscriptionSwitchingScoreRead]
 
@@ -259,13 +265,16 @@ class PortfolioOverviewItem(ApiResponseModel):
     spend_share_pct: Decimal  # NEW: % of total
     contract_count: int       # NEW
     currency_code: str
+    dominant_pricing_model: str | None = None
+    dominant_license_structure: str | None = None
 
 
 # ─── Component 7: Actionable Insights ─────────────────────────────────────────
 
 InsightType = Literal[
     "MARKET_PRICING", "OVERLAP_ALERT", "HIGH_RISK_RENEWAL",
-    "EMBEDDEDNESS_ALERT", "CONCENTRATION_RISK", "GOVERNANCE_GAP", "USAGE_WASTE"
+    "EMBEDDEDNESS_ALERT", "CONCENTRATION_RISK", "GOVERNANCE_GAP", "USAGE_WASTE",
+    "LICENSE_RISK"
 ]
 
 class ActionableInsightRead(ReadBaseModel):

@@ -448,7 +448,8 @@ class ActionableInsight(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, Base
         CheckConstraint("severity IN ('HIGH', 'MEDIUM', 'LOW')", name="ck_ai_severity"),
         CheckConstraint(
             "insight_type IN ('MARKET_PRICING','OVERLAP_ALERT','HIGH_RISK_RENEWAL',"
-            "'EMBEDDEDNESS_ALERT','CONCENTRATION_RISK','GOVERNANCE_GAP','USAGE_WASTE')",
+            "'EMBEDDEDNESS_ALERT','CONCENTRATION_RISK','GOVERNANCE_GAP','USAGE_WASTE',"
+            "'LICENSE_RISK')",
             name="ck_ai_insight_type",
         ),
     )
@@ -503,6 +504,16 @@ class SubscriptionSwitchingScore(TenantScopedMixin, TimestampMixin, SoftDeleteMi
     no_alt_count: Mapped[int] = mapped_column(Integer, nullable=False)
     total_deps: Mapped[int] = mapped_column(Integer, nullable=False)
     has_regulatory: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_pricing_models.code", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100),
+        ForeignKey("taxonomy_license_structures.code", ondelete="RESTRICT"),
+        nullable=True,
+    )
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )
@@ -532,6 +543,8 @@ class ProductSwitchingScore(TenantScopedMixin, TimestampMixin, SoftDeleteMixin, 
     switching_difficulty_max: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     subscription_count: Mapped[int] = mapped_column(Integer, nullable=False)
     total_spend: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
+    dominant_pricing_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    dominant_license_structure: Mapped[str | None] = mapped_column(String(100), nullable=True)
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,
     )

@@ -397,6 +397,8 @@ async def get_vendor_switching_breakdown(
                 switching_difficulty_max=prod.switching_difficulty_max,
                 subscription_count=prod.subscription_count,
                 total_spend=prod.total_spend,
+                dominant_pricing_model=prod.dominant_pricing_model,
+                dominant_license_structure=prod.dominant_license_structure,
                 computed_at=prod.computed_at,
                 subscriptions=[
                     SubscriptionSwitchingScoreRead.model_validate(sub)
@@ -493,6 +495,15 @@ async def recompute_vendor_risk(
         else Decimal("0")
     )
 
+    rationale_json = {
+        **result.rationale,
+        "pricing": {
+            **result.rationale.get("pricing", {}),
+            "pricing_model": data.dominant_pricing_model,
+            "license_structure": data.dominant_license_structure,
+        },
+    }
+
     score_row = VendorRiskScore(
         tenant_id=tenant_id,
         vendor_id=data.vendor_id,
@@ -514,7 +525,7 @@ async def recompute_vendor_risk(
         tenant_spend=data.vendor_total_spend,
         currency_code=tenant.reporting_currency,
         spend_share_pct=spend_share,
-        rationale_json=result.rationale,
+        rationale_json=rationale_json,
     )
 
     await repository.upsert_vendor_risk_score(session, score_row)
@@ -931,6 +942,7 @@ _INSIGHT_TYPE_MAP: dict[str, str] = {
     "GOVERNANCE": "GOVERNANCE_GAP",
     "EMBEDDEDNESS": "EMBEDDEDNESS_ALERT",
     "RISK": "CONCENTRATION_RISK",
+    "LICENSE_RISK": "LICENSE_RISK",
 }
 
 
