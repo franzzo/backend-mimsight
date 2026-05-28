@@ -85,11 +85,12 @@ async def _store_overlap_details(
 ) -> None:
     """Store OverlapCoverageDetail records for granular analysis (Phase 4b).
 
-    Creates detail records for each shared commodity, pricing market, and datatype,
-    including depth comparison information for datatypes.
+    Creates detail records for each shared commodity, pricing market, datatype,
+    pricing model match, and license structure match, including depth comparison
+    information for datatypes.
     """
     from app.shared.reference_data import Commodity, DataType
-    from app.domains.taxonomy.models import TaxonomyGeographicMarket
+    from app.domains.taxonomy.models import TaxonomyGeographicMarket, TaxonomyPricingModel, TaxonomyLicenseStructure
 
     details: list[OverlapCoverageDetail] = []
 
@@ -144,6 +145,44 @@ async def _store_overlap_details(
                     depth_product_a=depth_a.value if depth_a else None,
                     depth_product_b=depth_b.value if depth_b else None,
                     depth_comparison=comparison if comparison else None,
+                )
+            )
+
+    # Store shared pricing model — only when both subscriptions have an identical non-null code
+    if result.pricing_model_match and result.pricing_model_a is not None:
+        pm_result = await session.execute(
+            sa_select(TaxonomyPricingModel.id, TaxonomyPricingModel.label)
+            .where(TaxonomyPricingModel.code == result.pricing_model_a)
+        )
+        pm_row = pm_result.one_or_none()
+        if pm_row is not None:
+            details.append(
+                OverlapCoverageDetail(
+                    overlap_id=overlap_id,
+                    dimension=OverlapDimension.PRICING_MODEL,
+                    item_id=pm_row.id,
+                    item_name=pm_row.label,
+                    depth_product_a=result.pricing_model_a,
+                    depth_product_b=result.pricing_model_b,
+                )
+            )
+
+    # Store shared license structure — only when both subscriptions have an identical non-null code
+    if result.license_structure_match and result.license_structure_a is not None:
+        ls_result = await session.execute(
+            sa_select(TaxonomyLicenseStructure.id, TaxonomyLicenseStructure.label)
+            .where(TaxonomyLicenseStructure.code == result.license_structure_a)
+        )
+        ls_row = ls_result.one_or_none()
+        if ls_row is not None:
+            details.append(
+                OverlapCoverageDetail(
+                    overlap_id=overlap_id,
+                    dimension=OverlapDimension.LICENSE_STRUCTURE,
+                    item_id=ls_row.id,
+                    item_name=ls_row.label,
+                    depth_product_a=result.license_structure_a,
+                    depth_product_b=result.license_structure_b,
                 )
             )
 
@@ -210,6 +249,8 @@ async def compute_overlaps(
                 datatype_depths=cs.datatype_depths,
                 product_criticality=cs.product_criticality,
                 embeddedness_count=cs.embeddedness_count,
+                pricing_model=cs.pricing_model,
+                license_structure=cs.license_structure,
             )
         )
     # Keep reference to raw coverage sets for usage_by_sub lookups (same set of IDs)
@@ -326,6 +367,8 @@ async def compute_overlaps(
                 currency_code=reporting_currency,  # Bug 18 fix: use actual reporting currency
                 score_delta=delta,
                 last_computed_at=now,
+                pricing_model_match=r.pricing_model_match if r.pricing_model_a is not None and r.pricing_model_b is not None else None,
+                license_structure_match=r.license_structure_match if r.license_structure_a is not None and r.license_structure_b is not None else None,
             )
         )
 
@@ -447,6 +490,8 @@ def _overlap_to_read(
         exclusion_reason_type=overlap.exclusion_reason_type,
         last_computed_at=overlap.last_computed_at,
         created_at=overlap.created_at,
+        pricing_model_match=overlap.pricing_model_match,
+        license_structure_match=overlap.license_structure_match,
     )
 
 
@@ -964,6 +1009,23 @@ async def compute_overlap_clusters(
         nucleus_market_ids    = [p[1] for p, cnt in coverage_count.items() if p[0] == "m" and cnt >= 2]
         nucleus_datatype_ids  = [p[1] for p, cnt in coverage_count.items() if p[0] == "d" and cnt >= 2]
 
+        # Pricing model and license structure codes shared by >= 2 subscriptions.
+        # These are subscription-level attributes, not coverage set points, so
+        # they are counted directly from the subscription dicts rather than _cov().
+        from collections import Counter
+        pm_counter: Counter[str] = Counter(
+            sub.get("pricing_model")
+            for sub in subs
+            if sub.get("pricing_model") is not None
+        )
+        ls_counter: Counter[str] = Counter(
+            sub.get("license_structure")
+            for sub in subs
+            if sub.get("license_structure") is not None
+        )
+        nucleus_pricing_model_codes = [code for code, cnt in pm_counter.items() if cnt >= 2]
+        nucleus_license_structure_codes = [code for code, cnt in ls_counter.items() if cnt >= 2]
+
         # Redundancy over the full coverage union
         n = len(subs)
         total = len(all_coverage)
@@ -979,7 +1041,12 @@ async def compute_overlap_clusters(
         # Human-readable names for unique coverage and nucleus
         unique_coverage = await _compute_unique_coverage_with_names(session, subs, _cov)
         nucleus_coverage = await _compute_nucleus_coverage_names(
-            session, nucleus_commodity_ids, nucleus_market_ids, nucleus_datatype_ids
+            session,
+            nucleus_commodity_ids,
+            nucleus_market_ids,
+            nucleus_datatype_ids,
+            nucleus_pricing_model_codes,
+            nucleus_license_structure_codes,
         )
 
         total_combined_cost = sum(_normalised_cost(s) for s in subs)
@@ -1114,15 +1181,40 @@ async def _compute_nucleus_coverage_names(
     commodity_ids: list,
     market_codes: list[str],
     datatype_ids: list,
+    pricing_model_codes: list[str] | None = None,
+    license_structure_codes: list[str] | None = None,
 ) -> dict:
     """Resolve human-readable names for the cluster nucleus coverage."""
+    from app.domains.taxonomy.models import TaxonomyPricingModel, TaxonomyLicenseStructure
+
     commodity_names, market_names, datatype_names = await _resolve_coverage_names(
         session, commodity_ids, market_codes, datatype_ids
     )
+
+    pricing_model_names: list[str] = []
+    if pricing_model_codes:
+        rows = await session.execute(
+            sa_select(TaxonomyPricingModel.code, TaxonomyPricingModel.label)
+            .where(TaxonomyPricingModel.code.in_(pricing_model_codes))
+        )
+        pm_name_map = {row[0]: row[1] for row in rows.all()}
+        pricing_model_names = [pm_name_map.get(c, c) for c in pricing_model_codes]
+
+    license_structure_names: list[str] = []
+    if license_structure_codes:
+        rows = await session.execute(
+            sa_select(TaxonomyLicenseStructure.code, TaxonomyLicenseStructure.label)
+            .where(TaxonomyLicenseStructure.code.in_(license_structure_codes))
+        )
+        ls_name_map = {row[0]: row[1] for row in rows.all()}
+        license_structure_names = [ls_name_map.get(c, c) for c in license_structure_codes]
+
     return {
-        "commodities": [commodity_names.get(c, str(c)) for c in commodity_ids],
-        "markets":     [market_names.get(m, m)         for m in market_codes],
-        "datatypes":   [datatype_names.get(d, str(d))  for d in datatype_ids],
+        "commodities":       [commodity_names.get(c, str(c)) for c in commodity_ids],
+        "markets":           [market_names.get(m, m)         for m in market_codes],
+        "datatypes":         [datatype_names.get(d, str(d))  for d in datatype_ids],
+        "pricing_models":    pricing_model_names,
+        "license_structures": license_structure_names,
     }
 
 
@@ -1154,6 +1246,10 @@ async def get_overlap_expanded_context(
         preferred_retain_subscription_id=data["preferred_retain_subscription_id"],
         preferred_retain_reason=data["preferred_retain_reason"],
         shared_delivery_methods=data["shared_delivery_methods"],
+        pricing_model_a=data.get("pricing_model_a"),
+        pricing_model_b=data.get("pricing_model_b"),
+        license_structure_a=data.get("license_structure_a"),
+        license_structure_b=data.get("license_structure_b"),
         subscription_a=SubscriptionUsageContext(**data["subscription_a"]),
         subscription_b=SubscriptionUsageContext(**data["subscription_b"]),
     )

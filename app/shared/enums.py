@@ -485,6 +485,8 @@ class OverlapDimension(str, enum.Enum):
     COMMODITY = "COMMODITY"
     MARKET = "MARKET"
     DATATYPE = "DATATYPE"
+    PRICING_MODEL = "PRICING_MODEL"
+    LICENSE_STRUCTURE = "LICENSE_STRUCTURE"
 
 
 class DepthComparison(str, enum.Enum):

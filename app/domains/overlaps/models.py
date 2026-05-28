@@ -81,6 +81,14 @@ class OverlapAnalysis(SoftDeleteMixin, TenantScopedMixin, Base):
     currency_code: Mapped[str] = mapped_column(
         String(3), nullable=False, server_default="USD",
     )
+    # pricing/license match flags — True when both subscriptions share the same
+    # non-null value; False when they differ; NULL when either value is unknown
+    pricing_model_match: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True,
+    )
+    license_structure_match: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True,
+    )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,

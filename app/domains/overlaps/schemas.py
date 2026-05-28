@@ -44,6 +44,8 @@ class OverlapRead(ReadBaseModel):
     exclusion_reason_type: OverlapExclusionReason | None
     last_computed_at: datetime
     created_at: datetime
+    pricing_model_match: bool | None = None
+    license_structure_match: bool | None = None
 
 
 class CoverageBreakdown(BaseModel):
@@ -159,6 +161,8 @@ class NucleusCoverage(BaseModel):
     commodities: list[str] = []
     markets: list[str] = []
     datatypes: list[str] = []
+    pricing_models: list[str] = []
+    license_structures: list[str] = []
 
 
 class OverlapClusterRead(ReadBaseModel):
@@ -355,8 +359,12 @@ class OverlapExpandedContextRead(ApiResponseModel):
     vendor_name_b: str | None = None
     preferred_retain_subscription_id: UUID | None = None
     preferred_retain_reason: str | None = None   # "LOWER_COST" | "HARDER_TO_REPLACE"
-    # Overlap Breakdown panel: shared delivery formats
+    # Overlap Breakdown panel: shared delivery formats and pricing/license terms
     shared_delivery_methods: list[str] = []
+    pricing_model_a: str | None = None
+    pricing_model_b: str | None = None
+    license_structure_a: str | None = None
+    license_structure_b: str | None = None
     # Usage Comparison panel
     subscription_a: SubscriptionUsageContext
     subscription_b: SubscriptionUsageContext

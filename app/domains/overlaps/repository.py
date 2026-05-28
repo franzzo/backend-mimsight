@@ -244,6 +244,8 @@ async def get_active_subscriptions_with_coverage(
             Subscription.annual_cost,
             Subscription.currency_code,
             VendorProduct.product_criticality,
+            VendorProduct.pricing_model,
+            VendorProduct.license_structure,
         )
         .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
         .where(
@@ -317,6 +319,8 @@ async def get_active_subscriptions_with_coverage(
             datatype_depths=dt_depths,
             product_criticality=row.product_criticality,
             embeddedness_count=0,
+            pricing_model=row.pricing_model,
+            license_structure=row.license_structure,
         ))
 
     return coverage_sets
@@ -774,6 +778,8 @@ async def get_subscriptions_with_coverage(
             "commodity_ids": list(cs.commodity_ids),
             "market_ids": list(cs.market_ids),
             "datatype_ids": list(cs.datatype_ids),
+            "pricing_model": cs.pricing_model,
+            "license_structure": cs.license_structure,
         }
         for cs in coverage_sets
     ]
@@ -859,6 +865,8 @@ async def get_overlap_expanded_context(
             Subscription.annual_cost,
             Subscription.licensed_seats,
             Subscription.actual_users,
+            Subscription.pricing_model,
+            Subscription.license_structure,
             Contract.contract_end_date,
             Contract.notice_period_days,
             Vendor.vendor_name,
@@ -997,6 +1005,10 @@ async def get_overlap_expanded_context(
         "preferred_retain_subscription_id": preferred_sub_id,
         "preferred_retain_reason": preferred_reason,
         "shared_delivery_methods": shared_delivery,
+        "pricing_model_a": sub_a.pricing_model if sub_a else None,
+        "pricing_model_b": sub_b.pricing_model if sub_b else None,
+        "license_structure_a": sub_a.license_structure if sub_a else None,
+        "license_structure_b": sub_b.license_structure if sub_b else None,
         "subscription_a": {
             "licensed_seats": sub_a.licensed_seats if sub_a else None,
             "actual_users": sub_a.actual_users if sub_a else None,

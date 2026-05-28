@@ -64,6 +64,9 @@ class CoverageSet:
     # Phase 2B: product criticality and embeddedness for risk scoring
     product_criticality: str | None = None
     embeddedness_count: int = 0
+    # Subscription-level pricing and license terms (taxonomy string codes)
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 @dataclass
@@ -115,6 +118,14 @@ class OverlapResult:
     shared_datatype_ids: frozenset[UUID] = field(default_factory=frozenset)
     # Phase 4b: Datatype depth information
     datatype_depth_info: dict[UUID, tuple[DatatypeCoverageDepth | None, DatatypeCoverageDepth | None, DepthComparison]] = field(default_factory=dict)
+    # Pricing and license match flags (True only when both sides are non-null and equal)
+    pricing_model_match: bool = False
+    license_structure_match: bool = False
+    # Raw code values — needed for taxonomy lookup in _store_overlap_details
+    pricing_model_a: str | None = None
+    pricing_model_b: str | None = None
+    license_structure_a: str | None = None
+    license_structure_b: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +401,8 @@ def extract_coverage_set(
         datatype_depths=datatype_depths,
         product_criticality=getattr(product, "product_criticality", None),
         embeddedness_count=0,
+        pricing_model=getattr(product, "pricing_model", None),
+        license_structure=getattr(product, "license_structure", None),
     )
 
 
@@ -455,6 +468,17 @@ def compute_all_pairs(
             composite, a.annual_cost, b.annual_cost
         )
 
+        pricing_model_match = (
+            a.pricing_model is not None
+            and b.pricing_model is not None
+            and a.pricing_model == b.pricing_model
+        )
+        license_structure_match = (
+            a.license_structure is not None
+            and b.license_structure is not None
+            and a.license_structure == b.license_structure
+        )
+
         results.append(
             OverlapResult(
                 subscription_a_id=a.subscription_id,
@@ -473,6 +497,12 @@ def compute_all_pairs(
                 shared_market_ids=shared_market_ids,
                 shared_datatype_ids=shared_datatype_ids,
                 datatype_depth_info=datatype_depth_info,
+                pricing_model_match=pricing_model_match,
+                license_structure_match=license_structure_match,
+                pricing_model_a=a.pricing_model,
+                pricing_model_b=b.pricing_model,
+                license_structure_a=a.license_structure,
+                license_structure_b=b.license_structure,
             )
         )
 

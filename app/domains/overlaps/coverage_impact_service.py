@@ -228,6 +228,11 @@ async def find_alternative_products(
         source_vendor_risk.switching_difficulty if source_vendor_risk else None
     )
 
+    # Fetch the current subscription's pricing/license terms once — used for
+    # the compatibility bonus applied to each candidate alternative below.
+    current_pricing_model = sub_data.subscription.pricing_model
+    current_license_structure = sub_data.subscription.license_structure
+
     # Step 3 & 4: Analyze and filter candidates
     # Phase 2B: Use vendor_service for procurement intel and relationship scores
     alternatives = []
@@ -237,6 +242,15 @@ async def find_alternative_products(
         coverage_match_pct = _calculate_coverage_match(
             current_coverage, product_coverage
         )
+
+        # Compatibility bonus (+3 pts for matching pricing model, +2 pts for matching
+        # license structure, each capped at 100).  Applied before the threshold check
+        # so compatible alternatives are not unfairly filtered out.
+        if current_pricing_model and product.pricing_model == current_pricing_model:
+            coverage_match_pct = min(Decimal(100), coverage_match_pct + Decimal(3))
+        if current_license_structure and product.license_structure == current_license_structure:
+            coverage_match_pct = min(Decimal(100), coverage_match_pct + Decimal(2))
+
         coverage_gap_pct = Decimal(100) - coverage_match_pct
 
         if coverage_match_pct >= min_coverage_pct:
@@ -524,7 +538,7 @@ def _analyze_market_coverage_impact(
     other_subscriptions: list[_SubscriptionCoverageData],
     ctx: _ImpactContext,
 ) -> CoverageImpactItem:
-    """Analyze pricing market coverage impact — operates on plain _CoverageItem dataclasses."""
+    """Analyze geographic market coverage impact — operates on plain _CoverageItem dataclasses."""
     covered_elsewhere = any(
         g.dimension_id == coverage.dimension_id
         for other in other_subscriptions
