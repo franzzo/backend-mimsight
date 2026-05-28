@@ -24,31 +24,62 @@ from app.shared.models import SoftDeleteMixin, TenantScopedMixin, TimestampMixin
 
 
 class BudgetAllocation(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
-    """Annual budget allocation — optionally scoped to a business unit.
+    """Annual budget allocation — optionally scoped to a business unit and/or
+    a specific pricing_model + license_structure combination.
 
     A null business_unit_id represents a company-wide budget.
-    Two partial unique indexes enforce uniqueness because PostgreSQL
-    UNIQUE constraints treat NULLs as distinct (NULL != NULL).
+    Null pricing_model + license_structure represents a total/undifferentiated budget.
+
+    Four partial unique indexes replace the original two (migration p123):
+      base cases   (PM IS NULL AND LS IS NULL) — one per tenant+year+(BU?)
+      segmented    (PM IS NOT NULL AND LS IS NOT NULL) — one per tenant+year+(BU?)+PM+LS
+    Managed via raw DDL in p123 because they mix column refs with IS NULL predicates
+    on the new columns; autogenerate cannot reproduce them correctly.
     """
 
     __tablename__ = "budget_allocations"
     __table_args__ = (
-        # Company-wide budgets (business_unit_id IS NULL): one per tenant+year
         Index(
-            "uq_budget_alloc_company_wide",
+            "uq_budget_alloc_company_wide_base",
             "tenant_id",
             "fiscal_year",
             unique=True,
-            postgresql_where=sa_text("business_unit_id IS NULL AND deleted_at IS NULL"),
+            postgresql_where=sa_text(
+                "business_unit_id IS NULL AND pricing_model IS NULL AND license_structure IS NULL AND deleted_at IS NULL"
+            ),
         ),
-        # BU-specific budgets: one per tenant+year+BU
         Index(
-            "uq_budget_alloc_bu",
+            "uq_budget_alloc_bu_base",
             "tenant_id",
             "fiscal_year",
             "business_unit_id",
             unique=True,
-            postgresql_where=sa_text("business_unit_id IS NOT NULL AND deleted_at IS NULL"),
+            postgresql_where=sa_text(
+                "business_unit_id IS NOT NULL AND pricing_model IS NULL AND license_structure IS NULL AND deleted_at IS NULL"
+            ),
+        ),
+        Index(
+            "uq_budget_alloc_company_wide_segmented",
+            "tenant_id",
+            "fiscal_year",
+            "pricing_model",
+            "license_structure",
+            unique=True,
+            postgresql_where=sa_text(
+                "business_unit_id IS NULL AND pricing_model IS NOT NULL AND license_structure IS NOT NULL AND deleted_at IS NULL"
+            ),
+        ),
+        Index(
+            "uq_budget_alloc_bu_segmented",
+            "tenant_id",
+            "fiscal_year",
+            "business_unit_id",
+            "pricing_model",
+            "license_structure",
+            unique=True,
+            postgresql_where=sa_text(
+                "business_unit_id IS NOT NULL AND pricing_model IS NOT NULL AND license_structure IS NOT NULL AND deleted_at IS NULL"
+            ),
         ),
     )
 
@@ -66,6 +97,13 @@ class BudgetAllocation(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base)
     )
     currency_code: Mapped[str] = mapped_column(
         String(3), nullable=False,
+    )
+    # p123: optional pricing model / license structure scoping for segmented budget lines
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="RESTRICT"), nullable=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="RESTRICT"), nullable=True,
     )
     budget_status: Mapped[BudgetStatus] = mapped_column(
         nullable=False, default=BudgetStatus.DRAFT,
@@ -126,6 +164,14 @@ class SpendForecast(SoftDeleteMixin, TimestampMixin, TenantScopedMixin, Base):
     )
     confidence: Mapped[ConfidenceLevel] = mapped_column(
         nullable=False, default=ConfidenceLevel.MEDIUM,
+    )
+    # p123: snapshot of effective pricing_model/license_structure at compute time
+    # (subscription override ?? product default) — SET NULL if the taxonomy code is deleted
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="SET NULL"), nullable=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="SET NULL"), nullable=True,
     )
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,

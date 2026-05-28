@@ -9,7 +9,15 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.budget.models import BudgetAllocation, SpendForecast
-from app.domains.budget.schemas import BudgetAllocationCreate, BudgetAllocationRead, BudgetAllocationUpdate, SpendForecastRead
+from app.domains.budget.schemas import (
+    BudgetAllocationCreate,
+    BudgetAllocationRead,
+    BudgetAllocationUpdate,
+    BudgetByLicenseStructureRead,
+    BudgetByPricingModelRead,
+    ChargebackByLicenseRead,
+    SpendForecastRead,
+)
 from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
 from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr
@@ -41,6 +49,8 @@ def _row_to_budget_allocation_read(row) -> BudgetAllocationRead:
         fiscal_year=ba.fiscal_year,
         business_unit_id=ba.business_unit_id,
         business_unit_name=row.business_unit_name,
+        pricing_model=ba.pricing_model,
+        license_structure=ba.license_structure,
         budget_amount=ba.budget_amount,
         currency_code=ba.currency_code,
         budget_status=ba.budget_status,
@@ -119,7 +129,13 @@ async def list_forecasts(
     session: AsyncSession,
     fiscal_year: int | None = None,
 ) -> list[SpendForecastRead]:
-    """List all spend forecasts with product/vendor/BU names via JOIN."""
+    """List all spend forecasts with product/vendor/BU names via JOIN.
+
+    pricing_model and license_structure come from the snapshotted SpendForecast
+    columns (populated by generate_forecasts).  The COALESCE fallback to
+    Subscription / VendorProduct covers pre-p123 rows that were computed before
+    the snapshot columns existed.
+    """
     q = (
         select(
             SpendForecast,
@@ -127,6 +143,16 @@ async def list_forecasts(
             Vendor.vendor_name.label("vendor_name"),
             Vendor.vendor_id.label("vendor_id_joined"),
             BusinessUnit.unit_name.label("business_unit_name"),
+            func.coalesce(
+                SpendForecast.pricing_model,
+                Subscription.pricing_model,
+                VendorProduct.pricing_model,
+            ).label("effective_pricing_model"),
+            func.coalesce(
+                SpendForecast.license_structure,
+                Subscription.license_structure,
+                VendorProduct.license_structure,
+            ).label("effective_license_structure"),
         )
         .outerjoin(Subscription, SpendForecast.subscription_id == Subscription.subscription_id)
         .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
@@ -151,6 +177,8 @@ async def list_forecasts(
             currency_code=row.SpendForecast.currency_code,
             forecast_basis=row.SpendForecast.forecast_basis,
             confidence=row.SpendForecast.confidence,
+            pricing_model=row.effective_pricing_model,
+            license_structure=row.effective_license_structure,
             computed_at=row.SpendForecast.computed_at,
             created_at=row.SpendForecast.created_at,
             updated_at=row.SpendForecast.updated_at,
@@ -168,6 +196,8 @@ async def upsert_forecast(
     forecast_basis,
     confidence,
     tenant_id: uuid.UUID,
+    pricing_model: str | None = None,
+    license_structure: str | None = None,
 ) -> SpendForecast:
     """Insert or update a forecast for a subscription/fiscal_year pair."""
     q = select(SpendForecast).where(
@@ -187,6 +217,8 @@ async def upsert_forecast(
             currency_code=currency_code,
             forecast_basis=forecast_basis,
             confidence=confidence,
+            pricing_model=pricing_model,
+            license_structure=license_structure,
             computed_at=now,
             tenant_id=tenant_id,
         )
@@ -196,6 +228,8 @@ async def upsert_forecast(
         forecast.currency_code = currency_code
         forecast.forecast_basis = forecast_basis
         forecast.confidence = confidence
+        forecast.pricing_model = pricing_model
+        forecast.license_structure = license_structure
         forecast.computed_at = now
 
     await session.flush()
@@ -267,3 +301,161 @@ async def get_forecast_totals_by_bu(
         str(row.business_unit_id): row.total_forecast or Decimal("0")
         for row in result.all()
     }
+
+
+# ─── Pricing Model / License Structure Aggregations ──────────────────────────
+
+
+async def get_committed_spend_by_pricing_model(
+    session: AsyncSession,
+    fiscal_year: int,
+    *,
+    reporting_currency: str,
+    tenant_id: "UUID | None" = None,
+) -> list[BudgetByPricingModelRead]:
+    """Committed annual spend and forecast grouped by effective pricing model.
+
+    Effective pricing model = subscription override ?? product default.
+    Costs FX-normalised to ``reporting_currency``.
+    """
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    effective_pm = func.coalesce(Subscription.pricing_model, VendorProduct.pricing_model).label("pricing_model")
+    q = (
+        select(
+            effective_pm,
+            func.count(Subscription.subscription_id).label("subscription_count"),
+            func.sum(_normalised_cost_expr(fx)).label("total_committed"),
+            func.coalesce(
+                func.sum(_normalised_cost_expr(fx, SpendForecast.forecast_amount)), Decimal("0")
+            ).label("total_forecast"),
+        )
+        .select_from(Subscription)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .outerjoin(
+            SpendForecast,
+            and_(
+                SpendForecast.subscription_id == Subscription.subscription_id,
+                SpendForecast.fiscal_year == fiscal_year,
+                SpendForecast.deleted_at.is_(None),
+            ),
+        )
+        .where(Subscription.deleted_at.is_(None))
+        .group_by(func.coalesce(Subscription.pricing_model, VendorProduct.pricing_model))
+        .order_by(func.sum(_normalised_cost_expr(fx)).desc())
+    )
+    rows = (await session.execute(q)).all()
+    total_committed = sum(float(r.total_committed or 0) for r in rows) or 1.0
+    return [
+        BudgetByPricingModelRead(
+            pricing_model=row.pricing_model or "UNSPECIFIED",
+            subscription_count=row.subscription_count,
+            total_committed_spend=float(row.total_committed or 0),
+            total_forecast_spend=float(row.total_forecast or 0),
+            reporting_currency=reporting_currency,
+            pct_of_total_committed=round(float(row.total_committed or 0) / total_committed * 100, 2),
+        )
+        for row in rows
+    ]
+
+
+async def get_committed_spend_by_license_structure(
+    session: AsyncSession,
+    fiscal_year: int,
+    *,
+    reporting_currency: str,
+    tenant_id: "UUID | None" = None,
+) -> list[BudgetByLicenseStructureRead]:
+    """Committed annual spend and forecast grouped by effective license structure.
+
+    Effective license structure = subscription override ?? product default.
+    Costs FX-normalised to ``reporting_currency``.
+    """
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    effective_ls = func.coalesce(Subscription.license_structure, VendorProduct.license_structure).label("license_structure")
+    q = (
+        select(
+            effective_ls,
+            func.count(Subscription.subscription_id).label("subscription_count"),
+            func.sum(_normalised_cost_expr(fx)).label("total_committed"),
+            func.coalesce(
+                func.sum(_normalised_cost_expr(fx, SpendForecast.forecast_amount)), Decimal("0")
+            ).label("total_forecast"),
+        )
+        .select_from(Subscription)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .outerjoin(
+            SpendForecast,
+            and_(
+                SpendForecast.subscription_id == Subscription.subscription_id,
+                SpendForecast.fiscal_year == fiscal_year,
+                SpendForecast.deleted_at.is_(None),
+            ),
+        )
+        .where(Subscription.deleted_at.is_(None))
+        .group_by(func.coalesce(Subscription.license_structure, VendorProduct.license_structure))
+        .order_by(func.sum(_normalised_cost_expr(fx)).desc())
+    )
+    rows = (await session.execute(q)).all()
+    total_committed = sum(float(r.total_committed or 0) for r in rows) or 1.0
+    return [
+        BudgetByLicenseStructureRead(
+            license_structure=row.license_structure or "UNSPECIFIED",
+            subscription_count=row.subscription_count,
+            total_committed_spend=float(row.total_committed or 0),
+            total_forecast_spend=float(row.total_forecast or 0),
+            reporting_currency=reporting_currency,
+            pct_of_total_committed=round(float(row.total_committed or 0) / total_committed * 100, 2),
+        )
+        for row in rows
+    ]
+
+
+async def get_chargeback_by_license_structure(
+    session: AsyncSession,
+    *,
+    reporting_currency: str,
+    tenant_id: "UUID | None" = None,
+) -> list[ChargebackByLicenseRead]:
+    """Committed annual spend per business unit grouped by effective license structure.
+
+    Effective license structure = subscription override ?? product default.
+    Costs FX-normalised to ``reporting_currency``.
+
+    Finance teams use this to distinguish ENTERPRISE_WIDE costs (often pro-rated
+    across all BUs) from NAMED_USER / INTERNAL_USE_ONLY costs (charged to the
+    owning BU directly).
+    """
+    fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
+    effective_ls = func.coalesce(Subscription.license_structure, VendorProduct.license_structure)
+    q = (
+        select(
+            effective_ls.label("license_structure"),
+            Subscription.business_unit_id,
+            BusinessUnit.unit_name.label("business_unit_name"),
+            func.count(Subscription.subscription_id).label("sub_count"),
+            func.sum(_normalised_cost_expr(fx)).label("total_cost"),
+        )
+        .select_from(Subscription)
+        .outerjoin(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        .outerjoin(BusinessUnit, Subscription.business_unit_id == BusinessUnit.business_unit_id)
+        .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+        .where(Subscription.deleted_at.is_(None))
+        .group_by(effective_ls, Subscription.business_unit_id, BusinessUnit.unit_name)
+        .order_by(effective_ls, func.sum(_normalised_cost_expr(fx)).desc())
+    )
+    rows = (await session.execute(q)).all()
+    total_all = sum(float(r.total_cost or 0) for r in rows) or 1.0
+    return [
+        ChargebackByLicenseRead(
+            license_structure=row.license_structure or "UNSPECIFIED",
+            business_unit_id=str(row.business_unit_id) if row.business_unit_id else None,
+            business_unit_name=row.business_unit_name or "Unassigned",
+            subscription_count=row.sub_count or 0,
+            total_annual_spend=float(row.total_cost or 0),
+            reporting_currency=reporting_currency,
+            pct_of_total=round(float(row.total_cost or 0) / total_all * 100, 2),
+        )
+        for row in rows
+    ]

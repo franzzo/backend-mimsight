@@ -16,6 +16,8 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 class BudgetAllocationCreate(BaseModel):
     fiscal_year: int = Field(..., ge=2000, le=2100)
     business_unit_id: UUID | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
     budget_amount: Decimal = Field(..., ge=Decimal("0"))
     currency_code: str = Field(..., min_length=3, max_length=3)
     budget_status: BudgetStatus = BudgetStatus.DRAFT
@@ -23,6 +25,8 @@ class BudgetAllocationCreate(BaseModel):
 
 
 class BudgetAllocationUpdate(BaseModel):
+    pricing_model: str | None = None
+    license_structure: str | None = None
     budget_amount: Decimal | None = Field(None, ge=Decimal("0"))
     currency_code: str | None = Field(None, min_length=3, max_length=3)
     budget_status: BudgetStatus | None = None
@@ -37,6 +41,8 @@ class BudgetAllocationRead(ReadBaseModel):
     fiscal_year: int
     business_unit_id: UUID | None
     business_unit_name: str | None
+    pricing_model: str | None
+    license_structure: str | None
     budget_amount: Decimal
     currency_code: str
     budget_status: BudgetStatus
@@ -64,6 +70,10 @@ class SpendForecastRead(ReadBaseModel):
     currency_code: str
     forecast_basis: ForecastBasis
     confidence: ConfidenceLevel
+    # Effective pricing model and license structure snapshotted at compute time
+    # (subscription override ?? product default; NULL when neither source has a value)
+    pricing_model: str | None = None
+    license_structure: str | None = None
     computed_at: datetime
     created_at: datetime
     updated_at: datetime
@@ -120,6 +130,47 @@ class BudgetSummaryRead(ApiResponseModel):
 class ChargebackLineRead(ApiResponseModel):
     """Spend allocated to a cost centre for finance reporting."""
 
+    business_unit_id: str | None
+    business_unit_name: str
+    subscription_count: int
+    total_annual_spend: float
+    reporting_currency: str
+    pct_of_total: float
+
+
+# ─── Pricing Model / License Structure Budget Breakdowns ─────────────────────
+
+
+class BudgetByPricingModelRead(ApiResponseModel):
+    """Committed and forecast spend grouped by effective pricing model."""
+
+    pricing_model: str
+    subscription_count: int
+    total_committed_spend: float
+    total_forecast_spend: float
+    reporting_currency: str
+    pct_of_total_committed: float
+
+
+class BudgetByLicenseStructureRead(ApiResponseModel):
+    """Committed and forecast spend grouped by effective license structure."""
+
+    license_structure: str
+    subscription_count: int
+    total_committed_spend: float
+    total_forecast_spend: float
+    reporting_currency: str
+    pct_of_total_committed: float
+
+
+class ChargebackByLicenseRead(ApiResponseModel):
+    """Chargeback spend per business unit broken down by effective license structure.
+
+    Allows finance teams to distinguish ENTERPRISE_WIDE (cost spread across BUs)
+    from NAMED_USER / INTERNAL_USE_ONLY (cost charged directly to owning BU).
+    """
+
+    license_structure: str
     business_unit_id: str | None
     business_unit_name: str
     subscription_count: int

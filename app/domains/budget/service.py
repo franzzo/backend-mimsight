@@ -13,9 +13,12 @@ from app.domains.budget.schemas import (
     BudgetAllocationCreate,
     BudgetAllocationRead,
     BudgetAllocationUpdate,
+    BudgetByLicenseStructureRead,
+    BudgetByPricingModelRead,
     BudgetSummaryRead,
     BudgetVsActualRead,
     BudgetVarianceByBuRead,
+    ChargebackByLicenseRead,
     ChargebackLineRead,
     SpendForecastRead,
 )
@@ -46,6 +49,12 @@ async def create_budget(
     body: BudgetAllocationCreate,
     current_user: CurrentUser,
 ) -> BudgetAllocationRead:
+    from app.domains.taxonomy.models import TaxonomyLicenseStructure, TaxonomyPricingModel
+    from app.domains.taxonomy.service import validate_taxonomy_code as _validate_tax
+    if body.pricing_model is not None:
+        await _validate_tax(session, TaxonomyPricingModel, body.pricing_model, "pricing_model")
+    if body.license_structure is not None:
+        await _validate_tax(session, TaxonomyLicenseStructure, body.license_structure, "license_structure")
     return await repository.create_budget_allocation(session, body)
 
 
@@ -55,6 +64,12 @@ async def update_budget(
     body: BudgetAllocationUpdate,
     current_user: CurrentUser,
 ) -> BudgetAllocationRead:
+    from app.domains.taxonomy.models import TaxonomyLicenseStructure, TaxonomyPricingModel
+    from app.domains.taxonomy.service import validate_taxonomy_code as _validate_tax
+    if body.pricing_model is not None:
+        await _validate_tax(session, TaxonomyPricingModel, body.pricing_model, "pricing_model")
+    if body.license_structure is not None:
+        await _validate_tax(session, TaxonomyLicenseStructure, body.license_structure, "license_structure")
     allocation = await get_budget(session, budget_id)
     return await repository.update_budget_allocation(session, allocation, body)
 
@@ -268,6 +283,53 @@ async def get_chargeback_view(
     return rows
 
 
+# ─── Pricing Model / License Structure Analytics ─────────────────────────────
+
+
+async def get_chargeback_by_license_structure(
+    session: AsyncSession,
+    reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
+) -> list[ChargebackByLicenseRead]:
+    """Spend per business unit broken down by effective license structure."""
+    tenant_id = current_user.tenant_id if current_user else None
+    return await repository.get_chargeback_by_license_structure(
+        session, reporting_currency=reporting_currency, tenant_id=tenant_id
+    )
+
+
+async def get_budget_by_pricing_model(
+    session: AsyncSession,
+    fiscal_year: int,
+    reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
+) -> list[BudgetByPricingModelRead]:
+    """Committed and forecast spend grouped by effective pricing model."""
+    tenant_id = current_user.tenant_id if current_user else None
+    return await repository.get_committed_spend_by_pricing_model(
+        session,
+        fiscal_year,
+        reporting_currency=reporting_currency,
+        tenant_id=tenant_id,
+    )
+
+
+async def get_budget_by_license_structure(
+    session: AsyncSession,
+    fiscal_year: int,
+    reporting_currency: str = "USD",
+    current_user: CurrentUser | None = None,
+) -> list[BudgetByLicenseStructureRead]:
+    """Committed and forecast spend grouped by effective license structure."""
+    tenant_id = current_user.tenant_id if current_user else None
+    return await repository.get_committed_spend_by_license_structure(
+        session,
+        fiscal_year,
+        reporting_currency=reporting_currency,
+        tenant_id=tenant_id,
+    )
+
+
 # ─── SpendForecast Generation ────────────────────────────────────────────────
 
 
@@ -329,6 +391,9 @@ async def generate_forecasts(
     from app.shared.enums import SubscriptionStatus
     from app.domains.tenants.service import get_configuration
 
+    from sqlalchemy import or_
+    from app.domains.vendors.models import VendorProduct  # cross-domain JOIN dependency
+
     tenant_id = current_user.tenant_id
     config = await get_configuration(session, tenant_id)
     cpi = float(config.cpi_estimate_pct)
@@ -345,11 +410,32 @@ async def generate_forecasts(
     result = await session.execute(q)
     subscriptions = list(result.scalars().all())
 
+    # Batch-fetch VendorProduct rows for effective pricing_model / license_structure fallback
+    product_ids = list({sub.product_id for sub in subscriptions})
+    product_map: dict = {}
+    if product_ids:
+        prod_rows = (await session.execute(
+            select(VendorProduct.product_id, VendorProduct.pricing_model, VendorProduct.license_structure)
+            .where(VendorProduct.product_id.in_(product_ids))
+        )).all()
+        product_map = {row.product_id: row for row in prod_rows}
+
+    # Pricing models where usage/volume drives costs independently of escalation rate —
+    # HIGH confidence is not appropriate even when contractual terms exist.
+    _VARIABLE_COST_MODELS = frozenset({
+        "USAGE_BASED", "PER_API_CALL", "TIERED", "EXCHANGE_REDISTRIBUTOR_FEE",
+    })
+
     from datetime import date
     today_year = date.today().year
 
     count = 0
     for sub in subscriptions:
+        # Effective pricing_model/license_structure: sub override ?? product default
+        product = product_map.get(sub.product_id)
+        effective_pm = sub.pricing_model or (product.pricing_model if product else None)
+        effective_ls = sub.license_structure or (product.license_structure if product else None)
+
         # Determine contract start year to calculate target year offset
         contract_start_year = sub.contract.contract_start_date.year if sub.contract else fiscal_year
         year_offset = fiscal_year - contract_start_year + 1
@@ -366,7 +452,6 @@ async def generate_forecasts(
                 ContractEscalationTerm.applies_from_year <= year_offset,
             )
         )
-        from sqlalchemy import or_
         escalation_q = escalation_q.where(
             or_(
                 ContractEscalationTerm.applies_until_year.is_(None),
@@ -403,7 +488,13 @@ async def generate_forecasts(
             if found_contractual:
                 base_cost = Decimal(str(round(projected, 2)))
                 forecast_basis = ForecastBasis.CONTRACTUAL
-                confidence = ConfidenceLevel.HIGH
+                # Pricing-model-aware confidence: variable-cost models cannot be
+                # HIGH even with contractual escalation terms because usage volume
+                # drives actual cost independently of the contracted unit-price rate.
+                if effective_pm in _VARIABLE_COST_MODELS:
+                    confidence = ConfidenceLevel.MEDIUM
+                else:
+                    confidence = ConfidenceLevel.HIGH
 
         await repository.upsert_forecast(
             session=session,
@@ -414,6 +505,8 @@ async def generate_forecasts(
             forecast_basis=forecast_basis,
             confidence=confidence,
             tenant_id=tenant_id,
+            pricing_model=effective_pm,
+            license_structure=effective_ls,
         )
         count += 1
 

@@ -13,9 +13,12 @@ from app.domains.budget.schemas import (
     BudgetAllocationCreate,
     BudgetAllocationRead,
     BudgetAllocationUpdate,
+    BudgetByLicenseStructureRead,
+    BudgetByPricingModelRead,
     BudgetSummaryRead,
     BudgetVsActualRead,
     BudgetVarianceByBuRead,
+    ChargebackByLicenseRead,
     ChargebackLineRead,
     SpendForecastRead,
 )
@@ -99,6 +102,28 @@ async def get_budget_variance(
     return await service.get_budget_variance_by_bu(session, fiscal_year, reporting_currency, current_user)
 
 
+@budget_router.get("/by-pricing-model", response_model=list[BudgetByPricingModelRead])
+async def get_budget_by_pricing_model(
+    fiscal_year: int = Query(..., ge=2000, le=2100),
+    reporting_currency: str = Query("USD", min_length=3, max_length=3),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Committed and forecast spend broken down by effective pricing model."""
+    return await service.get_budget_by_pricing_model(session, fiscal_year, reporting_currency, current_user)
+
+
+@budget_router.get("/by-license-structure", response_model=list[BudgetByLicenseStructureRead])
+async def get_budget_by_license_structure(
+    fiscal_year: int = Query(..., ge=2000, le=2100),
+    reporting_currency: str = Query("USD", min_length=3, max_length=3),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Committed and forecast spend broken down by effective license structure."""
+    return await service.get_budget_by_license_structure(session, fiscal_year, reporting_currency, current_user)
+
+
 @budget_router.get("/chargeback", response_model=list[ChargebackLineRead])
 async def get_chargeback_view(
     reporting_currency: str = Query("USD", min_length=3, max_length=3),
@@ -107,6 +132,21 @@ async def get_chargeback_view(
 ):
     """Spend allocated to cost centres for finance chargeback reporting."""
     return await service.get_chargeback_view(session, reporting_currency, current_user)
+
+
+@budget_router.get("/chargeback-by-license-structure", response_model=list[ChargebackByLicenseRead])
+async def get_chargeback_by_license_structure(
+    reporting_currency: str = Query("USD", min_length=3, max_length=3),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """Chargeback spend per business unit broken down by effective license structure.
+
+    Allows finance teams to distinguish ENTERPRISE_WIDE costs (typically pro-rated
+    across all BUs) from NAMED_USER / INTERNAL_USE_ONLY costs (charged to the
+    owning BU directly).
+    """
+    return await service.get_chargeback_by_license_structure(session, reporting_currency, current_user)
 
 
 # ─── Spend Forecasts ─────────────────────────────────────────────────────────
