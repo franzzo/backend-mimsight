@@ -36,8 +36,16 @@ _SD_MEDIUM    = Decimal("25")
 def _switching_cost_from_difficulty(
     switching_difficulty_score: Decimal | None,
     annual_cost: Decimal,
+    license_structure: str | None = None,
 ) -> Decimal:
-    """Compute one-time switching cost from computed numeric score (0–100)."""
+    """Compute one-time switching cost from computed numeric score (0–100).
+
+    license_structure amplifier (applied after difficulty multiplier):
+      REDISTRIBUTION_LICENSE   → ×1.40
+      MACHINE_READABLE_LICENSE → ×1.35
+      ENTERPRISE_WIDE          → ×1.20
+      all others / None        → no amplification
+    """
     if switching_difficulty_score is None:
         return Decimal("0")
     if switching_difficulty_score >= _SD_VERY_HIGH:
@@ -48,7 +56,14 @@ def _switching_cost_from_difficulty(
         multiplier = Decimal("0.10")
     else:
         multiplier = Decimal("0.05")
-    return (annual_cost * multiplier).quantize(Decimal("0.01"))
+    base = annual_cost * multiplier
+    if license_structure == "REDISTRIBUTION_LICENSE":
+        base = base * Decimal("1.40")
+    elif license_structure == "MACHINE_READABLE_LICENSE":
+        base = base * Decimal("1.35")
+    elif license_structure == "ENTERPRISE_WIDE":
+        base = base * Decimal("1.20")
+    return base.quantize(Decimal("0.01"))
 
 
 async def estimate_scenario_switching_cost(
@@ -80,18 +95,24 @@ async def estimate_scenario_switching_cost(
         if action.subscription_id is None or action.current_cost is None:
             continue
         sub_row = await session.execute(
-            _select(Contract.vendor_id)
+            _select(Contract.vendor_id, Subscription.license_structure)
             .join(Subscription, Subscription.contract_id == Contract.contract_id)
             .where(Subscription.subscription_id == action.subscription_id)
         )
-        source_vendor_id = sub_row.scalar_one_or_none()
+        sub_data = sub_row.one_or_none()
+        if sub_data is None:
+            continue
+        source_vendor_id = sub_data[0]
+        license_structure = sub_data[1]
         if source_vendor_id is None:
             continue
         vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
             session, tenant_id, source_vendor_id
         )
         sw = vendor_risk.switching_difficulty if vendor_risk else None
-        total += _switching_cost_from_difficulty(sw, Decimal(str(action.current_cost)))
+        total += _switching_cost_from_difficulty(
+            sw, Decimal(str(action.current_cost)), license_structure
+        )
     return total
 
 
@@ -291,6 +312,7 @@ async def compute_scenario_tco(
                     switching_cost = _switching_cost_from_difficulty(
                         source_vendor_risk.switching_difficulty,
                         action.current_cost,
+                        subscription.license_structure if subscription else None,
                     )
                 # Risk-informed amplifier: high-criticality vendors cost more to exit
                 if source_vendor_risk is not None:
@@ -326,6 +348,11 @@ async def compute_scenario_tco(
             total_switching_cost += switching_cost
 
         elif action.action_type == ScenarioActionType.CONSOLIDATE_VENDOR:
+            # Fetch source subscription first so license_structure is available below
+            subscription = await _get_subscription(
+                session, action.subscription_id, tenant_id
+            )
+
             # Savings = full cost of the cancelled subscription
             annual_savings = action.current_cost - action.proposed_cost
             year1_savings += annual_savings
@@ -337,6 +364,7 @@ async def compute_scenario_tco(
                 switching_cost = _switching_cost_from_difficulty(
                     source_vendor_risk.switching_difficulty,
                     action.current_cost,
+                    subscription.license_structure if subscription else None,
                 )
                 total_switching_cost += switching_cost
 
@@ -385,12 +413,7 @@ async def compute_scenario_tco(
                     year3_uplift_cost += y3_uplift
 
             # Phase 2A Gap 1c: Transition risk for the subscription being consolidated away
-            product_id = None
-            subscription = await _get_subscription(
-                session, action.subscription_id, tenant_id
-            )
-            if subscription:
-                product_id = subscription.product_id
+            product_id = subscription.product_id if subscription else None
             if product_id is not None:
                 criticality = await vendor_service.get_product_criticality(
                     session, product_id

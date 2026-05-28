@@ -512,6 +512,40 @@ async def get_subscription_names_batch(
     }
 
 
+async def get_subscription_license_structures_batch(
+    session: AsyncSession, subscription_ids: list[UUID]
+) -> dict[UUID, str | None]:
+    """Return license_structure for a batch of subscriptions.
+
+    Single SELECT on subscriptions — no JOIN needed (license_structure is a direct column).
+    Returns {subscription_id: license_structure | None}. Missing IDs are absent from result.
+    """
+    if not subscription_ids:
+        return {}
+    rows = await session.execute(
+        select(Subscription.subscription_id, Subscription.license_structure)
+        .where(Subscription.subscription_id.in_(subscription_ids))
+    )
+    return {row.subscription_id: row.license_structure for row in rows}
+
+
+async def get_subscription_vendor_ids_batch(
+    session: AsyncSession, subscription_ids: list[UUID]
+) -> dict[UUID, UUID | None]:
+    """Return vendor_id for a batch of subscriptions.
+
+    vendor_id is a direct column on Subscription — no JOIN needed.
+    Returns {subscription_id: vendor_id | None}. Missing IDs are absent from result.
+    """
+    if not subscription_ids:
+        return {}
+    rows = await session.execute(
+        select(Subscription.subscription_id, Subscription.vendor_id)
+        .where(Subscription.subscription_id.in_(subscription_ids))
+    )
+    return {row.subscription_id: row.vendor_id for row in rows}
+
+
 async def get_contract_cross_domain_names(
     session: AsyncSession, contract_id: UUID
 ) -> dict:

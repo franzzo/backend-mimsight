@@ -102,6 +102,9 @@ class ScenarioActionCreate(BaseModel):
     # Session 02: CONSOLIDATE_VENDOR target
     target_vendor_id: UUID | None = None
     target_subscription_id: UUID | None = None
+    # p132: negotiation target for RENEGOTIATE_PRICE actions (not user-supplied for snapshots)
+    proposed_pricing_model: str | None = None
+    proposed_license_structure: str | None = None
 
     @model_validator(mode="after")
     def consolidate_vendor_requires_target(self) -> "ScenarioActionCreate":
@@ -133,6 +136,9 @@ class ScenarioActionUpdate(BaseModel):
     action_status: ActionStatus | None = None
     implemented_date: date | None = None
     implemented_by: UUID | None = None
+    # p132: negotiation target for RENEGOTIATE_PRICE actions
+    proposed_pricing_model: str | None = None
+    proposed_license_structure: str | None = None
 
 
 class ScenarioActionRead(ReadBaseModel):
@@ -168,6 +174,11 @@ class ScenarioActionRead(ReadBaseModel):
     implementer_name: str | None
     actual_savings: Decimal | None
     variance_notes: str | None
+    # p132: snapshot + proposal fields
+    pricing_model: str | None = None
+    license_structure: str | None = None
+    proposed_pricing_model: str | None = None
+    proposed_license_structure: str | None = None
 
 
 # ─── Phase 9A: Actual Savings Update ───────────────────────────────────────
@@ -297,6 +308,7 @@ class ScenarioSuggestion(ApiResponseModel):
     estimated_savings: Decimal
     reason: str
     coverage_gap_risk: str | None = None
+    savings_confidence: str | None = None
     # Session 02: pre-populated for CONSOLIDATE_VENDOR suggestions from overlap engine
     target_vendor_id: UUID | None = None
     target_vendor_name: str | None = None

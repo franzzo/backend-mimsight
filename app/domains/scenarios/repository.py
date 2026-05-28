@@ -371,6 +371,10 @@ def _row_to_action_read(row) -> ScenarioActionRead:
         implementer_name=row.implementer_name,
         actual_savings=a.actual_savings,
         variance_notes=a.variance_notes,
+        pricing_model=a.pricing_model,
+        license_structure=a.license_structure,
+        proposed_pricing_model=a.proposed_pricing_model,
+        proposed_license_structure=a.proposed_license_structure,
     )
 
 

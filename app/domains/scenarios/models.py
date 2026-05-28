@@ -159,6 +159,20 @@ class ScenarioAction(SoftDeleteMixin, TenantScopedMixin, Base):
     target_subscription_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("subscriptions.subscription_id", ondelete="SET NULL"), nullable=True,
     )
+    # p132: snapshot of subscription pricing model / license structure at action creation time
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="SET NULL"), nullable=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="SET NULL"), nullable=True,
+    )
+    # p132: negotiation target for RENEGOTIATE_PRICE actions; NULL for all other types
+    proposed_pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="SET NULL"), nullable=True,
+    )
+    proposed_license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="SET NULL"), nullable=True,
+    )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,

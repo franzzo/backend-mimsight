@@ -106,13 +106,25 @@ def compute_seat_reduction_savings(
     proposed_seats: int,
     per_seat_cost: Decimal,
     volume_discount_factor: Decimal = _DEFAULT_VOLUME_DISCOUNT_IMPACT_FACTOR,
+    pricing_model: str | None = None,
 ) -> tuple[Decimal, bool]:
     """Compute adjusted seat reduction savings (R-CST-03).
 
     Returns (adjusted_savings, volume_discount_warning).
     The warning flag is True when a seat reduction would likely change
     the volume discount tier.
+
+    MODULE_BASED: returns (0, False) — seat count changes do not directly reduce
+    cost on module-based contracts; caller should treat as RENEGOTIATE_PRICE.
+    TIERED: applies the standard formula but forces volume_discount_warning=True
+    because tier-boundary effects are not modelled.
     """
+    if pricing_model == "MODULE_BASED":
+        raise BusinessRuleViolation(
+            "REDUCE-SEATS-MODULE-BASED",
+            "Seat reduction is invalid for MODULE_BASED contracts; use RENEGOTIATE_PRICE instead.",
+        )
+
     seat_diff = current_seats - proposed_seats
     if seat_diff <= 0:
         return Decimal("0"), False
@@ -121,6 +133,9 @@ def compute_seat_reduction_savings(
     adjusted_savings = (simple_savings * volume_discount_factor).quantize(
         Decimal("0.01")
     )
+    if pricing_model == "TIERED":
+        # Tier-boundary effects are not modelled — always warn
+        return adjusted_savings, True
     # Flag if reduction is more than 20% of current seats — likely tier change
     volume_discount_warning = seat_diff > (current_seats * Decimal("0.20"))
     return adjusted_savings, volume_discount_warning
@@ -591,6 +606,10 @@ async def clone_scenario(
             action_notes=orig_action.action_notes,
             target_vendor_id=orig_action.target_vendor_id,
             target_subscription_id=orig_action.target_subscription_id,
+            pricing_model=orig_action.pricing_model,
+            license_structure=orig_action.license_structure,
+            proposed_pricing_model=orig_action.proposed_pricing_model,
+            proposed_license_structure=orig_action.proposed_license_structure,
         )
         await repo.create_action(session, cloned_action)
 
@@ -633,6 +652,18 @@ async def create_action(
     sub = await contract_repo.get_subscription_by_id(session, data.subscription_id)
     if not sub:
         raise EntityNotFound("Subscription", data.subscription_id)
+
+    if data.action_type == ScenarioActionType.REDUCE_SEATS:
+        if sub.pricing_model == "MODULE_BASED":
+            raise BusinessRuleViolation(
+                "REDUCE-SEATS-MODULE-BASED",
+                "Seat reduction is invalid for MODULE_BASED contracts; use RENEGOTIATE_PRICE instead.",
+            )
+        if sub.pricing_model not in (None, "PER_SEAT", "TIERED"):
+            raise BusinessRuleViolation(
+                "REDUCE-SEATS-INVALID-PRICING-MODEL",
+                f"REDUCE_SEATS is only valid for PER_SEAT or TIERED contracts, not '{sub.pricing_model}'.",
+            )
 
     # Validate substitute_product_id FK if provided
     if data.substitute_product_id is not None:
@@ -693,6 +724,10 @@ async def create_action(
         action_notes=data.action_notes,
         target_vendor_id=data.target_vendor_id,
         target_subscription_id=data.target_subscription_id,
+        pricing_model=sub.pricing_model,
+        license_structure=sub.license_structure,
+        proposed_pricing_model=data.proposed_pricing_model,
+        proposed_license_structure=data.proposed_license_structure,
     )
     action = await repo.create_action(session, action)
 
@@ -953,6 +988,8 @@ async def get_suggestions(
     for sub, usage_record in under_utilised:
         if not sub.licensed_seats or not sub.per_seat_cost:
             continue
+        if sub.pricing_model not in ("PER_SEAT", "TIERED"):
+            continue
         _un = under_names.get(sub.subscription_id, {})
         product_name = _un.get("product_name") or "Unknown"
         vendor_name = _un.get("vendor_name") or "Unknown"
@@ -962,10 +999,16 @@ async def get_suggestions(
             current_seats=sub.licensed_seats,
             proposed_seats=actual,
             per_seat_cost=sub.per_seat_cost,
+            pricing_model=sub.pricing_model,
         )
         excess_seats = sub.licensed_seats - actual
 
-        warning_note = " Volume discount tier may change." if volume_warning else ""
+        if sub.pricing_model == "TIERED":
+            warning_note = " Tier-boundary effects may increase actual savings beyond the estimate."
+        elif volume_warning:
+            warning_note = " Volume discount tier may change."
+        else:
+            warning_note = ""
         reason = (
             f"Utilisation at {usage_record.utilisation_pct}% "
             f"(threshold: {config.under_utilised_threshold_pct}%). "
@@ -987,43 +1030,46 @@ async def get_suggestions(
             annual_cost=sub.annual_cost,
             estimated_savings=adjusted_savings,
             reason=reason,
+            savings_confidence="INDICATIVE" if sub.pricing_model == "TIERED" else None,
         ))
 
     # 3. CRITICAL/HIGH overlaps -> suggest vendor consolidation
+    all_overlaps: list = []
     for severity in ("CRITICAL", "HIGH"):
         overlaps, _total = await overlap_repo.list_overlaps(
             session, severity=severity, limit=100, offset=0
         )
-        for ov in overlaps:
-            estimated_savings = ov.potential_savings_low or Decimal("0")
+        all_overlaps.extend(overlaps)
 
-            # Auto-populate the consolidation target from the overlap's vendor B side
-            # (vendor_b_name, product_a/b relationships removed — using product_b_id FK)
-            target_vendor_id = None  # populated via explicit repo JOIN if needed
-            target_vendor_name = None  # populated via explicit repo JOIN if needed
-            # Source vendor from product A side — use product_a_id FK column
-            _vendor_id = None  # populated via explicit repo JOIN if needed
+    if all_overlaps:
+        overlap_vendor_id_map = await contract_repo.get_subscription_vendor_ids_batch(
+            session, [ov.subscription_a_id for ov in all_overlaps]
+        )
+    else:
+        overlap_vendor_id_map = {}
 
-            suggestions.append(ScenarioSuggestion(
-                action_type=ScenarioActionType.CONSOLIDATE_VENDOR,
-                subscription_id=ov.subscription_a_id,
-                product_name=f"Overlap pair ({ov.overlap_severity})",
-                vendor_name=f"Score: {ov.composite_overlap_score}%",
-                vendor_id=_vendor_id,
-                annual_cost=ov.combined_annual_cost or Decimal("0"),
-                estimated_savings=estimated_savings,
-                reason=(
-                    f"{ov.overlap_severity} overlap "
-                    f"(score: {ov.composite_overlap_score}%)"
-                ),
-                coverage_gap_risk=(
-                    f"Commodity: {ov.commodity_overlap_pct}%, "
-                    f"Market: {ov.market_overlap_pct}%, "
-                    f"Datatype: {ov.datatype_overlap_pct}%"
-                ),
-                target_vendor_id=target_vendor_id,
-                target_vendor_name=target_vendor_name,
-            ))
+    for ov in all_overlaps:
+        estimated_savings = ov.potential_savings_low or Decimal("0")
+        suggestions.append(ScenarioSuggestion(
+            action_type=ScenarioActionType.CONSOLIDATE_VENDOR,
+            subscription_id=ov.subscription_a_id,
+            product_name=f"Overlap pair ({ov.overlap_severity})",
+            vendor_name=f"Score: {ov.composite_overlap_score}%",
+            vendor_id=overlap_vendor_id_map.get(ov.subscription_a_id),
+            annual_cost=ov.combined_annual_cost or Decimal("0"),
+            estimated_savings=estimated_savings,
+            reason=(
+                f"{ov.overlap_severity} overlap "
+                f"(score: {ov.composite_overlap_score}%)"
+            ),
+            coverage_gap_risk=(
+                f"Commodity: {ov.commodity_overlap_pct}%, "
+                f"Market: {ov.market_overlap_pct}%, "
+                f"Datatype: {ov.datatype_overlap_pct}%"
+            ),
+            target_vendor_id=None,
+            target_vendor_name=None,
+        ))
 
     # 4. High cost-premium subscriptions -> suggest seat reduction
     seat_subs = await cost_repo.get_subscriptions_with_seat_data(session, bu_ids=bu_ids)
@@ -1032,6 +1078,8 @@ async def get_suggestions(
     )
     for sub in seat_subs:
         if not sub.actual_users or sub.actual_users <= 0:
+            continue
+        if sub.pricing_model not in ("PER_SEAT", "TIERED"):
             continue
         cost_per_active = (sub.annual_cost / Decimal(sub.actual_users)).quantize(
             Decimal("0.01")
@@ -1058,9 +1106,15 @@ async def get_suggestions(
             current_seats=sub.licensed_seats,
             proposed_seats=sub.actual_users,
             per_seat_cost=cost_per_licensed,
+            pricing_model=sub.pricing_model,
         )
 
-        warning_note = " Volume discount tier may change." if volume_warning else ""
+        if sub.pricing_model == "TIERED":
+            warning_note = " Tier-boundary effects may increase actual savings beyond the estimate."
+        elif volume_warning:
+            warning_note = " Volume discount tier may change."
+        else:
+            warning_note = ""
         suggestions.append(ScenarioSuggestion(
             action_type=ScenarioActionType.REDUCE_SEATS,
             subscription_id=sub.subscription_id,
@@ -1070,6 +1124,7 @@ async def get_suggestions(
             annual_cost=sub.annual_cost,
             estimated_savings=adjusted_savings,
             reason=f"Cost premium at {premium_pct}% (active vs licensed seat cost).{warning_note}",
+            savings_confidence="INDICATIVE" if sub.pricing_model == "TIERED" else None,
         ))
 
     # ─── Source 5: Attestation Cancel Signals ────────────────────────────────
@@ -1109,6 +1164,19 @@ async def get_suggestions(
             seen[key] = len(deduped)
             deduped.append(s)
 
+    # Batch-fetch license_structure for CONSOLIDATE_VENDOR suggestions so the
+    # enrichment loop below can append exit-complexity notes without per-row queries.
+    consolidate_sub_ids = [
+        s.subscription_id
+        for s in deduped
+        if s.action_type == ScenarioActionType.CONSOLIDATE_VENDOR
+    ]
+    sub_license_map: dict = {}
+    if consolidate_sub_ids:
+        sub_license_map = await contract_repo.get_subscription_license_structures_batch(
+            session, consolidate_sub_ids
+        )
+
     # Phase 4b: enrich suggestions with vendor risk context — switching_difficulty
     # and business_criticality surface as coverage_gap_risk warnings so procurement
     # managers see exit risk alongside savings opportunity.
@@ -1118,27 +1186,42 @@ async def get_suggestions(
 
     enriched: list[ScenarioSuggestion] = []
     for s in deduped:
-        if s.vendor_id is None or s.vendor_id not in risk_by_vendor:
-            enriched.append(s)
-            continue
-        vrs = risk_by_vendor[s.vendor_id]
         risk_notes: list[str] = []
-        if vrs.quadrant == "STRATEGIC_LOCKIN":
-            risk_notes.append(
-                f"Strategic lock-in — switching difficulty {vrs.switching_difficulty:.0f}/100"
-            )
-        elif vrs.switching_difficulty >= Decimal("75"):
-            risk_notes.append(
-                f"Very high switching difficulty ({vrs.switching_difficulty:.0f}/100)"
-            )
-        elif vrs.switching_difficulty >= Decimal("50"):
-            risk_notes.append(
-                f"High switching difficulty ({vrs.switching_difficulty:.0f}/100)"
-            )
-        if vrs.business_criticality >= Decimal("75"):
-            risk_notes.append(
-                f"business criticality {vrs.business_criticality:.0f}/100"
-            )
+
+        if s.vendor_id is not None and s.vendor_id in risk_by_vendor:
+            vrs = risk_by_vendor[s.vendor_id]
+            if vrs.quadrant == "STRATEGIC_LOCKIN":
+                risk_notes.append(
+                    f"Strategic lock-in — switching difficulty {vrs.switching_difficulty:.0f}/100"
+                )
+            elif vrs.switching_difficulty >= Decimal("75"):
+                risk_notes.append(
+                    f"Very high switching difficulty ({vrs.switching_difficulty:.0f}/100)"
+                )
+            elif vrs.switching_difficulty >= Decimal("50"):
+                risk_notes.append(
+                    f"High switching difficulty ({vrs.switching_difficulty:.0f}/100)"
+                )
+            if vrs.business_criticality >= Decimal("75"):
+                risk_notes.append(
+                    f"business criticality {vrs.business_criticality:.0f}/100"
+                )
+
+        if s.action_type == ScenarioActionType.CONSOLIDATE_VENDOR:
+            ls = sub_license_map.get(s.subscription_id)
+            if ls == "REDISTRIBUTION_LICENSE":
+                risk_notes.append(
+                    "Redistribution license — exit requires renegotiation of data redistribution rights"
+                )
+            elif ls == "MACHINE_READABLE_LICENSE":
+                risk_notes.append(
+                    "Machine-readable license — exit may require audit of derived data pipelines"
+                )
+            elif ls == "ENTERPRISE_WIDE":
+                risk_notes.append(
+                    "Enterprise-wide license — consolidation may trigger volume renegotiation"
+                )
+
         if risk_notes:
             existing = s.coverage_gap_risk or ""
             sep = " | " if existing else ""
