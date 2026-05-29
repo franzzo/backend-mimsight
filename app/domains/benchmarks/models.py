@@ -100,6 +100,15 @@ class BenchmarkContribution(SoftDeleteMixin, TimestampMixin, Base):
     discount_from_list: Mapped[Decimal | None] = mapped_column(
         Numeric(5, 2), nullable=True,
     )
+    # p135: effective pricing model + license structure at contribution time
+    # (subscription-level override ?? product catalog default)
+    # SET NULL FK — archival data must survive taxonomy code retirement
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="SET NULL"), nullable=True, index=True,
+    )
     __table_args__ = (
         UniqueConstraint("tenant_id", "product_id", name="uq_benchmark_contribution_tenant_product"),
     )
@@ -121,7 +130,10 @@ class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
     """
     __tablename__ = "benchmark_aggregates"
     __table_args__ = (
-        UniqueConstraint("product_id", "time_period", name="uq_benchmark_aggregate_product_period"),
+        UniqueConstraint(
+            "product_id", "time_period", "pricing_model", "license_structure",
+            name="uq_benchmark_aggregate_product_period",
+        ),
     )
 
     aggregate_id: Mapped[uuid.UUID] = mapped_column(
@@ -164,9 +176,18 @@ class BenchmarkAggregate(SoftDeleteMixin, TimestampMixin, Base):
     median_per_market_cost: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
-    # JSONB: most common durations, payment frequencies
+    # JSONB: most common durations, payment frequencies, pricing model distribution
     common_contract_terms: Mapped[dict | None] = mapped_column(
         JSONB, nullable=True,
+    )
+    # p135: product catalog's primary pricing structure at aggregate-compute time
+    # Enables filtering without joining through vendor_products
+    # SET NULL FK — archival aggregate must survive taxonomy code retirement
+    pricing_model: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_pricing_models.code", ondelete="SET NULL"), nullable=True,
+    )
+    license_structure: Mapped[str | None] = mapped_column(
+        String(100), ForeignKey("taxonomy_license_structures.code", ondelete="SET NULL"), nullable=True,
     )
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow,

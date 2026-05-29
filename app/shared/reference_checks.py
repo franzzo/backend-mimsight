@@ -14,6 +14,7 @@ from app.domains.portfolio_insights.models import (
     ProductEmbeddednessRating,
     TenantSubscriptionEmbeddedness,
 )
+from app.domains.benchmarks.models import BenchmarkAggregate, BenchmarkContribution  # cross-domain reference checks
 from app.domains.budget.models import SpendForecast  # cross-domain reference checks
 from app.domains.contracts.models import Subscription, SubscriptionDependency  # cross-domain reference checks
 from app.domains.vendors.models import (
@@ -55,6 +56,8 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
         (VendorProduct, VendorProduct.pricing_model, "pricing_model"),
         (Subscription, Subscription.pricing_model, "pricing_model"),  # p122
         (SpendForecast, SpendForecast.pricing_model, "pricing_model"),  # p123
+        (BenchmarkContribution, BenchmarkContribution.pricing_model, "pricing_model"),  # p135
+        (BenchmarkAggregate, BenchmarkAggregate.pricing_model, "pricing_model"),  # p136
     ],
     "criticalities": [
         (VendorProduct, VendorProduct.product_criticality, "product_criticality"),
@@ -102,6 +105,8 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
         (Vendor, Vendor.license_structure, "license_structure"),
         (Subscription, Subscription.license_structure, "license_structure"),
         (SpendForecast, SpendForecast.license_structure, "license_structure"),  # p123
+        (BenchmarkContribution, BenchmarkContribution.license_structure, "license_structure"),  # p135
+        (BenchmarkAggregate, BenchmarkAggregate.license_structure, "license_structure"),  # p136
     ],
     # p104: regulatory_relevance — subscriptions.regulatory_relevance (tenant-scoped)
     "regulatory_relevance": [

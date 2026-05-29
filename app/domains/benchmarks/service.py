@@ -194,6 +194,12 @@ async def _get_subscription_product_data(
             # discount was granted — so it is the wrong signal here.
             has_multi_year_discount = contract_duration_months > 12
 
+    # Effective pricing model + license structure: subscription override takes priority;
+    # fall back to the product catalog default so the contribution is never unlabelled.
+    catalog_pm, catalog_ls = await repo.get_product_pricing_dimensions(session, product_id)
+    effective_pricing_model = sub.pricing_model or catalog_pm
+    effective_license_structure = sub.license_structure or catalog_ls
+
     return {
         "product_id": product_id,
         "annual_cost_normalised": annual_cost_normalised,
@@ -207,6 +213,8 @@ async def _get_subscription_product_data(
         "discount_from_list": None,  # requires list-price data; populated externally when available
         "is_active": True,
         "is_opted_in": True,
+        "pricing_model": effective_pricing_model,
+        "license_structure": effective_license_structure,
     }
 
 
@@ -461,8 +469,19 @@ async def compute_aggregates(
     if not contributions:
         return None
 
-    # Build value lists from stored contribution fields
-    per_seat_costs = [c.per_seat_cost for c in contributions if c.per_seat_cost is not None]
+    # Product catalog pricing dimensions — tag the aggregate so it can be filtered
+    # without joining through vendor_products (fixes the proxy-filter bug).
+    catalog_pm, catalog_ls = await repo.get_product_pricing_dimensions(session, product_id)
+
+    # per_seat_cost is only the primary cost unit for PER_SEAT pricing.
+    # Contributions with NULL pricing_model (pre-p135 rows) are included for
+    # backward compatibility; non-PER_SEAT contributions are excluded to prevent
+    # cross-model pollution of the per-seat median statistic.
+    per_seat_costs = [
+        c.per_seat_cost for c in contributions
+        if c.per_seat_cost is not None
+        and (c.pricing_model is None or c.pricing_model == "PER_SEAT")
+    ]
     annual_costs = [c.annual_cost_normalised for c in contributions]
     escalation_rates = [c.escalation_rate for c in contributions if c.escalation_rate is not None]
     discount_rates = [c.discount_from_list for c in contributions if c.discount_from_list is not None]
@@ -484,6 +503,8 @@ async def compute_aggregates(
     from collections import Counter
     durations = [c.contract_duration_months for c in contributions if c.contract_duration_months is not None]
     multi_year = [c.has_multi_year_discount for c in contributions if c.has_multi_year_discount is not None]
+    pm_values = [c.pricing_model for c in contributions if c.pricing_model is not None]
+    ls_values = [c.license_structure for c in contributions if c.license_structure is not None]
     common_terms: dict = {}
     if durations:
         modal_duration = Counter(durations).most_common(1)[0][0]
@@ -492,8 +513,12 @@ async def compute_aggregates(
         common_terms["pct_with_multi_year_discount"] = round(
             sum(multi_year) / len(multi_year) * 100, 1
         )
+    if pm_values:
+        common_terms["pricing_model_distribution"] = dict(Counter(pm_values))
+    if ls_values:
+        common_terms["license_structure_distribution"] = dict(Counter(ls_values))
 
-    existing = await repo.get_aggregate_by_period(session, product_id, time_period)
+    existing = await repo.get_aggregate_by_period(session, product_id, time_period, catalog_pm, catalog_ls)
     if existing:
         existing.contributor_count = contributor_count
         existing.median_per_seat_cost = _percentile(per_seat_costs, 50)
@@ -505,6 +530,8 @@ async def compute_aggregates(
         existing.median_per_commodity_cost = _percentile(per_commodity, 50)
         existing.median_per_market_cost = _percentile(per_market, 50)
         existing.common_contract_terms = common_terms or None
+        existing.pricing_model = catalog_pm
+        existing.license_structure = catalog_ls
         existing.computed_at = datetime.now(timezone.utc)
         await session.flush()
         return existing
@@ -522,6 +549,8 @@ async def compute_aggregates(
         median_per_commodity_cost=_percentile(per_commodity, 50),
         median_per_market_cost=_percentile(per_market, 50),
         common_contract_terms=common_terms or None,
+        pricing_model=catalog_pm,
+        license_structure=catalog_ls,
         computed_at=datetime.now(timezone.utc),
     )
     return await repo.save_aggregate(session, aggregate)
@@ -560,6 +589,8 @@ async def get_product_benchmark(
         "product_name": product_name_val,
         "vendor_name": vendor_name_val,
         "vendor_id": vendor_id_val,
+        "pricing_model": aggregate.pricing_model,
+        "license_structure": aggregate.license_structure,
     })
 
 
@@ -649,6 +680,8 @@ async def get_tenant_position(
         has_benchmark=has_benchmark,
         lock_in_pricing_tax=lock_in_pricing_tax,
         lock_in_context=lock_in_context,
+        pricing_model=aggregate.pricing_model if aggregate else None,
+        license_structure=aggregate.license_structure if aggregate else None,
     )
 
 
@@ -706,6 +739,12 @@ async def get_subscription_benchmark_summary(
 
     position = await get_tenant_position(session, tenant_id, sub.product_id)
 
+    # Effective pricing dimensions for this subscription — used to contextualize
+    # which peer group the benchmark comparison represents.
+    catalog_pm, catalog_ls = await repo.get_product_pricing_dimensions(session, sub.product_id)
+    effective_pm = sub.pricing_model or catalog_pm
+    effective_ls = sub.license_structure or catalog_ls
+
     if position is None:
         # get_tenant_position returns None only when the tenant has no active
         # opted-in contribution for this product, so the reason is always
@@ -720,6 +759,8 @@ async def get_subscription_benchmark_summary(
             tenant_per_seat_cost=None,
             contributor_count=0,
             time_period=None,
+            pricing_model=effective_pm,
+            license_structure=effective_ls,
         )
 
     return SubscriptionBenchmarkSummary(
@@ -733,6 +774,8 @@ async def get_subscription_benchmark_summary(
         tenant_per_seat_cost=position.tenant_per_seat_cost,
         contributor_count=position.contributor_count,
         time_period=position.time_period if position.has_benchmark else None,
+        pricing_model=effective_pm,
+        license_structure=effective_ls,
     )
 
 
@@ -778,6 +821,7 @@ async def get_escalation_rate_benchmark(
     vendor_id: UUID,
     product_criticality: str | None = None,
     pricing_model: str | None = None,
+    license_structure: str | None = None,
 ) -> VendorEscalationBenchmarkRead | None:
     """Average escalation rate across all of a vendor's benchmarked products.
 
@@ -798,6 +842,7 @@ async def get_escalation_rate_benchmark(
         session, vendor_id,
         product_criticality=product_criticality,
         pricing_model=pricing_model,
+        license_structure=license_structure,
     )
     if not aggregates:
         return VendorEscalationBenchmarkRead(
@@ -811,6 +856,7 @@ async def get_escalation_rate_benchmark(
             uplift_assessment=None,
             product_criticality_filter=product_criticality,
             pricing_model_filter=pricing_model,
+            license_structure_filter=license_structure,
         )
 
     rates = [a.avg_escalation_rate for a in aggregates if a.avg_escalation_rate is not None]
@@ -836,6 +882,7 @@ async def get_escalation_rate_benchmark(
         uplift_assessment=uplift_assessment,
         product_criticality_filter=product_criticality,
         pricing_model_filter=pricing_model,
+        license_structure_filter=license_structure,
     )
 
 
@@ -866,17 +913,12 @@ async def get_vendor_pricing_comparison(
     vendor_ids: list[UUID],
     product_criticality: str | None = None,
     pricing_model: str | None = None,
+    license_structure: str | None = None,
 ) -> list[dict]:
     """Compare pricing patterns across multiple vendors.
 
     Returns a list of VendorEscalationBenchmarkRead-like dicts, one per vendor.
     Only returns vendors with at least one aggregate (contributor_count >= 5).
-
-    Args:
-        product_criticality: Optional filter — benchmark only products matching
-            this criticality level (e.g. "CRITICAL" or "STANDARD").
-        pricing_model: Optional filter — benchmark only products matching this
-            pricing model (e.g. "PER_TERMINAL" or "PER_ENTERPRISE").
     """
     results = []
     for vendor_id in vendor_ids:
@@ -884,6 +926,7 @@ async def get_vendor_pricing_comparison(
             session, vendor_id,
             product_criticality=product_criticality,
             pricing_model=pricing_model,
+            license_structure=license_structure,
         )
         if escalation and escalation.product_count > 0:
             results.append(escalation.model_dump())

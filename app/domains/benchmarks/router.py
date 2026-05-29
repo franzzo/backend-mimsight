@@ -227,8 +227,13 @@ async def get_vendor_escalation_rate(
     ),
     pricing_model: str | None = Query(
         None,
-        description="Filter by product pricing model (e.g. 'PER_TERMINAL', 'PER_ENTERPRISE'). "
+        description="Filter by product pricing model (e.g. 'PER_SEAT', 'PER_DATASET'). "
         "Omit to include all pricing structures.",
+    ),
+    license_structure: str | None = Query(
+        None,
+        description="Filter by license structure (e.g. 'NAMED_USER', 'ENTERPRISE_WIDE'). "
+        "Omit to include all license structures.",
     ),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
@@ -240,12 +245,14 @@ async def get_vendor_escalation_rate(
     Includes vendor uplift reference band and switching difficulty context.
 
     Use product_criticality to benchmark CRITICAL products separately from STANDARD.
-    Use pricing_model to segment by pricing structure (e.g. PER_TERMINAL vs PER_ENTERPRISE).
+    Use pricing_model to segment by pricing structure (e.g. PER_SEAT vs PER_DATASET).
+    Use license_structure to segment by commercial terms (e.g. NAMED_USER vs ENTERPRISE_WIDE).
     """
     return await service.get_escalation_rate_benchmark(
         session, vendor_id,
         product_criticality=product_criticality,
         pricing_model=pricing_model,
+        license_structure=license_structure,
     )
 
 

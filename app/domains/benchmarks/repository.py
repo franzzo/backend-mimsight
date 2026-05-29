@@ -196,14 +196,25 @@ async def get_latest_aggregate(
 
 
 async def get_aggregate_by_period(
-    session: AsyncSession, product_id: UUID, time_period: str
+    session: AsyncSession,
+    product_id: UUID,
+    time_period: str,
+    pricing_model: str | None = None,
+    license_structure: str | None = None,
 ) -> BenchmarkAggregate | None:
-    result = await session.execute(
-        select(BenchmarkAggregate).where(
-            BenchmarkAggregate.product_id == product_id,
-            BenchmarkAggregate.time_period == time_period,
-        )
+    query = select(BenchmarkAggregate).where(
+        BenchmarkAggregate.product_id == product_id,
+        BenchmarkAggregate.time_period == time_period,
     )
+    if pricing_model is None:
+        query = query.where(BenchmarkAggregate.pricing_model.is_(None))
+    else:
+        query = query.where(BenchmarkAggregate.pricing_model == pricing_model)
+    if license_structure is None:
+        query = query.where(BenchmarkAggregate.license_structure.is_(None))
+    else:
+        query = query.where(BenchmarkAggregate.license_structure == license_structure)
+    result = await session.execute(query)
     return result.scalar_one_or_none()
 
 
@@ -308,16 +319,17 @@ async def get_aggregates_by_vendor_filtered(
     vendor_id: UUID,
     product_criticality: str | None = None,
     pricing_model: str | None = None,
+    license_structure: str | None = None,
 ) -> list[BenchmarkAggregate]:
     """Return latest aggregate per product for a vendor, optionally filtered.
 
-    When product_criticality is provided, only products matching that criticality
-    level are included — allowing benchmarking CRITICAL products separately from
-    STANDARD products.
+    pricing_model and license_structure filter on BenchmarkAggregate columns
+    (set from the product catalog at compute time) rather than joining through
+    VendorProduct — avoids the stale-proxy bug where the filter used the catalog
+    default instead of the value actually stored on the aggregate row.
 
-    When pricing_model is provided, only products matching that pricing model
-    are included — segmenting benchmarks by pricing structure
-    (e.g. PER_TERMINAL vs PER_ENTERPRISE).
+    product_criticality still filters through VendorProduct (that field is not
+    denormalized onto the aggregate).
     """
     # Subquery: most recent aggregate per product
     latest_sub = (
@@ -348,10 +360,33 @@ async def get_aggregates_by_vendor_filtered(
         query = query.where(VendorProduct.product_criticality == product_criticality)
 
     if pricing_model is not None:
-        query = query.where(VendorProduct.pricing_model == pricing_model)
+        query = query.where(BenchmarkAggregate.pricing_model == pricing_model)
+
+    if license_structure is not None:
+        query = query.where(BenchmarkAggregate.license_structure == license_structure)
 
     result = await session.execute(query)
     return list(result.scalars().all())
+
+
+async def get_product_pricing_dimensions(
+    session: AsyncSession, product_id: UUID
+) -> tuple[str | None, str | None]:
+    """Return (pricing_model, license_structure) from the product catalog.
+
+    Used by service layer to resolve the effective pricing dimensions when
+    building contribution records and tagging aggregate rows. Cross-domain
+    JOIN dependency — VendorProduct import is top-level in this module.
+    """
+    result = await session.execute(
+        select(VendorProduct.pricing_model, VendorProduct.license_structure).where(
+            VendorProduct.product_id == product_id
+        )
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None, None
+    return row[0], row[1]
 
 
 async def get_product_and_vendor_names(

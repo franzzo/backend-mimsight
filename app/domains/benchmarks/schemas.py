@@ -57,6 +57,8 @@ class BenchmarkContributionRead(ReadBaseModel):
     is_opted_in: bool
     contract_duration_months: int | None
     has_multi_year_discount: bool | None
+    pricing_model: str | None
+    license_structure: str | None
 
 
 # ─── BenchmarkAggregate ──────────────────────────────────────────────────────
@@ -85,6 +87,8 @@ class BenchmarkAggregateRead(ReadBaseModel):
     median_per_commodity_cost: Decimal | None
     median_per_market_cost: Decimal | None
     common_contract_terms: dict | None
+    pricing_model: str | None
+    license_structure: str | None
     computed_at: datetime
 
 
@@ -117,6 +121,8 @@ class TenantPositionRead(ApiResponseModel):
     # Lock-in pricing tax: above-market AND high switching difficulty
     lock_in_pricing_tax: bool = False
     lock_in_context: str | None = None
+    pricing_model: str | None = None
+    license_structure: str | None = None
 
 
 # ─── Benchmark Trend ─────────────────────────────────────────────────────────
@@ -167,6 +173,7 @@ class VendorEscalationBenchmarkRead(ApiResponseModel):
     # Optional filters applied
     product_criticality_filter: str | None
     pricing_model_filter: str | None
+    license_structure_filter: str | None
 
 
 # ─── Contribution Batch Response ─────────────────────────────────────────────
@@ -199,3 +206,5 @@ class SubscriptionBenchmarkSummary(ApiResponseModel):
     tenant_per_seat_cost: Decimal | None
     contributor_count: int
     time_period: str | None
+    pricing_model: str | None
+    license_structure: str | None
