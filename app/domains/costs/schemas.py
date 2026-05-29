@@ -135,6 +135,7 @@ class NormalisedCostRead(ApiResponseModel):
     pct_of_total: Decimal
     pricing_model: str | None = None
     license_structure: str | None = None
+    payment_frequency: str | None = None
     # Annualised 1-year realised FX vol (STDDEV_POP of daily log-returns * sqrt(252)).
     # None when < 90 ECB history rows exist — frontend falls back to 5% stress scenario.
     fx_1y_vol: Decimal | None = None

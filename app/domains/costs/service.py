@@ -474,9 +474,9 @@ async def get_normalised_costs(
     subscriptions = await repo.get_all_active_subscriptions(session, bu_ids=bu_ids)
 
     from app.domains.contracts import repository as contract_repo
-    norm_sub_names = await contract_repo.get_subscription_names_batch(
-        session, [s.subscription_id for s in subscriptions]
-    )
+    sub_ids = [s.subscription_id for s in subscriptions]
+    norm_sub_names = await contract_repo.get_subscription_names_batch(session, sub_ids)
+    payment_frequencies = await contract_repo.get_payment_frequencies_batch(session, sub_ids)
 
     # Pre-fetch vol map once — None entries mean < 90 ECB observations (frontend falls back)
     vol_map = await get_fx_vol_map(session, reporting_currency, current_user.tenant_id)
@@ -521,6 +521,7 @@ async def get_normalised_costs(
                 "fx_rate": fx_rate,
                 "pricing_model": sub.pricing_model,
                 "license_structure": sub.license_structure,
+                "payment_frequency": payment_frequencies.get(sub.subscription_id),
                 "fx_1y_vol": fx_1y_vol,
             })
             total_normalised += normalised_cost
@@ -556,6 +557,7 @@ async def get_normalised_costs(
                 pct_of_total=pct_of_total,
                 pricing_model=item["pricing_model"],
                 license_structure=item["license_structure"],
+                payment_frequency=item["payment_frequency"],
                 fx_1y_vol=item["fx_1y_vol"],
             )
         )

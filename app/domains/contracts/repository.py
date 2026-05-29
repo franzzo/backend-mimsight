@@ -512,6 +512,21 @@ async def get_subscription_names_batch(
     }
 
 
+async def get_payment_frequencies_batch(
+    session: AsyncSession, subscription_ids: list[UUID]
+) -> dict[UUID, str | None]:
+    """Return payment_frequency for a batch of subscriptions via their contracts."""
+    if not subscription_ids:
+        return {}
+    rows = await session.execute(
+        select(Subscription.subscription_id, Contract.payment_frequency)
+        .select_from(Subscription)
+        .join(Contract, Contract.contract_id == Subscription.contract_id)
+        .where(Subscription.subscription_id.in_(subscription_ids))
+    )
+    return {row.subscription_id: row.payment_frequency for row in rows}
+
+
 async def get_subscription_license_structures_batch(
     session: AsyncSession, subscription_ids: list[UUID]
 ) -> dict[UUID, str | None]:
