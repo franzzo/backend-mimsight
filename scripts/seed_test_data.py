@@ -1122,16 +1122,43 @@ def _seed_renewal_milestones(conn) -> None:
 
 def _seed_spend_forecasts(conn) -> None:
     rows = [
+        # ── FY2025 — historical actuals / early-year estimates ────────────────
+        # Amounts derived by reversing each contract's escalation term from FY2026:
+        #   BBG 4% fixed · SPG CPI+1.5%≈4% · Platts 5% · WMac negotiated≈4.5%
+        #   Kpler 3.5% · ICIS 3% · Argus 4.5%
         # (fid, sub_id, fiscal_year, amount, currency, basis, confidence)
+        (_uid(14, 10), SUB_BBG_TERM,   2025, 303000, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 11), SUB_BBG_DATA,   2025, 151500, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 12), SUB_SPG,        2025, 284000, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 13), SUB_PLATTS_OIL, 2025, 114500, "USD", "ESTIMATED",   "MEDIUM"),
+        (_uid(14, 14), SUB_PLATTS_GAS, 2025,  57000, "USD", "ESTIMATED",   "MEDIUM"),
+        (_uid(14, 15), SUB_WMAC,       2025, 221000, "USD", "CONTRACTUAL", "HIGH"),
+        (_uid(14, 16), SUB_KPLER,      2025,  97000, "USD", "ESTIMATED",   "MEDIUM"),  # first contract year
+        (_uid(14, 17), SUB_ICIS,       2025,  77500, "USD", "ESTIMATED",   "MEDIUM"),
+        (_uid(14, 18), SUB_ARGUS,      2025,  81500, "USD", "ESTIMATED",   "LOW"),
+
+        # ── FY2026 — current contracted / in-flight estimates ─────────────────
         (_uid(14, 1), SUB_BBG_TERM,   2026, 315000, "USD", "CONTRACTUAL", "HIGH"),
         (_uid(14, 2), SUB_BBG_DATA,   2026, 157500, "USD", "CONTRACTUAL", "HIGH"),
         (_uid(14, 3), SUB_SPG,        2026, 295000, "USD", "CONTRACTUAL", "HIGH"),
-        (_uid(14, 4), SUB_PLATTS_OIL, 2026, 120000, "USD", "ESTIMATED",   "LOW"),  # non-renewal likely; use current cost as placeholder
+        (_uid(14, 4), SUB_PLATTS_OIL, 2026, 120000, "USD", "ESTIMATED",   "LOW"),   # non-renewal likely
         (_uid(14, 5), SUB_PLATTS_GAS, 2026,  60000, "USD", "ESTIMATED",   "LOW"),
         (_uid(14, 6), SUB_WMAC,       2026, 231000, "USD", "CONTRACTUAL", "HIGH"),
         (_uid(14, 7), SUB_KPLER,      2026, 100000, "USD", "ESTIMATED",   "MEDIUM"),
         (_uid(14, 8), SUB_ICIS,       2026,  80000, "USD", "ESTIMATED",   "MEDIUM"),
-        (_uid(14, 9), SUB_ARGUS,      2026,  85000, "USD", "ESTIMATED",   "LOW"),  # non-renewal likely; use current cost as placeholder
+        (_uid(14, 9), SUB_ARGUS,      2026,  85000, "USD", "ESTIMATED",   "LOW"),   # non-renewal likely
+
+        # ── FY2027 — forward projections applying escalation terms ────────────
+        # BBG 4% · SPG 4% · Platts 5% · WMac 4.5% · Kpler 3.5% · ICIS 3% · Argus 4.5%
+        (_uid(14, 19), SUB_BBG_TERM,   2027, 328000, "USD", "CONTRACTUAL", "MEDIUM"),
+        (_uid(14, 20), SUB_BBG_DATA,   2027, 163800, "USD", "CONTRACTUAL", "MEDIUM"),
+        (_uid(14, 21), SUB_SPG,        2027, 307000, "USD", "CONTRACTUAL", "MEDIUM"),
+        (_uid(14, 22), SUB_PLATTS_OIL, 2027, 126000, "USD", "ESTIMATED",   "LOW"),
+        (_uid(14, 23), SUB_PLATTS_GAS, 2027,  63000, "USD", "ESTIMATED",   "LOW"),
+        (_uid(14, 24), SUB_WMAC,       2027, 241500, "USD", "CONTRACTUAL", "MEDIUM"),
+        (_uid(14, 25), SUB_KPLER,      2027, 103500, "USD", "ESTIMATED",   "MEDIUM"),
+        (_uid(14, 26), SUB_ICIS,       2027,  82400, "USD", "ESTIMATED",   "LOW"),
+        (_uid(14, 27), SUB_ARGUS,      2027,  88800, "USD", "ESTIMATED",   "LOW"),
     ]
     for (fid, sid, fy, amount, currency, basis, confidence) in rows:
         amount_sql = str(amount)
