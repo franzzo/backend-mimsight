@@ -224,7 +224,7 @@ class TenantConfiguration(TimestampMixin, Base):
 
     # Usage thresholds (R-USG-02)
     under_utilised_threshold_pct: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=50,
+        Integer, nullable=False, default=40,
     )
     dormant_threshold_months: Mapped[int] = mapped_column(
         Integer, nullable=False, default=3,

@@ -50,6 +50,13 @@ from app.shared.enums import (
 
 STALENESS_THRESHOLD_DAYS = 180  # 6 months
 
+# Insight callout card fires when utilisation drops below this threshold.
+# Deliberately looser than under_utilised_threshold_pct (the formal classification
+# threshold, default 50%) so the callout catches subscriptions heading toward
+# under-utilisation before they cross the formal line — early warning for the
+# procurement manager, vs the analyst's audit artifact.
+INSIGHT_CALLOUT_THRESHOLD_PCT = Decimal("60")
+
 # Gap 7: taxonomy codes that indicate a platform-assigned "high criticality" product
 _TAXONOMY_HIGH = frozenset({"MISSION_CRITICAL", "COMPLIANCE_REQUIRED", "OPERATIONAL_SIGNAL"})
 # Gap 7: taxonomy codes that indicate a platform-assigned "low criticality" product
@@ -353,6 +360,7 @@ async def get_utilisation_summary(
             UtilisationSummaryRead(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
+                vendor_id=sub.vendor_id,
                 vendor_name=vendor_name,
                 business_unit_name=bu_name,
                 annual_cost=normalised_cost,
@@ -421,10 +429,14 @@ async def get_under_utilised(
         if sub.pricing_model == "USAGE_BASED":
             waste_cost = Decimal("0")
         else:
-            waste_cost = normalised_cost * (
-                Decimal("1") - utilisation_pct / Decimal("100")
-            )
-        waste_cost = waste_cost.quantize(Decimal("0.01"))
+            ls, au = sub.licensed_seats, sub.actual_users
+            if ls and ls > 0 and au is not None:
+                # Spec formula: (Licensed Seats − Actual Users) × (Annual Cost ÷ Licensed Seats)
+                # Uses current contract position, not a potentially stale usage record pct.
+                waste_cost = (Decimal(ls) - Decimal(au)) * (normalised_cost / Decimal(ls))
+            else:
+                waste_cost = normalised_cost * (Decimal("1") - utilisation_pct / Decimal("100"))
+        waste_cost = max(Decimal("0"), waste_cost).quantize(Decimal("0.01"))
 
         _un = under_sub_names.get(sub.subscription_id, {})
         product_name = _un.get("product_name") or "Unknown"
@@ -457,6 +469,7 @@ async def get_under_utilised(
             UnderUtilisedRead(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
+                vendor_id=sub.vendor_id,
                 vendor_name=vendor_name,
                 vendor_logo_url=vendor_logo_url,
                 business_unit_name=bu_name,
@@ -550,6 +563,7 @@ async def get_dormant_subscriptions(
             DormantSubscriptionRead(
                 subscription_id=sub.subscription_id,
                 product_name=product_name,
+                vendor_id=sub.vendor_id,
                 vendor_name=vendor_name,
                 business_unit_name=bu_name,
                 annual_cost=normalised_cost,
@@ -723,21 +737,45 @@ async def _compute_raw_kpis(
         as_of_date=as_of_date,
     )
 
+    # CRITICAL-4: exclude NONE-confidence records and non-seat-based methods.
+    # The avg utilisation KPI is defined as Actual Users ÷ Licensed Seats — a ratio
+    # that only exists for seat-licensed subscriptions.  API-volume and qualitative
+    # utilisation_pct values use different denominators (API call capacity, survey
+    # estimates) and must not be mixed into the same average.  Enterprise/unlimited
+    # subscriptions without a seat count are excluded by the SEAT_BASED filter.
     valid_pcts = [
         usage.utilisation_pct
-        for _, usage in util_rows
-        if usage and usage.utilisation_pct is not None
+        for sub, usage in util_rows
+        if usage
+        and usage.utilisation_pct is not None
+        and usage.confidence_level != ConfidenceLevel.NONE
+        and determine_utilisation_method(sub) == UtilisationMethod.SEAT_BASED
     ]
     avg_util: Decimal | None = None
     if valid_pcts:
         avg_util = (sum(valid_pcts) / Decimal(len(valid_pcts))).quantize(Decimal("0.01"))
 
-    under_waste = sum(
-        _fx(sub.annual_cost, sub.currency_code)
-        * (Decimal("1") - (usage.utilisation_pct or Decimal("0")) / Decimal("100"))
-        for sub, usage in under_rows
-        if sub.pricing_model != "USAGE_BASED"
-    )
+    # MODERATE-7: use spec formula (Licensed Seats − Actual Users) × (Annual Cost ÷ Licensed Seats)
+    # when seat data is available — this reflects the live contract position rather
+    # than a potentially stale utilisation_pct stored in the usage record.
+    # Dormant subscriptions are excluded from under_waste: a subscription with no
+    # recent usage AND utilisation_pct < threshold appears in both lists.  Counting
+    # it in both components doubles its annual_cost in the total waste figure.
+    # Dormant waste = 100% of annual_cost; that already captures the full amount.
+    dormant_ids = {sub.subscription_id for sub in dormant_subs}
+    under_waste = Decimal("0")
+    for sub, usage in under_rows:
+        if sub.pricing_model == "USAGE_BASED":
+            continue
+        if sub.subscription_id in dormant_ids:
+            continue
+        normalised = _fx(sub.annual_cost, sub.currency_code)
+        ls, au = sub.licensed_seats, sub.actual_users
+        if ls and ls > 0 and au is not None:
+            sub_waste = (Decimal(ls) - Decimal(au)) * (normalised / Decimal(ls))
+        else:
+            sub_waste = normalised * (Decimal("1") - (usage.utilisation_pct or Decimal("0")) / Decimal("100"))
+        under_waste += max(Decimal("0"), sub_waste)
     dormant_waste = sum(
         _fx(sub.annual_cost, sub.currency_code)
         for sub in dormant_subs
@@ -829,9 +867,12 @@ async def generate_insights(
     tenant = await get_tenant(session, current_user.tenant_id)
     currency = tenant.reporting_currency
 
-    dormant_list, under_list, util_list = await asyncio.gather(
+    # MODERATE-6: Card 2 now uses util_list filtered at INSIGHT_CALLOUT_THRESHOLD_PCT (60%)
+    # rather than the formal under_list (50% threshold).  The two thresholds serve
+    # different audiences: this callout is the early-warning for the procurement
+    # manager; the formal under-utilised tab is the analyst's audit artifact.
+    dormant_list, util_list = await asyncio.gather(
         get_dormant_subscriptions(session, current_user, bu_ids=bu_ids, contract_id=contract_id),
-        get_under_utilised(session, current_user, bu_ids=bu_ids, contract_id=contract_id),
         get_utilisation_summary(session, current_user, bu_ids=bu_ids, contract_id=contract_id),
     )
 
@@ -856,9 +897,31 @@ async def generate_insights(
             )
         )
 
-    # ── Card 2: Most notable under-utilised subscription ──────────────────
-    if under_list:
-        top = max(under_list, key=lambda u: (u.waste_cost, -(u.utilisation_pct or Decimal("0"))))
+    # ── Card 2: Most notable subscription approaching under-utilisation ──────
+    # Fires at INSIGHT_CALLOUT_THRESHOLD_PCT (60%) — deliberately looser than the
+    # formal under_utilised_threshold_pct (50%) to provide early warning.
+    # Waste is computed using the spec formula: (ls − au) × (annual_cost / ls)
+    # so the dollar figure reflects the live contract position.
+    def _callout_waste(u: UtilisationSummaryRead) -> Decimal:
+        ls, au = u.licensed_seats, u.actual_users
+        if ls and ls > 0 and au is not None:
+            return max(Decimal("0"), (Decimal(ls) - Decimal(au)) * (u.annual_cost / Decimal(ls)))
+        return max(
+            Decimal("0"),
+            u.annual_cost * (Decimal("1") - (u.utilisation_pct or Decimal("0")) / Decimal("100")),
+        )
+
+    callout_candidates = [
+        u for u in util_list
+        if u.utilisation_pct is not None
+        and u.utilisation_pct < INSIGHT_CALLOUT_THRESHOLD_PCT
+        and u.licensed_seats  # seat data required to make the dollar argument concrete
+        and u.confidence_level != ConfidenceLevel.NONE
+    ]
+    if callout_candidates:
+        top = max(callout_candidates, key=_callout_waste)
+        top_waste = _callout_waste(top)
+
         if top.actual_users is not None and top.licensed_seats:
             seats_text = f"Only {top.actual_users} of {top.licensed_seats} licensed seats are active."
         else:
@@ -879,7 +942,7 @@ async def generate_insights(
                 title=f"{top.product_name} at {top.utilisation_pct:.0f}%",
                 body=(
                     f"{seats_text} {action_text} "
-                    f"to save ~{_fmt_currency(top.waste_cost, currency)}."
+                    f"to save ~{_fmt_currency(top_waste, currency)}."
                 ),
                 action_label="View seat breakdown",
                 action_url=f"/usage/{top.subscription_id}",

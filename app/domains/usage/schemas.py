@@ -64,6 +64,7 @@ class UsageRecordRead(ReadBaseModel):
 class UtilisationSummaryRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
+    vendor_id: UUID | None = None
     vendor_name: str
     business_unit_name: str
     annual_cost: Decimal
@@ -93,6 +94,7 @@ class UtilisationSummaryRead(ReadBaseModel):
 class UnderUtilisedRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
+    vendor_id: UUID | None = None
     vendor_name: str
     vendor_logo_url: str | None = None
     business_unit_name: str
@@ -119,6 +121,7 @@ class UnderUtilisedRead(ReadBaseModel):
 class DormantSubscriptionRead(ReadBaseModel):
     subscription_id: UUID
     product_name: str
+    vendor_id: UUID | None = None
     vendor_name: str
     business_unit_name: str
     annual_cost: Decimal
