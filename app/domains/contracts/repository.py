@@ -9,6 +9,7 @@ from uuid import UUID
 from decimal import Decimal
 
 from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -1769,11 +1770,11 @@ async def get_ownership_history(
         .select_from(AuditLog)
         .outerjoin(
             PrevOwner,
-            func.cast(AuditLog.new_values["previous_owner_id"].astext, UUID) == PrevOwner.user_id,
+            func.cast(AuditLog.new_values["previous_owner_id"].astext, PGUUID(as_uuid=True)) == PrevOwner.user_id,
         )
         .outerjoin(
             NewOwner,
-            func.cast(AuditLog.new_values["internal_owner_id"].astext, UUID) == NewOwner.user_id,
+            func.cast(AuditLog.new_values["internal_owner_id"].astext, PGUUID(as_uuid=True)) == NewOwner.user_id,
         )
         .outerjoin(ChangedBy, AuditLog.user_id == ChangedBy.user_id)
         .where(
