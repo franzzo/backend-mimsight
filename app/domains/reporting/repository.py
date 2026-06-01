@@ -1768,6 +1768,111 @@ async def get_scenarios_by_status(
     return list(result.all())
 
 
+async def get_scenarios_for_report(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> list:
+    """Return all non-archived scenarios ordered by estimated savings desc.
+
+    Used by SCENARIOS_REPORT CSV, XLSX, and PDF generators.
+    BU scoping mirrors get_scenarios_by_status: filter to scenarios that have
+    at least one action linked to a subscription in the user's BUs.
+    """
+    q = (
+        select(
+            OptimisationScenario.scenario_name,
+            OptimisationScenario.scenario_type,
+            OptimisationScenario.scenario_status,
+            OptimisationScenario.estimated_annual_savings,
+            OptimisationScenario.current_annual_cost,
+            OptimisationScenario.projected_annual_cost,
+            OptimisationScenario.currency_code,
+            OptimisationScenario.savings_confidence,
+            OptimisationScenario.implementation_risk,
+        )
+        .where(
+            OptimisationScenario.deleted_at.is_(None),
+            OptimisationScenario.scenario_status.notin_(["ARCHIVED"]),
+        )
+        .order_by(OptimisationScenario.estimated_annual_savings.desc())
+    )
+    if bu_ids is not None:
+        q = (
+            q.join(
+                ScenarioAction,
+                OptimisationScenario.scenario_id == ScenarioAction.scenario_id,
+            )
+            .join(
+                Subscription,
+                ScenarioAction.subscription_id == Subscription.subscription_id,
+            )
+            .where(Subscription.business_unit_id.in_(bu_ids))
+            .distinct()
+        )
+    result = await session.execute(q)
+    return list(result.all())
+
+
+async def get_scenario_kpi_for_report(
+    session: AsyncSession,
+    *,
+    bu_ids: list[UUID] | None = None,
+) -> dict:
+    """Single-query KPI aggregation for the SCENARIOS_REPORT.
+
+    Returns active_count, total_savings, approved_savings,
+    implemented_savings, under_review_savings.
+    """
+    savings = OptimisationScenario.estimated_annual_savings
+    not_archived = OptimisationScenario.scenario_status.notin_(["ARCHIVED"])
+    base_where = [OptimisationScenario.deleted_at.is_(None)]
+
+    agg_q = (
+        select(
+            func.count(1).filter(
+                and_(
+                    not_archived,
+                    OptimisationScenario.scenario_status.notin_(["ARCHIVED", "IMPLEMENTED"]),
+                )
+            ).label("active_count"),
+            func.coalesce(func.sum(savings).filter(not_archived), Decimal("0")).label("total_savings"),
+            func.coalesce(
+                func.sum(savings).filter(OptimisationScenario.scenario_status == "APPROVED"),
+                Decimal("0"),
+            ).label("approved_savings"),
+            func.coalesce(
+                func.sum(savings).filter(OptimisationScenario.scenario_status == "IMPLEMENTED"),
+                Decimal("0"),
+            ).label("implemented_savings"),
+            func.coalesce(
+                func.sum(savings).filter(OptimisationScenario.scenario_status == "UNDER_REVIEW"),
+                Decimal("0"),
+            ).label("under_review_savings"),
+        )
+        .select_from(OptimisationScenario)
+        .where(*base_where)
+    )
+
+    if bu_ids is not None:
+        action_bu_subq = (
+            select(ScenarioAction.scenario_id)
+            .join(Subscription, ScenarioAction.subscription_id == Subscription.subscription_id)
+            .where(Subscription.business_unit_id.in_(bu_ids))
+            .distinct()
+        )
+        agg_q = agg_q.where(OptimisationScenario.scenario_id.in_(action_bu_subq))
+
+    row = (await session.execute(agg_q)).one()
+    return {
+        "active_count": int(row.active_count),
+        "total_savings": Decimal(str(row.total_savings)),
+        "approved_savings": Decimal(str(row.approved_savings)),
+        "implemented_savings": Decimal(str(row.implemented_savings)),
+        "under_review_savings": Decimal(str(row.under_review_savings)),
+    }
+
+
 # ─── Executive Summary ───────────────────────────────────────────────────────
 
 

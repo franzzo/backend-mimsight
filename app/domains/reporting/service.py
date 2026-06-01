@@ -47,6 +47,7 @@ from app.domains.reporting.schemas import (
     QuarterlySpendItem,
     ReportExportRead,
     ReportExportRequest,
+    ReportTypeOption,
     RiskCategoryCount,
     SavingsByTypeItem,
     SpendByCategoryItem,
@@ -630,6 +631,23 @@ async def get_executive_summary(
     )
 
 
+# ─── Report Types ────────────────────────────────────────────────────────────
+
+_REPORT_TYPE_LABELS: dict[ReportType, str] = {
+    ReportType.EXECUTIVE_SUMMARY: "Executive Summary",
+    ReportType.SUBSCRIPTION_LIST: "Subscription List",
+    ReportType.RENEWAL_CALENDAR: "Renewal Calendar",
+    ReportType.OVERLAP_ANALYSIS: "Overlap Analysis",
+    ReportType.COST_BREAKDOWN: "Cost Breakdown",
+    ReportType.PORTFOLIO_INSIGHTS: "Portfolio Insights",
+    ReportType.SCENARIOS_REPORT: "Optimisation Scenarios",
+}
+
+
+def get_report_types() -> list[ReportTypeOption]:
+    return [ReportTypeOption(value=rt.value, label=_REPORT_TYPE_LABELS[rt]) for rt in ReportType]
+
+
 # ─── Report Export ────────────────────────────────────────────────────────────
 
 
@@ -789,6 +807,8 @@ async def _generate_csv(
         await _csv_executive_summary(session, file_path, tenant_id, bu_ids=bu_ids)
     elif report_type == ReportType.PORTFOLIO_INSIGHTS:
         await _csv_portfolio_insights(session, file_path, tenant_id)
+    elif report_type == ReportType.SCENARIOS_REPORT:
+        await _csv_scenarios_report(session, file_path, tenant_id, bu_ids=bu_ids)
 
 
 async def _csv_subscription_list(
@@ -961,6 +981,51 @@ async def _csv_portfolio_insights(
         await f.write(output.getvalue())
 
 
+async def _csv_scenarios_report(
+    session: AsyncSession, file_path: Path, tenant_id: UUID,
+    *, bu_ids: list[UUID] | None = None,
+) -> None:
+    """Export all non-archived scenarios with KPI header block."""
+    tenant = await get_tenant(session, tenant_id)
+    rc = tenant.reporting_currency
+    kpi = await repo.get_scenario_kpi_for_report(session, bu_ids=bu_ids)
+    rows = await repo.get_scenarios_for_report(session, bu_ids=bu_ids)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    # KPI summary block
+    writer.writerow(["# Savings Pipeline Summary", f"Currency: {rc}"])
+    writer.writerow(["Active Scenarios (pipeline)", kpi["active_count"]])
+    writer.writerow(["Total Savings Pipeline", str(kpi["total_savings"])])
+    writer.writerow(["Under Review Savings", str(kpi["under_review_savings"])])
+    writer.writerow(["Approved Savings", str(kpi["approved_savings"])])
+    writer.writerow(["Implemented Savings", str(kpi["implemented_savings"])])
+    writer.writerow([])
+
+    # Scenarios detail
+    writer.writerow([
+        "Scenario Name", "Type", "Status",
+        f"Est. Annual Savings ({rc})", f"Current Cost ({rc})", f"Projected Cost ({rc})",
+        "Native Currency", "Savings Confidence", "Implementation Risk",
+    ])
+    for r in rows:
+        writer.writerow([
+            r.scenario_name,
+            (r.scenario_type.value if hasattr(r.scenario_type, "value") else str(r.scenario_type)).replace("_", " ").title(),
+            r.scenario_status.value if hasattr(r.scenario_status, "value") else str(r.scenario_status),
+            str(r.estimated_annual_savings),
+            str(r.current_annual_cost),
+            str(r.projected_annual_cost),
+            r.currency_code or rc,
+            (r.savings_confidence.value if r.savings_confidence and hasattr(r.savings_confidence, "value") else str(r.savings_confidence or "")).replace("_", " ").title(),
+            (r.implementation_risk.value if r.implementation_risk and hasattr(r.implementation_risk, "value") else str(r.implementation_risk or "")).replace("_", " ").title(),
+        ])
+
+    async with aiofiles.open(file_path, "w", newline="") as f:
+        await f.write(output.getvalue())
+
+
 async def _generate_xlsx(
     session: AsyncSession,
     report_type: ReportType,
@@ -971,6 +1036,8 @@ async def _generate_xlsx(
 ) -> None:
     if report_type == ReportType.PORTFOLIO_INSIGHTS:
         await _xlsx_portfolio_insights(session, file_path, tenant_id)
+    elif report_type == ReportType.SCENARIOS_REPORT:
+        await _xlsx_scenarios_report(session, file_path, tenant_id, bu_ids=bu_ids)
     else:
         raise ValueError(f"XLSX export not supported for report type: {report_type}")
 
@@ -1034,6 +1101,111 @@ async def _xlsx_portfolio_insights(
             ws.column_dimensions[get_column_letter(col_idx)].width = width
 
         ws.freeze_panes = "A2"
+        return wb
+
+    wb = await asyncio.get_event_loop().run_in_executor(None, _build)
+    await asyncio.get_event_loop().run_in_executor(None, wb.save, str(file_path))
+
+
+async def _xlsx_scenarios_report(
+    session: AsyncSession, file_path: Path, tenant_id: UUID,
+    *, bu_ids: list[UUID] | None = None,
+) -> None:
+    """Two-sheet XLSX: KPI Summary + Scenarios Detail."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    tenant = await get_tenant(session, tenant_id)
+    rc = tenant.reporting_currency
+    kpi = await repo.get_scenario_kpi_for_report(session, bu_ids=bu_ids)
+    rows = await repo.get_scenarios_for_report(session, bu_ids=bu_ids)
+
+    HDR_FILL = PatternFill(start_color="1E3A5F", end_color="1E3A5F", fill_type="solid")
+    HDR_FONT = Font(bold=True, color="FFFFFF", size=11)
+    KPI_LABEL_FONT = Font(bold=True, size=10)
+
+    STATUS_COLORS = {
+        "DRAFT": "E2E3E5",
+        "UNDER_REVIEW": "FFF3CD",
+        "APPROVED": "CCE5FF",
+        "IMPLEMENTED": "D4EDDA",
+        "ARCHIVED": "F8D7DA",
+    }
+
+    def _build() -> openpyxl.Workbook:
+        wb = openpyxl.Workbook()
+
+        # ── Sheet 1: KPI Summary ──────────────────────────────────────
+        ws_kpi = wb.active
+        ws_kpi.title = "KPI Summary"
+
+        ws_kpi.merge_cells("A1:B1")
+        title_cell = ws_kpi["A1"]
+        title_cell.value = f"Savings Pipeline Summary — {rc}"
+        title_cell.font = Font(bold=True, size=13, color="1E3A5F")
+        title_cell.fill = PatternFill(start_color="EBF0F8", end_color="EBF0F8", fill_type="solid")
+        ws_kpi.row_dimensions[1].height = 22
+
+        kpi_rows = [
+            ("Active Scenarios (pipeline)", kpi["active_count"]),
+            ("Total Savings Pipeline", float(kpi["total_savings"])),
+            ("Under Review Savings", float(kpi["under_review_savings"])),
+            ("Approved Savings", float(kpi["approved_savings"])),
+            ("Implemented Savings", float(kpi["implemented_savings"])),
+        ]
+        for row_data in kpi_rows:
+            ws_kpi.append(list(row_data))
+
+        for row in ws_kpi.iter_rows(min_row=2, max_row=ws_kpi.max_row):
+            row[0].font = KPI_LABEL_FONT
+            if isinstance(row[1].value, float):
+                row[1].number_format = f'#,##0.00 "{rc}"'
+
+        ws_kpi.column_dimensions["A"].width = 32
+        ws_kpi.column_dimensions["B"].width = 22
+
+        # ── Sheet 2: Scenarios Detail ─────────────────────────────────
+        ws = wb.create_sheet("Scenarios")
+        headers = [
+            "Scenario Name", "Type", "Status",
+            f"Est. Annual Savings ({rc})", f"Current Cost ({rc})", f"Projected Cost ({rc})",
+            "Native Currency", "Confidence", "Implementation Risk",
+        ]
+        for col_idx, header in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=col_idx, value=header)
+            cell.font = HDR_FONT
+            cell.fill = HDR_FILL
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 20
+        ws.freeze_panes = "A2"
+
+        for r in rows:
+            s_type = (r.scenario_type.value if hasattr(r.scenario_type, "value") else str(r.scenario_type)).replace("_", " ").title()
+            s_status = r.scenario_status.value if hasattr(r.scenario_status, "value") else str(r.scenario_status)
+            confidence = (r.savings_confidence.value if r.savings_confidence and hasattr(r.savings_confidence, "value") else str(r.savings_confidence or "")).replace("_", " ").title()
+            risk = (r.implementation_risk.value if r.implementation_risk and hasattr(r.implementation_risk, "value") else str(r.implementation_risk or "")).replace("_", " ").title()
+
+            row_values = [
+                r.scenario_name, s_type, s_status,
+                float(r.estimated_annual_savings),
+                float(r.current_annual_cost),
+                float(r.projected_annual_cost),
+                r.currency_code or rc,
+                confidence, risk,
+            ]
+            ws.append(row_values)
+            current_row = ws.max_row
+            status_color = STATUS_COLORS.get(s_status, "FFFFFF")
+            row_fill = PatternFill(start_color=status_color, end_color=status_color, fill_type="solid")
+            ws.cell(row=current_row, column=3).fill = row_fill
+            for col_idx in [4, 5, 6]:
+                ws.cell(row=current_row, column=col_idx).number_format = "#,##0.00"
+
+        col_widths = [38, 24, 18, 24, 22, 22, 16, 18, 20]
+        for col_idx, width in enumerate(col_widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+
         return wb
 
     wb = await asyncio.get_event_loop().run_in_executor(None, _build)
@@ -1232,6 +1404,25 @@ async def _build_pdf_context(
                 for i in insights
             ],
         }
+
+    if report_type == ReportType.SCENARIOS_REPORT:
+        tenant = await get_tenant(session, tenant_id)
+        kpi = await repo.get_scenario_kpi_for_report(session, bu_ids=bu_ids)
+        rows = await repo.get_scenarios_for_report(session, bu_ids=bu_ids)
+        scenarios = [
+            {
+                "name": r.scenario_name,
+                "type": (r.scenario_type.value if hasattr(r.scenario_type, "value") else str(r.scenario_type)).replace("_", " ").title(),
+                "status": r.scenario_status.value if hasattr(r.scenario_status, "value") else str(r.scenario_status),
+                "estimated_savings": r.estimated_annual_savings,
+                "current_cost": r.current_annual_cost,
+                "projected_cost": r.projected_annual_cost,
+                "currency": r.currency_code or tenant.reporting_currency,
+                "confidence": (r.savings_confidence.value if r.savings_confidence and hasattr(r.savings_confidence, "value") else str(r.savings_confidence or "")).replace("_", " ").title(),
+            }
+            for r in rows
+        ]
+        return {"kpi": kpi, "scenarios": scenarios}
 
     return {}
 

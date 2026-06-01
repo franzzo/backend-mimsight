@@ -261,6 +261,14 @@ class DashboardFilters(BaseModel):
         ))
 
 
+# ─── Report Types ────────────────────────────────────────────────────────────
+
+
+class ReportTypeOption(ApiResponseModel):
+    value: str
+    label: str
+
+
 # ─── Report Export ───────────────────────────────────────────────────────────
 
 

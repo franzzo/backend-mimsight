@@ -28,6 +28,7 @@ from app.domains.reporting.schemas import (
     JobHealthResponse,
     ReportExportRead,
     ReportExportRequest,
+    ReportTypeOption,
 )
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -214,6 +215,17 @@ async def get_executive_summary(
     """R-ACC-03: Aggregated costs only — no per-subscription detail.
     Designed for EXECUTIVE_VIEWER role, but accessible to all authenticated users."""
     return await service.get_executive_summary(session, current_user)
+
+
+# ─── Report Types ────────────────────────────────────────────────────────────
+
+
+@report_router.get("/types", response_model=list[ReportTypeOption])
+async def list_report_types(
+    _: CurrentUser = Depends(get_current_user),
+):
+    """Return all available report types with display labels."""
+    return service.get_report_types()
 
 
 # ─── Report Export ────────────────────────────────────────────────────────────
