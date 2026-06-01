@@ -30,6 +30,7 @@ from app.domains.scenarios.schemas import (
     ScenarioActionUpdate,
     ScenarioCreate,
     ScenarioDetailRead,
+    ScenarioKPISummary,
     ScenarioRead,
     ScenarioSuggestion,
     ScenarioUpdate,
@@ -925,6 +926,29 @@ async def delete_action(
         entity_id=action_id,
         old_values=old,
     )
+
+
+# ─── KPI Summary ───────────────────────────────────────────────────────────
+
+
+async def get_kpi_summary(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    *,
+    contract_id: UUID | None = None,
+    bu_ids: list[UUID] | None = None,
+) -> ScenarioKPISummary:
+    """Aggregated KPI totals for the scenarios dashboard header cards."""
+    from app.domains.tenants.service import get_tenant
+
+    tenant = await get_tenant(session, current_user.tenant_id)
+    data = await repo.get_kpi_summary(
+        session,
+        contract_id=contract_id,
+        bu_ids=bu_ids,
+        current_user_id=current_user.user_id,
+    )
+    return ScenarioKPISummary(reporting_currency=tenant.reporting_currency, **data)
 
 
 # ─── Suggestions ───────────────────────────────────────────────────────────

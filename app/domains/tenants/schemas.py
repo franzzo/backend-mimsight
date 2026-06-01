@@ -114,6 +114,7 @@ class TenantConfigurationUpdate(BaseModel):
     fx_rate_source: FxRateSource | None = None
     cost_visibility_executive: CostVisibilityLevel | None = None
     data_ingestion_default_mode: IngestionMode | None = None
+    annual_savings_goal: Decimal | None = None
 
     @model_validator(mode="after")
     def _validate_overlap_weights_sum(self):
@@ -163,6 +164,7 @@ class TenantConfigurationRead(ReadBaseModel):
     fx_rate_source: FxRateSource
     cost_visibility_executive: CostVisibilityLevel
     data_ingestion_default_mode: IngestionMode
+    annual_savings_goal: Decimal | None = None
     created_at: datetime
     updated_at: datetime
 

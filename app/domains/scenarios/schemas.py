@@ -269,6 +269,25 @@ class SavingsVarianceRead(ApiResponseModel):
     actions: list[ActionROISummary]
 
 
+# ─── Scenarios Dashboard KPI Summary ───────────────────────────────────────
+
+
+class ScenarioKPISummary(ApiResponseModel):
+    """Aggregated KPI totals for the scenarios dashboard header cards.
+
+    Computed server-side via a single SQL aggregation query.
+    All monetary fields are in reporting_currency.
+    Never derived from a paginated list — no limit/offset involved.
+    """
+    reporting_currency: str
+    is_mixed_currency: bool
+    active_count: int
+    total_savings: Decimal
+    approved_savings: Decimal
+    implemented_savings: Decimal
+    under_review_savings: Decimal
+
+
 # ─── Vendor Risk Context ────────────────────────────────────────────────────
 
 

@@ -356,9 +356,12 @@ async def get_cost_summary(
                     (average_cost_per_seat - prior_avg_seat) / prior_avg_seat * 100
                 ).quantize(Decimal("0.01"))
 
+    annual_savings_goal = getattr(config, "annual_savings_goal", None) if config else None
+
     return CostSummaryRead(
         total_annual_spend=total_annual_spend,
         reporting_currency=reporting_currency,
+        annual_savings_goal=annual_savings_goal,
         fx_rate_source=config.fx_rate_source.value,
         vendor_count=vendor_count,
         subscription_count=subscription_count,

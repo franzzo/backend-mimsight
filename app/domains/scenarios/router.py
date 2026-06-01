@@ -22,6 +22,7 @@ from app.domains.scenarios.schemas import (
     ScenarioActionUpdate,
     ScenarioCreate,
     ScenarioDetailRead,
+    ScenarioKPISummary,
     ScenarioRead,
     ScenarioStatusUpdate,
     ScenarioSuggestion,
@@ -82,6 +83,26 @@ async def get_roi_dashboard(
     """Phase 9A: Estimated vs. actual savings across all implemented scenario actions."""
     result = await service.get_roi_dashboard(session, current_user)
     return ROIDashboardRead(**result)
+
+
+@scenario_router.get("/kpi-summary", response_model=ScenarioKPISummary)
+async def get_kpi_summary(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_current_tenant_session),
+    contract_id: UUID | None = None,
+):
+    """Aggregated KPI totals for the scenarios dashboard header cards.
+
+    Single SQL aggregation query — never paginated, no arbitrary row limit.
+    Respects the same BU and contract scoping as the scenario list endpoint.
+    """
+    bu_ids = await _resolve_bu_ids(session, current_user)
+    return await service.get_kpi_summary(
+        session,
+        current_user,
+        contract_id=contract_id,
+        bu_ids=bu_ids,
+    )
 
 
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────

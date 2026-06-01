@@ -75,6 +75,7 @@ class SpendSummaryByLicenseStructure(ApiResponseModel):
 class CostSummaryRead(ApiResponseModel):
     total_annual_spend: Decimal
     reporting_currency: str
+    annual_savings_goal: Decimal | None = None
     fx_rate_source: str
     # Flat summary fields (frontend compatibility)
     vendor_count: int

@@ -118,6 +118,112 @@ async def get_scenario_normalised_totals(
     return Decimal(str(row.current_annual_cost)), Decimal(str(row.projected_annual_cost))
 
 
+# ─── KPI Aggregation ───────────────────────────────────────────────────────
+
+
+async def get_kpi_summary(
+    session: AsyncSession,
+    *,
+    contract_id: UUID | None = None,
+    bu_ids: list[UUID] | None = None,
+    current_user_id: UUID | None = None,
+) -> dict:
+    """Single SQL aggregation for the scenarios dashboard KPI cards.
+
+    Uses FILTER (WHERE ...) aggregate clauses — one round-trip, no pagination,
+    no row transfer. Mirrors the BU and contract scoping of list_scenarios so
+    the KPI totals always reflect exactly what the user can see in the table.
+    """
+    base_where = []
+
+    if bu_ids is not None and current_user_id is not None:
+        action_bu_subq = (
+            select(ScenarioAction.scenario_id)
+            .where(ScenarioAction.affected_business_unit_id.in_(bu_ids))
+            .distinct()
+        )
+        base_where.append(or_(
+            OptimisationScenario.scenario_id.in_(action_bu_subq),
+            OptimisationScenario.created_by == current_user_id,
+        ))
+
+    if contract_id is not None:
+        sub_ids = (
+            select(Subscription.subscription_id)
+            .where(
+                Subscription.contract_id == contract_id,
+                Subscription.deleted_at.is_(None),
+            )
+        )
+        base_where.append(
+            OptimisationScenario.scenario_id.in_(
+                select(ScenarioAction.scenario_id)
+                .where(ScenarioAction.subscription_id.in_(sub_ids))
+                .distinct()
+            )
+        )
+
+    not_archived = OptimisationScenario.scenario_status != ScenarioStatus.ARCHIVED
+    savings = OptimisationScenario.estimated_annual_savings
+
+    agg_q = select(
+        func.count(1).filter(
+            and_(
+                not_archived,
+                OptimisationScenario.scenario_status != ScenarioStatus.IMPLEMENTED,
+            )
+        ).label("active_count"),
+        func.coalesce(
+            func.sum(savings).filter(not_archived), Decimal("0")
+        ).label("total_savings"),
+        func.coalesce(
+            func.sum(savings).filter(
+                OptimisationScenario.scenario_status == ScenarioStatus.APPROVED
+            ), Decimal("0")
+        ).label("approved_savings"),
+        func.coalesce(
+            func.sum(savings).filter(
+                OptimisationScenario.scenario_status == ScenarioStatus.IMPLEMENTED
+            ), Decimal("0")
+        ).label("implemented_savings"),
+        func.coalesce(
+            func.sum(savings).filter(
+                OptimisationScenario.scenario_status == ScenarioStatus.UNDER_REVIEW
+            ), Decimal("0")
+        ).label("under_review_savings"),
+    ).select_from(OptimisationScenario)
+
+    if base_where:
+        agg_q = agg_q.where(*base_where)
+
+    row = (await session.execute(agg_q)).one()
+
+    # Separate minimal query for currency detection.
+    # COUNT(DISTINCT col) with FILTER has fragile SQLAlchemy rendering;
+    # a plain filtered subquery is explicit and portable.
+    currency_where = [
+        not_archived,
+        OptimisationScenario.currency_code.isnot(None),
+        *base_where,
+    ]
+    currency_count: int = (
+        await session.execute(
+            select(func.count(func.distinct(OptimisationScenario.currency_code)))
+            .select_from(OptimisationScenario)
+            .where(*currency_where)
+        )
+    ).scalar_one()
+
+    return {
+        "active_count": int(row.active_count),
+        "total_savings": Decimal(str(row.total_savings)),
+        "approved_savings": Decimal(str(row.approved_savings)),
+        "implemented_savings": Decimal(str(row.implemented_savings)),
+        "under_review_savings": Decimal(str(row.under_review_savings)),
+        "is_mixed_currency": currency_count > 1,
+    }
+
+
 # ─── Scenario CRUD ─────────────────────────────────────────────────────────
 
 

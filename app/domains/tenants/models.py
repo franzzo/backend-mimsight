@@ -281,6 +281,9 @@ class TenantConfiguration(TimestampMixin, Base):
     volume_discount_impact_factor: Mapped[Decimal] = mapped_column(
         Numeric(3, 2), nullable=False, default=Decimal("0.85"),
     )
+    annual_savings_goal: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 2), nullable=True, default=None,
+    )
 
     # Notifications (R-NOT-03)
     escalation_days: Mapped[int] = mapped_column(
