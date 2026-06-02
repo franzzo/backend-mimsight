@@ -1459,14 +1459,64 @@ async def get_roi_dashboard(
     if total_estimated != 0:
         forecast_accuracy_pct = ((total_actual / total_estimated) * 100).quantize(Decimal("0.01"))
 
-    # Build savings_by_month with cumulative totals, sorted chronologically
-    # is_projection = True for months where we have no actual recorded data
-    sorted_months = sorted(set(list(month_estimated.keys()) + list(month_actual.keys())))
+    # Build savings_by_month over a continuous 15-month window so the chart always
+    # has a meaningful x-axis spread regardless of how many completed actions exist.
+    # Window: 12 months back from today  →  today  →  2 future projection months.
+    # Months with no completed-action data stay at Decimal("0") via the defaultdict.
+    today_date = date.today()
+
+    def _iter_months(start_year: int, start_month: int, end_year: int, end_month: int):
+        y, m = start_year, start_month
+        while (y, m) <= (end_year, end_month):
+            yield f"{y}-{m:02d}"
+            m += 1
+            if m > 12:
+                m, y = 1, y + 1
+
+    # Window start: 12 months back (or earliest data month, whichever is earlier)
+    w_start_month = today_date.month - 11
+    w_start_year = today_date.year
+    if w_start_month <= 0:
+        w_start_month += 12
+        w_start_year -= 1
+    data_months = list(month_estimated.keys()) + list(month_actual.keys())
+    if data_months:
+        earliest = min(data_months)
+        ey, em = int(earliest[:4]), int(earliest[5:])
+        if (ey, em) < (w_start_year, w_start_month):
+            w_start_year, w_start_month = ey, em
+
+    # Window end: today + 2 future projection months
+    w_end_month = today_date.month + 2
+    w_end_year = today_date.year
+    if w_end_month > 12:
+        w_end_month -= 12
+        w_end_year += 1
+
+    # Distribute APPROVED / UNDER_REVIEW estimated savings into future projection months.
+    # Each such scenario contributes (estimated_annual_savings / 12) per future month,
+    # spread evenly across the 2 projection months beyond today.
+    future_months = list(_iter_months(
+        today_date.year, today_date.month + 1 if today_date.month < 12 else 1,
+        w_end_year, w_end_month,
+    ))
+    if future_months:
+        pipeline_monthly: Decimal = Decimal("0")
+        for scenario in all_scenarios:
+            status = scenario.scenario_status.value if hasattr(scenario.scenario_status, "value") else str(scenario.scenario_status)
+            if status in ("APPROVED", "UNDER_REVIEW") and scenario.deleted_at is None:
+                pipeline_monthly += (scenario.estimated_annual_savings or Decimal("0")) / Decimal("12")
+        for fm in future_months:
+            month_estimated[fm] += pipeline_monthly
+
+    current_month_str = f"{today_date.year}-{today_date.month:02d}"
+    sorted_months = list(_iter_months(w_start_year, w_start_month, w_end_year, w_end_month))
+
     savings_by_month = []
     cumulative_estimated = Decimal("0")
     cumulative_actual = Decimal("0")
     for month in sorted_months:
-        is_projection = last_actual_month is not None and month > last_actual_month
+        is_projection = month > (last_actual_month or current_month_str)
         cumulative_estimated += month_estimated[month]
         cumulative_actual += month_actual[month]
         savings_by_month.append({
