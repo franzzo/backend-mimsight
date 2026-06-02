@@ -98,6 +98,9 @@ class BudgetVsActualRead(ApiResponseModel):
     headroom: float
     variance_pct: float
     is_over_budget: bool
+    # R-CST-01: allocations whose currency had no FX rate are excluded from total_budget
+    unconverted_count: int = 0
+    unconverted_currencies: list[str] = []
 
 
 class BudgetVarianceByBuRead(ApiResponseModel):
@@ -125,6 +128,9 @@ class BudgetSummaryRead(ApiResponseModel):
     variance_pct: float
     is_over_budget: bool
     by_business_unit: list[BudgetVarianceByBuRead]
+    # R-CST-01: allocations whose currency had no FX rate are excluded from total_budget
+    unconverted_count: int = 0
+    unconverted_currencies: list[str] = []
 
 
 class ChargebackLineRead(ApiResponseModel):

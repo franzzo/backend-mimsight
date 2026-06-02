@@ -103,17 +103,26 @@ async def get_budget_vs_actual(
     )
 
     # FX-convert allocation budgets to reporting_currency
-
-
+    # R-CST-01: exclude allocations whose currency has no FX rate — never silently
+    # treat unconvertible amounts as 1:1 (that would inflate total_budget).
     fx_map: dict[str, Decimal] = {}
     if tenant_id:
         fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
-    def _convert(amount: Decimal, currency_code: str) -> float:
-        rate = fx_map.get(currency_code, Decimal("1"))
-        return float(amount * rate)
+    total_budget = 0.0
+    unconverted_count = 0
+    unconverted_currencies: set[str] = set()
+    for a in allocations:
+        if a.currency_code == reporting_currency:
+            total_budget += float(a.budget_amount)
+        else:
+            rate = fx_map.get(a.currency_code)
+            if rate is None:
+                unconverted_count += 1
+                unconverted_currencies.add(a.currency_code)
+            else:
+                total_budget += float(a.budget_amount * rate)
 
-    total_budget = sum(_convert(a.budget_amount, a.currency_code) for a in allocations)
     total_committed = sum(float(v) for v in committed_by_bu.values())
     total_forecast = sum(float(v) for v in forecast_by_bu.values()) or total_committed
 
@@ -133,6 +142,8 @@ async def get_budget_vs_actual(
         headroom=headroom,
         variance_pct=round(variance_pct, 2),
         is_over_budget=total_forecast > total_budget,
+        unconverted_count=unconverted_count,
+        unconverted_currencies=sorted(unconverted_currencies),
     )
 
 
@@ -153,8 +164,8 @@ async def get_budget_variance_by_bu(
     )
 
     # FX-convert allocation budgets to reporting_currency
-
-
+    # R-CST-01: exclude allocations whose currency has no FX rate — never silently
+    # treat unconvertible amounts as 1:1 (that would inflate per-BU budget figures).
     fx_map: dict[str, Decimal] = {}
     if tenant_id:
         fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
@@ -176,8 +187,12 @@ async def get_budget_variance_by_bu(
     for bu_id in sorted(all_bu_ids, key=lambda x: x or ""):
         budget_alloc = bu_budgets.get(bu_id) or company_wide
         if budget_alloc:
-            rate = fx_map.get(budget_alloc.currency_code, Decimal("1"))
-            budget_amount = float(budget_alloc.budget_amount * rate)
+            if budget_alloc.currency_code == reporting_currency:
+                budget_amount = float(budget_alloc.budget_amount)
+            else:
+                rate = fx_map.get(budget_alloc.currency_code)
+                # R-CST-01: if no rate exists, treat budget as 0 (unconvertible)
+                budget_amount = float(budget_alloc.budget_amount * rate) if rate is not None else 0.0
         else:
             budget_amount = 0.0
         bu_name = (
@@ -187,10 +202,14 @@ async def get_budget_variance_by_bu(
         )
 
         actual = float(committed_by_bu.get(bu_id or "", Decimal("0")))
-        forecast = float(forecast_by_bu.get(bu_id or "", Decimal("0"))) or actual
+        # Distinguish "no forecast record exists" (use actual as proxy) from
+        # "forecast record exists but amount is genuinely zero" (use 0, not actual).
+        raw_forecast = forecast_by_bu.get(bu_id or "", None)
+        forecast = float(raw_forecast) if raw_forecast is not None else actual
         variance = forecast - budget_amount
         variance_pct = (variance / budget_amount * 100) if budget_amount > 0 else 0.0
 
+        # Business rule: ≤0% → under; 0–15% → on_track; >15% → over
         if variance_pct <= 0:
             status = "under"
         elif variance_pct <= 15:
@@ -233,6 +252,8 @@ async def get_budget_summary(
         variance_pct=vs_actual.variance_pct,
         is_over_budget=vs_actual.is_over_budget,
         by_business_unit=by_bu,
+        unconverted_count=vs_actual.unconverted_count,
+        unconverted_currencies=vs_actual.unconverted_currencies,
     )
 
 
@@ -603,12 +624,14 @@ def _compute_uplift_warning(
     if high is not None and increase_pct > high:
         return (
             f"Projected increase ({increase_pct}%) exceeds vendor's "
-            f"typical uplift band ({low_label}–{high_label})"
+            f"typical uplift band ({low_label}–{high_label}). "
+            f"Budget may be over-provisioned."
         )
     if low is not None and increase_pct < low:
         return (
             f"Projected increase ({increase_pct}%) is below vendor's "
-            f"typical uplift band ({low_label}–{high_label})"
+            f"typical uplift band ({low_label}–{high_label}). "
+            f"Risk of budget shortfall at renewal."
         )
     return None
 
