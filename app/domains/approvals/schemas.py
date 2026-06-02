@@ -47,6 +47,8 @@ class ApprovalChainRead(ReadBaseModel):
     chain_name: str
     entity_type: ApprovalEntityType
     threshold_amount: Decimal | None = Field(None, validation_alias='value_threshold_min')
+    # BR-GAP-2: expose upper bound so UI can configure full threshold ranges
+    value_threshold_max: Decimal | None = None
     threshold_currency: str | None = None
     is_active: bool
     steps: list[dict[str, Any]]
@@ -58,10 +60,16 @@ class ApprovalChainRead(ReadBaseModel):
 
 
 class SubmitForApprovalRequest(BaseModel):
-    """Submit an entity for approval."""
+    """Submit an entity for approval.
+
+    BL-GAP-2 fix: submitter can provide switching_cost and deadline at submission
+    time because these fields do not exist on the scenario model itself.
+    """
     entity_type: ApprovalEntityType
     entity_id: UUID
     notes: str | None = None
+    entity_switching_cost: Decimal | None = Field(None, ge=Decimal("0"))
+    deadline: datetime | None = None
 
 
 class ApprovalDecisionRead(ReadBaseModel):
@@ -88,8 +96,16 @@ class ApprovalRequestRead(ReadBaseModel):
     current_step: int
     total_steps: int
     status: str = Field(validation_alias='overall_status')
+    # p139: snapshot fields from the submitted entity (BL-GAP-2)
+    entity_estimated_savings: Decimal | None = None
+    entity_switching_cost: Decimal | None = None
+    deadline: datetime | None = None
+    urgency: str | None = None
     expires_at: str | None = None
+    notes: str | None = None
     decisions: list[ApprovalDecisionRead] = []
+    # UI-GAP-2: chain step definitions so frontend can show role names, not just step numbers
+    chain_steps: list[dict[str, Any]] = []
     created_at: datetime
     updated_at: datetime
 
@@ -132,6 +148,29 @@ class PendingApprovalRead(ReadBaseModel):
     submitted_at: datetime
     requester_name: str | None
     notes: str | None
+
+
+# ─── KPI Counts ─────────────────────────────────────────────────────────────
+# GAP-CL-3: Aggregated counts for the KPI strip (Spec #1)
+
+
+class ApprovalKPIRead(ReadBaseModel):
+    """Aggregated counts for the approval inbox KPI strip."""
+    awaiting_my_review: int
+    in_progress: int
+    approved_this_month: int
+    rejected_this_month: int
+    # UI-GAP-6: currency sourced from tenant so frontend never hardcodes 'USD'
+    reporting_currency: str
+
+
+# ─── Standalone Comment ─────────────────────────────────────────────────────
+# UI-GAP-5: any stakeholder can post a comment without making an approval decision
+
+
+class ApprovalCommentCreate(BaseModel):
+    """Post a discussion comment on an approval request."""
+    comment: str = Field(..., min_length=1, max_length=2000)
 
 
 # ─── Chain Existence Check ───────────────────────────────────────────────────

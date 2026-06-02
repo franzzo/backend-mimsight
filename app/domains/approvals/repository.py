@@ -115,13 +115,18 @@ async def list_approval_requests(
     entity_type: ApprovalEntityType | None = None,
     entity_id: UUID | None = None,
     requested_by: UUID | None = None,
+    completed_at_gte: "datetime | None" = None,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[list[ApprovalRequest], int]:
     """List approval requests for a tenant with optional filters."""
     from sqlalchemy import func
+    from datetime import datetime
 
-    stmt = select(ApprovalRequest).where(ApprovalRequest.tenant_id == tenant_id)
+    stmt = select(ApprovalRequest).where(
+        ApprovalRequest.tenant_id == tenant_id,
+        ApprovalRequest.deleted_at.is_(None),
+    )
     if status is not None:
         stmt = stmt.where(ApprovalRequest.overall_status == status)
     if entity_type is not None:
@@ -130,6 +135,8 @@ async def list_approval_requests(
         stmt = stmt.where(ApprovalRequest.entity_id == entity_id)
     if requested_by is not None:
         stmt = stmt.where(ApprovalRequest.requested_by == requested_by)
+    if completed_at_gte is not None:
+        stmt = stmt.where(ApprovalRequest.completed_at >= completed_at_gte)
 
     count_result = await session.execute(
         select(func.count()).select_from(stmt.subquery())
@@ -178,14 +185,11 @@ async def get_active_request_for_entity(
 async def list_pending_approvals_for_user(
     session: AsyncSession,
     tenant_id: UUID,
-    approver_id: UUID,
 ) -> list[ApprovalRequest]:
-    """Return requests that are pending and waiting for this user's step.
+    """Return all PENDING/IN_PROGRESS requests for the tenant.
 
-    A request is relevant if it is IN_PROGRESS (or PENDING) and the
-    approver_id matches decisions not yet taken at the current_step.
-    We return all IN_PROGRESS/PENDING requests so the service layer
-    can filter by step ownership.
+    BL-GAP-1 fix: removed dead approver_id param — it was never used in the
+    query body. Role/user filtering is the service layer's responsibility.
     """
     result = await session.execute(
         select(ApprovalRequest)

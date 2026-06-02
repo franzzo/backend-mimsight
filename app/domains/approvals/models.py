@@ -106,6 +106,22 @@ class ApprovalRequest(SoftDeleteMixin, TenantScopedMixin, TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(
         Text, nullable=True,
     )
+    # p139: snapshot fields denormalized from entity at submission time (GAP-BR-2)
+    entity_name: Mapped[str | None] = mapped_column(
+        String(255), nullable=True,
+    )
+    entity_estimated_savings: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    entity_switching_cost: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    urgency: Mapped[str | None] = mapped_column(
+        String(30), nullable=True,
+    )
     # p19: audit fields
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user_accounts.user_id"), nullable=True,

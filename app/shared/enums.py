@@ -611,6 +611,7 @@ class ApprovalDecisionType(str, enum.Enum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     APPROVED_WITH_CONDITIONS = "APPROVED_WITH_CONDITIONS"
+    COMMENTED = "COMMENTED"  # UI-GAP-5: standalone discussion comment by any stakeholder
 
 
 class AttestationCampaignType(str, enum.Enum):
