@@ -2388,22 +2388,35 @@ def _seed_approval_requests(conn) -> None:
         INSERT INTO approval_requests (
             request_id, tenant_id, chain_id, entity_type, entity_id,
             requested_by, current_step, overall_status, submitted_at,
+            entity_name,
             created_at, updated_at
         ) VALUES
         ('{REQ_SCENARIO}',  '{T}', '{CHAIN_SCENARIO}', 'SCENARIO', '{SCEN_PLATTS}',
-         '{EMILY}', 1, 'IN_PROGRESS', NOW(), NOW(), NOW()),
+         '{EMILY}', 1, 'IN_PROGRESS', NOW(),
+         'Platts Replacement — Consolidate onto BBG Terminal + Argus',
+         NOW(), NOW()),
         ('{REQ_BUDGET}',    '{T}', '{CHAIN_BUDGET}',   'BUDGET',   '{_uid(19,1)}',
-         '{DAVID}', 1, 'APPROVED',    '2025-11-01 00:00:00+00', NOW(), NOW()),
+         '{DAVID}', 1, 'APPROVED',    '2025-11-01 00:00:00+00',
+         'FY2026 — Company-Wide',
+         NOW(), NOW()),
         ('{REQ_SCENARIO2}', '{T}', '{CHAIN_SCENARIO}', 'SCENARIO', '{SCEN_BBG_RENEG}',
-         '{EMILY}', 2, 'APPROVED',    '2025-10-01 00:00:00+00', NOW(), NOW()),
+         '{EMILY}', 2, 'APPROVED',    '2025-10-01 00:00:00+00',
+         'Bloomberg Terminal Renewal — 10% Discount Target',
+         NOW(), NOW()),
         ('{REQ_CONTRACT}',  '{T}', '{CHAIN_CONTRACT}', 'CONTRACT', '{CTR_PLATTS}',
-         '{EMILY}', 2, 'IN_PROGRESS', '2026-03-20 09:00:00+00', NOW(), NOW()),
+         '{EMILY}', 2, 'IN_PROGRESS', '2026-03-20 09:00:00+00',
+         'Platts — GETC-PLT-2023',
+         NOW(), NOW()),
         -- PENDING: S&P Global seat reduction scenario awaiting first approver
         ('{REQ_PENDING}',   '{T}', '{CHAIN_SCENARIO}', 'SCENARIO', '{SCEN_SPG_SEATS}',
-         '{EMILY}', 1, 'PENDING',     '2026-03-25 14:00:00+00', NOW(), NOW()),
-        -- REJECTED: FY2025 budget amendment rejected at Finance step
+         '{EMILY}', 1, 'PENDING',     '2026-03-25 14:00:00+00',
+         'S&P Global Seat Reduction — 20 to 15 Users',
+         NOW(), NOW()),
+        -- REJECTED: FY2026 Global Commodities budget rejected at Finance step
         ('{REQ_REJECTED}',  '{T}', '{CHAIN_BUDGET}',   'BUDGET',   '{_uid(19,3)}',
-         '{DAVID}', 1, 'REJECTED',    '2025-08-01 09:00:00+00', NOW(), NOW())
+         '{DAVID}', 1, 'REJECTED',    '2025-08-01 09:00:00+00',
+         'FY2026 — Global Commodities',
+         NOW(), NOW())
         ON CONFLICT DO NOTHING
     """))
 

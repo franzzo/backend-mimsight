@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.approvals.models import ApprovalChain, ApprovalDecision, ApprovalRequest
+from app.domains.vendors.models import Vendor  # cross-domain JOIN dependency
 from app.shared.enums import ApprovalEntityType, ApprovalStatus
 
 
@@ -245,3 +246,52 @@ async def list_decisions_for_request(
         .order_by(ApprovalDecision.step_order.asc(), ApprovalDecision.decided_at.asc())
     )
     return list(result.scalars().all())
+
+
+# ─── Entity snapshot fetchers ────────────────────────────────────────────────
+# Called by the dispatch table in service.submit_for_approval.
+# Each returns a dict with at minimum {"entity_name": str} so the approval card
+# always has a human-readable label.  entity_value (float | None) is used for
+# value-threshold chain selection when a chain is configured with min/max bounds.
+
+
+async def fetch_contract_approval_snapshot(session: AsyncSession, entity_id: UUID) -> dict:
+    """Derive entity_name from vendor_name + contract_reference (Contract has no name field)."""
+    from app.domains.contracts.models import Contract  # cross-domain inline import
+
+    result = await session.execute(
+        select(Contract.contract_reference, Contract.annual_contract_value, Vendor.vendor_name)
+        .select_from(Contract)
+        .join(Vendor, Vendor.vendor_id == Contract.vendor_id)
+        .where(Contract.contract_id == entity_id, Contract.deleted_at.is_(None))
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {}
+    ref = row.contract_reference or ""
+    name = f"{row.vendor_name} — {ref}" if ref else row.vendor_name
+    return {
+        "entity_name": name,
+        "entity_value": float(row.annual_contract_value) if row.annual_contract_value is not None else None,
+    }
+
+
+async def fetch_budget_approval_snapshot(session: AsyncSession, entity_id: UUID) -> dict:
+    """Derive entity_name from fiscal_year + business unit (or 'Company-Wide' when BU is null)."""
+    from app.domains.budget.models import BudgetAllocation  # cross-domain inline import
+    from app.domains.tenants.models import BusinessUnit  # cross-domain inline import
+
+    result = await session.execute(
+        select(BudgetAllocation.fiscal_year, BudgetAllocation.budget_amount, BusinessUnit.unit_name)
+        .select_from(BudgetAllocation)
+        .outerjoin(BusinessUnit, BusinessUnit.business_unit_id == BudgetAllocation.business_unit_id)
+        .where(BudgetAllocation.budget_id == entity_id, BudgetAllocation.deleted_at.is_(None))
+    )
+    row = result.one_or_none()
+    if row is None:
+        return {}
+    scope = row.unit_name if row.unit_name else "Company-Wide"
+    return {
+        "entity_name": f"FY{row.fiscal_year} — {scope}",
+        "entity_value": float(row.budget_amount) if row.budget_amount is not None else None,
+    }

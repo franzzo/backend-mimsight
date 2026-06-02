@@ -160,6 +160,10 @@ class ApprovalKPIRead(ReadBaseModel):
     in_progress: int
     approved_this_month: int
     rejected_this_month: int
+    # All-time counts used for tab badges (not date-scoped)
+    approved_total: int
+    rejected_total: int
+    withdrawn_total: int
     # UI-GAP-6: currency sourced from tenant so frontend never hardcodes 'USD'
     reporting_currency: str
 

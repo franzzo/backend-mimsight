@@ -244,7 +244,6 @@ async def _fetch_scenario_snapshot(
         select(
             OptimisationScenario.scenario_name,
             OptimisationScenario.estimated_annual_savings,
-            OptimisationScenario.scenario_type,
         ).where(OptimisationScenario.scenario_id == entity_id)
     )
     row = result.one_or_none()
@@ -253,7 +252,19 @@ async def _fetch_scenario_snapshot(
     return {
         "entity_name": row.scenario_name,
         "entity_estimated_savings": row.estimated_annual_savings,
+        "entity_value": float(row.estimated_annual_savings) if row.estimated_annual_savings is not None else None,
     }
+
+
+# Dispatch table: every entity type that can be submitted for approval must have
+# a snapshot fetcher here.  Adding a new type = one new entry.  submit_for_approval
+# itself never changes.  Missing entry → empty snapshot → entity_name stays NULL,
+# which triggers the cryptic "TYPE · uuid" fallback in the frontend card.
+_ENTITY_SNAPSHOT_FETCHERS = {
+    ApprovalEntityType.SCENARIO: _fetch_scenario_snapshot,
+    ApprovalEntityType.CONTRACT: repo.fetch_contract_approval_snapshot,
+    ApprovalEntityType.BUDGET:   repo.fetch_budget_approval_snapshot,
+}
 
 
 async def submit_for_approval(
@@ -275,13 +286,11 @@ async def submit_for_approval(
             f"for this {data.entity_type.value}.",
         )
 
-    # GAP-BL-3: pass entity_value so value-based chain selection is exercised
-    entity_value: float | None = None
-    snapshot: dict = {}
-    if data.entity_type == ApprovalEntityType.SCENARIO:
-        snapshot = await _fetch_scenario_snapshot(session, data.entity_id)
-        if snapshot.get("entity_estimated_savings") is not None:
-            entity_value = float(snapshot["entity_estimated_savings"])
+    # GAP-BL-3: snapshot the entity and derive entity_value for value-threshold chain selection.
+    # Dispatch table guarantees every entity type is handled; no if/elif branches to forget.
+    fetcher = _ENTITY_SNAPSHOT_FETCHERS.get(data.entity_type)
+    snapshot: dict = await fetcher(session, data.entity_id) if fetcher else {}
+    entity_value: float | None = snapshot.get("entity_value")
 
     chain = await repo.find_matching_chain(
         session,
@@ -582,6 +591,31 @@ async def get_kpi_counts(
         offset=0,
     )
 
+    # All-time counts for tab badges (no date boundary)
+    _, approved_all_time = await repo.list_approval_requests(
+        session,
+        current_user.tenant_id,
+        status=ApprovalStatus.APPROVED,
+        limit=1,
+        offset=0,
+    )
+
+    _, rejected_all_time = await repo.list_approval_requests(
+        session,
+        current_user.tenant_id,
+        status=ApprovalStatus.REJECTED,
+        limit=1,
+        offset=0,
+    )
+
+    _, withdrawn_all_time = await repo.list_approval_requests(
+        session,
+        current_user.tenant_id,
+        status=ApprovalStatus.WITHDRAWN,
+        limit=1,
+        offset=0,
+    )
+
     tenant = await get_tenant(session, current_user.tenant_id)
 
     return ApprovalKPIRead(
@@ -589,6 +623,9 @@ async def get_kpi_counts(
         in_progress=in_progress_total,
         approved_this_month=approved_total,
         rejected_this_month=rejected_total,
+        approved_total=approved_all_time,
+        rejected_total=rejected_all_time,
+        withdrawn_total=withdrawn_all_time,
         reporting_currency=tenant.reporting_currency,
     )
 
