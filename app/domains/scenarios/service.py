@@ -1331,11 +1331,27 @@ async def get_roi_dashboard(
     from app.domains.tenants.service import get_configuration as get_tenant_config
     from sqlalchemy import select
     from collections import defaultdict
+    from datetime import date, datetime
 
+    # Fetch all non-deleted scenarios for funnel/counts/actions-needed
+    all_scenarios_result = await session.execute(
+        select(OptimisationScenario)
+        .where(
+            OptimisationScenario.tenant_id == current_user.tenant_id,
+            OptimisationScenario.deleted_at.is_(None),
+        )
+    )
+    all_scenarios = all_scenarios_result.scalars().all()
+
+    # Fetch all non-deleted actions joined to non-deleted scenarios
     result = await session.execute(
         select(ScenarioAction, OptimisationScenario)
         .join(OptimisationScenario, ScenarioAction.scenario_id == OptimisationScenario.scenario_id)
-        .where(OptimisationScenario.tenant_id == current_user.tenant_id)
+        .where(
+            OptimisationScenario.tenant_id == current_user.tenant_id,
+            ScenarioAction.deleted_at.is_(None),
+            OptimisationScenario.deleted_at.is_(None),
+        )
     )
     rows = result.all()
 
@@ -1358,6 +1374,7 @@ async def get_roi_dashboard(
     # Keyed by (YYYY-MM) month string for savings_by_month
     month_estimated: dict = defaultdict(lambda: Decimal("0"))
     month_actual: dict = defaultdict(lambda: Decimal("0"))
+    last_actual_month: str | None = None
 
     # Keyed by scenario_id for top_performing_scenarios
     scenario_data: dict = defaultdict(lambda: {
@@ -1369,22 +1386,28 @@ async def get_roi_dashboard(
         "actions_total": 0,
     })
 
+    # Realised savings grouped by scenario_type
+    realised_by_scenario_type: dict = defaultdict(lambda: Decimal("0"))
+
+    # Set of scenario_ids that have at least one action
+    scenario_ids_with_actions: set = set()
+
     high_variance_entries = []
 
     for action, scenario in rows:
         estimated = action.savings_amount or Decimal("0")
         actual = action.actual_savings
-        action_type = action.action_type.value if hasattr(action.action_type, "value") else str(action.action_type)
+        action_type_str = action.action_type.value if hasattr(action.action_type, "value") else str(action.action_type)
         sid = str(scenario.scenario_id)
+        stype = scenario.scenario_type.value if hasattr(scenario.scenario_type, "value") else str(scenario.scenario_type)
+
+        scenario_ids_with_actions.add(sid)
 
         # Per-scenario totals (all actions, regardless of status)
         scenario_data[sid]["scenario_id"] = scenario.scenario_id
         scenario_data[sid]["scenario_name"] = scenario.scenario_name
         scenario_data[sid]["estimated_annual_savings"] += estimated
         scenario_data[sid]["actions_total"] += 1
-
-        variance = None
-        variance_pct = None
 
         if action.action_status == ActionStatus.COMPLETED:
             actions_completed_count += 1
@@ -1393,6 +1416,7 @@ async def get_roi_dashboard(
             if actual is not None:
                 total_actual += actual
                 scenario_data[sid]["actual_savings_total"] += actual
+                realised_by_scenario_type[stype] += actual
 
             scenario_data[sid]["actions_implemented"] += 1
 
@@ -1402,6 +1426,8 @@ async def get_roi_dashboard(
                 month_estimated[month_key] += estimated
                 if actual is not None:
                     month_actual[month_key] += actual
+                if last_actual_month is None or month_key > last_actual_month:
+                    last_actual_month = month_key
 
             # Compute variance for high-variance detection
             if actual is not None:
@@ -1413,7 +1439,7 @@ async def get_roi_dashboard(
                             "action_id": action.action_id,
                             "scenario_id": scenario.scenario_id,
                             "scenario_name": scenario.scenario_name,
-                            "action_type": action_type,
+                            "action_type": action_type_str,
                             "product_name": action.product_name,
                             "estimated_savings": estimated,
                             "actual_savings": actual,
@@ -1428,12 +1454,19 @@ async def get_roi_dashboard(
     if total_estimated != 0:
         overall_variance_pct = ((total_variance / total_estimated) * 100).quantize(Decimal("0.01"))
 
+    # Forecast accuracy = total_actual / total_estimated * 100
+    forecast_accuracy_pct = None
+    if total_estimated != 0:
+        forecast_accuracy_pct = ((total_actual / total_estimated) * 100).quantize(Decimal("0.01"))
+
     # Build savings_by_month with cumulative totals, sorted chronologically
+    # is_projection = True for months where we have no actual recorded data
     sorted_months = sorted(set(list(month_estimated.keys()) + list(month_actual.keys())))
     savings_by_month = []
     cumulative_estimated = Decimal("0")
     cumulative_actual = Decimal("0")
     for month in sorted_months:
+        is_projection = last_actual_month is not None and month > last_actual_month
         cumulative_estimated += month_estimated[month]
         cumulative_actual += month_actual[month]
         savings_by_month.append({
@@ -1442,6 +1475,7 @@ async def get_roi_dashboard(
             "actual_savings": month_actual[month],
             "cumulative_estimated": cumulative_estimated,
             "cumulative_actual": cumulative_actual,
+            "is_projection": is_projection,
         })
 
     # Top performing scenarios — sort by actual_savings_total desc, take top 10
@@ -1454,16 +1488,147 @@ async def get_roi_dashboard(
     # High variance entries — sort by abs(variance_pct) desc
     high_variance_entries.sort(key=lambda e: abs(e["variance_pct"]), reverse=True)
 
+    # ─── Pipeline Funnel ──────────────────────────────────────────────────────
+    SCENARIO_TYPE_LABELS: dict[str, str] = {
+        "SEAT_REDUCTION": "Seat Reduction",
+        "VENDOR_CONSOLIDATION": "Vendor Consolidation",
+        "CONTRACT_RENEGOTIATION": "Contract Renegotiation",
+        "PRODUCT_SUBSTITUTION": "Product Substitution",
+        "LICENSE_DOWNGRADE": "License Downgrade",
+        "MIXED": "Mixed",
+    }
+
+    identified_amount = Decimal("0")
+    identified_count = 0
+    modelled_amount = Decimal("0")
+    modelled_count = 0
+    under_review_amount = Decimal("0")
+    under_review_count = 0
+    approved_amount = Decimal("0")
+    approved_count = 0
+    active_count = 0
+    actions_needed = []
+
+    for scenario in all_scenarios:
+        status = scenario.scenario_status.value if hasattr(scenario.scenario_status, "value") else str(scenario.scenario_status)
+        if status == "ARCHIVED":
+            continue
+        active_count += 1
+        est = scenario.estimated_annual_savings or Decimal("0")
+        identified_amount += est
+        identified_count += 1
+
+        sid = str(scenario.scenario_id)
+        if sid in scenario_ids_with_actions:
+            modelled_amount += est
+            modelled_count += 1
+
+        if status == "UNDER_REVIEW":
+            under_review_amount += est
+            under_review_count += 1
+            actions_needed.append({
+                "scenario_id": scenario.scenario_id,
+                "scenario_name": scenario.scenario_name,
+                "scenario_status": status,
+                "estimated_annual_savings": est,
+                "prompt": "Pending stakeholder review — assign approver",
+            })
+        elif status == "APPROVED":
+            approved_amount += est
+            approved_count += 1
+            actions_needed.append({
+                "scenario_id": scenario.scenario_id,
+                "scenario_name": scenario.scenario_name,
+                "scenario_status": status,
+                "estimated_annual_savings": est,
+                "prompt": "Approved — schedule implementation",
+            })
+
+    pipeline_funnel = [
+        {"stage": "identified",   "label": "Identified",   "amount": identified_amount,   "count": identified_count},
+        {"stage": "modelled",     "label": "Modelled",     "amount": modelled_amount,     "count": modelled_count},
+        {"stage": "under_review", "label": "Under review", "amount": under_review_amount, "count": under_review_count},
+        {"stage": "approved",     "label": "Approved",     "amount": approved_amount,     "count": approved_count},
+        {"stage": "realised",     "label": "Realised",     "amount": total_actual,        "count": len(implemented_scenario_ids)},
+    ]
+
+    # ─── Savings Goal Progress ─────────────────────────────────────────────────
+    savings_goal_target = identified_amount  # goal = full identified opportunity
+    savings_goal_pct = None
+    if savings_goal_target != 0:
+        savings_goal_pct = ((total_actual / savings_goal_target) * 100).quantize(Decimal("0.01"))
+
+    # ─── Realised by Type ─────────────────────────────────────────────────────
+    realised_by_type = [
+        {
+            "scenario_type": stype,
+            "label": SCENARIO_TYPE_LABELS.get(stype, stype.replace("_", " ").title()),
+            "amount": amount,
+        }
+        for stype, amount in sorted(realised_by_scenario_type.items(), key=lambda x: x[1], reverse=True)
+    ]
+
+    # ─── Quarterly Projection ─────────────────────────────────────────────────
+    today = date.today()
+
+    def _quarter_label(year: int, q: int) -> str:
+        return f"Q{q} {year}"
+
+    def _current_quarter(month: int) -> int:
+        return (month - 1) // 3 + 1
+
+    cq = _current_quarter(today.month)
+    quarters: list[str] = []
+    y, q = today.year, cq
+    for _ in range(4):
+        quarters.append(_quarter_label(y, q))
+        q += 1
+        if q > 4:
+            q = 1
+            y += 1
+
+    quarterly_by_key: dict = {k: {"estimated_savings": Decimal("0"), "scenario_count": 0} for k in quarters}
+    pipeline_scenarios = [
+        s for s in all_scenarios
+        if (s.scenario_status.value if hasattr(s.scenario_status, "value") else str(s.scenario_status))
+        in ("APPROVED", "UNDER_REVIEW")
+        and s.deleted_at is None
+    ]
+    for i, scenario in enumerate(pipeline_scenarios):
+        est = scenario.estimated_annual_savings or Decimal("0")
+        q_key = quarters[i % 4]
+        quarterly_by_key[q_key]["estimated_savings"] += est / Decimal("4")
+        quarterly_by_key[q_key]["scenario_count"] += 1
+
+    quarterly_projection = [
+        {
+            "quarter": q_key,
+            "estimated_savings": quarterly_by_key[q_key]["estimated_savings"],
+            "scenario_count": quarterly_by_key[q_key]["scenario_count"],
+        }
+        for q_key in quarters
+    ]
+
     return {
         "reporting_currency": reporting_currency,
         "total_estimated_savings": total_estimated,
         "total_actual_savings": total_actual,
         "overall_variance_pct": overall_variance_pct,
+        "forecast_accuracy_pct": forecast_accuracy_pct,
         "scenarios_implemented_count": len(implemented_scenario_ids),
+        "active_scenarios_count": active_count,
+        "total_scenarios_count": len(all_scenarios),
         "actions_completed_count": actions_completed_count,
         "savings_by_month": savings_by_month,
         "top_performing_scenarios": top_performing_scenarios,
         "high_variance_entries": high_variance_entries,
+        "pipeline_funnel": pipeline_funnel,
+        "savings_goal_target": savings_goal_target,
+        "savings_goal_pct": savings_goal_pct,
+        "realised_by_type": realised_by_type,
+        "quarterly_projection": quarterly_projection,
+        "actions_needed": actions_needed,
+        "pending_approval_total": approved_amount,
     }
 
 

@@ -219,6 +219,7 @@ class ROISavingsMonth(ApiResponseModel):
     actual_savings: Decimal
     cumulative_estimated: Decimal
     cumulative_actual: Decimal
+    is_projection: bool = False
 
 
 class ROITopScenario(ApiResponseModel):
@@ -245,17 +246,64 @@ class ROIHighVarianceEntry(ApiResponseModel):
     variance_notes: str | None
 
 
+class SavingsPipelineStage(ApiResponseModel):
+    """One stage of the 5-stage savings pipeline funnel."""
+    stage: str      # "identified" | "modelled" | "under_review" | "approved" | "realised"
+    label: str      # human-readable label
+    amount: Decimal
+    count: int
+
+
+class RealisedByType(ApiResponseModel):
+    """Actual savings breakdown by scenario_type."""
+    scenario_type: str
+    label: str
+    amount: Decimal
+
+
+class QuarterlyProjection(ApiResponseModel):
+    """Projected savings per calendar quarter from APPROVED / UNDER_REVIEW scenarios."""
+    quarter: str        # e.g. "Q1 2026"
+    estimated_savings: Decimal
+    scenario_count: int
+
+
+class ActionsNeededItem(ApiResponseModel):
+    """Scenario surfaced in the 'Actions needed' panel."""
+    scenario_id: UUID
+    scenario_name: str
+    scenario_status: str
+    estimated_annual_savings: Decimal
+    prompt: str         # short human-readable action text
+
+
 class ROIDashboardRead(ApiResponseModel):
     """Estimated vs. actual savings across all implemented scenarios."""
     reporting_currency: str
     total_estimated_savings: Decimal
     total_actual_savings: Decimal
     overall_variance_pct: Decimal | None
+    forecast_accuracy_pct: Decimal | None
     scenarios_implemented_count: int
+    active_scenarios_count: int
+    total_scenarios_count: int
     actions_completed_count: int
     savings_by_month: list[ROISavingsMonth]
     top_performing_scenarios: list[ROITopScenario]
     high_variance_entries: list[ROIHighVarianceEntry]
+    # Pipeline funnel
+    pipeline_funnel: list[SavingsPipelineStage]
+    # Savings goal progress (goal = total identified opportunity)
+    savings_goal_target: Decimal
+    savings_goal_pct: Decimal | None
+    # Realised-by-type breakdown
+    realised_by_type: list[RealisedByType]
+    # Quarterly projection
+    quarterly_projection: list[QuarterlyProjection]
+    # Actions needed
+    actions_needed: list[ActionsNeededItem]
+    # Amber callout threshold
+    pending_approval_total: Decimal
 
 
 class SavingsVarianceRead(ApiResponseModel):
