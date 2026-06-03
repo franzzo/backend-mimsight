@@ -334,6 +334,8 @@ async def list_subscriptions(
     embeddedness_level: str | None = None,
     pricing_model: str | None = None,
     license_structure: str | None = None,
+    end_date_to: date | None = None,
+    criticality: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Subscription], int]:
@@ -351,6 +353,8 @@ async def list_subscriptions(
         embeddedness_level=embeddedness_level,
         pricing_model=pricing_model,
         license_structure=license_structure,
+        end_date_to=end_date_to,
+        criticality=criticality,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )

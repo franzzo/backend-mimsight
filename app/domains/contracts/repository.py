@@ -185,6 +185,8 @@ async def list_subscriptions(
     embeddedness_level: str | None = None,
     pricing_model: str | None = None,
     license_structure: str | None = None,
+    end_date_to: date | None = None,
+    criticality: str | None = None,
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[Subscription], int]:
@@ -258,6 +260,23 @@ async def list_subscriptions(
     if license_structure is not None:
         base = base.where(Subscription.license_structure == license_structure)
         count_q = count_q.where(Subscription.license_structure == license_structure)
+
+    if end_date_to is not None:
+        base = base.where(Subscription.end_date <= end_date_to)
+        count_q = count_q.where(Subscription.end_date <= end_date_to)
+
+    if criticality:
+        # Correlated EXISTS subquery: COALESCE(subscription override, product default)
+        crit_match = (
+            select(VendorProduct.product_id)
+            .where(
+                VendorProduct.product_id == Subscription.product_id,
+                func.coalesce(Subscription.criticality_override, VendorProduct.product_criticality) == criticality,
+            )
+            .exists()
+        )
+        base = base.where(crit_match)
+        count_q = count_q.where(crit_match)
 
     if embeddedness_level:
         # Same two-tier resolution as the column: tenant override wins, platform default fallback.

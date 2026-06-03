@@ -367,6 +367,8 @@ async def list_subscriptions(
     embeddedness_level: str | None = None,
     pricing_model: str | None = Query(None, description="Filter by taxonomy pricing model code (e.g. PER_SEAT, TIERED)"),
     license_structure: str | None = Query(None, description="Filter by taxonomy license structure code (e.g. NAMED_USER, ENTERPRISE_WIDE)"),
+    end_date_to: date | None = Query(None, description="Filter subscriptions whose end_date is on or before this date (ISO 8601, e.g. 2026-08-31)"),
+    criticality: str | None = Query(None, description="Filter by effective criticality: COALESCE(criticality_override, product_criticality)"),
     sort_by: str | None = None,
     sort_dir: str = Query("asc", pattern="^(asc|desc)$"),
 ):
@@ -392,6 +394,8 @@ async def list_subscriptions(
         embeddedness_level=embeddedness_level,
         pricing_model=pricing_model,
         license_structure=license_structure,
+        end_date_to=end_date_to,
+        criticality=criticality,
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
