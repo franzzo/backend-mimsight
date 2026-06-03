@@ -997,7 +997,7 @@ async def create_license_structure(
     _require_platform_admin(current_user, "Creating taxonomy license structures")
     existing = await repo.get_license_structure_by_code(session, data.code)
     if existing:
-        raise DomainException(
+        raise BusinessRuleViolation(
             "DUPLICATE_CODE",
             f"License structure code '{data.code}' already exists",
         )
@@ -1048,7 +1048,7 @@ async def create_regulatory_relevance(
     _require_platform_admin(current_user, "Creating taxonomy regulatory relevance")
     existing = await repo.get_regulatory_relevance_by_code(session, data.code)
     if existing:
-        raise DomainException(
+        raise BusinessRuleViolation(
             "DUPLICATE_CODE",
             f"Regulatory relevance code '{data.code}' already exists",
         )
@@ -1099,7 +1099,7 @@ async def create_benchmark_accreditation(
     _require_platform_admin(current_user, "Creating taxonomy benchmark accreditations")
     existing = await repo.get_benchmark_accreditation_by_code(session, data.code)
     if existing:
-        raise DomainException(
+        raise BusinessRuleViolation(
             "DUPLICATE_CODE",
             f"Benchmark accreditation code '{data.code}' already exists",
         )

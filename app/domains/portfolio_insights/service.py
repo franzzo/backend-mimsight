@@ -375,11 +375,12 @@ async def get_vendor_switching_breakdown(
     """Return 3-level switching difficulty breakdown for one vendor.
 
     Product scores are pre-computed by recompute_vendor_risk; this reads and
-    assembles them. Raises EntityNotFound if vendor has no risk score yet.
+    assembles them. Raises EntityNotFound("VendorRiskScore", vendor_id) if the
+    vendor has no computed risk score yet.
     """
     vendor_score = await repository.get_vendor_risk_score_by_vendor(session, tenant_id, vendor_id)
     if vendor_score is None:
-        raise EntityNotFound(f"No risk score found for vendor {vendor_id}")
+        raise EntityNotFound("VendorRiskScore", vendor_id)
 
     product_rows = await repository.get_product_switching_scores(session, tenant_id, vendor_id)
 
