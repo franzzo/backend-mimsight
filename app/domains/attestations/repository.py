@@ -17,7 +17,72 @@ from app.domains.vendors.models import VendorProduct  # cross-domain JOIN depend
 # ─── AttestationCampaign ────────────────────────────────────────────────────
 
 
-def _campaign_to_read(row) -> AttestationCampaignRead:
+async def get_divergence_alert_counts(
+    session: AsyncSession,
+    campaign_ids: list[UUID],
+    tenant_id: UUID,
+) -> dict[UUID, int]:
+    """Return per-campaign divergence alert counts for a set of campaign IDs.
+
+    Single SQL pass: dominant user criticality per (campaign, subscription) vs
+    vendor_risk_scores.business_criticality. Flags abs(gap) > 30 pts.
+    Cross-domain JOIN dependency: subscriptions, vendor_risk_scores (read-only).
+    Returns {campaign_id: count}; campaigns with zero alerts are absent from the dict.
+    """
+    if not campaign_ids:
+        return {}
+
+    sql = text("""
+        WITH crit_tally AS (
+            SELECT
+                campaign_id,
+                subscription_id,
+                criticality_assessment,
+                COUNT(*) AS vote_count
+            FROM attestation_responses
+            WHERE campaign_id IN :campaign_ids
+              AND deleted_at IS NULL
+            GROUP BY campaign_id, subscription_id, criticality_assessment
+        ),
+        dominant_crit AS (
+            SELECT DISTINCT ON (campaign_id, subscription_id)
+                campaign_id,
+                subscription_id,
+                CASE criticality_assessment
+                    WHEN 'MISSION_CRITICAL' THEN 100.0
+                    WHEN 'IMPORTANT'        THEN 67.0
+                    WHEN 'NICE_TO_HAVE'     THEN 33.0
+                    WHEN 'NOT_NEEDED'       THEN 0.0
+                END AS user_numeric
+            FROM crit_tally
+            ORDER BY campaign_id, subscription_id, vote_count DESC
+        ),
+        divergent AS (
+            SELECT dc.campaign_id
+            FROM dominant_crit dc
+            JOIN subscriptions s
+                ON s.subscription_id = dc.subscription_id
+               AND s.deleted_at IS NULL
+            JOIN vendor_risk_scores vrs
+                ON vrs.vendor_id = s.vendor_id
+               AND vrs.tenant_id = :tenant_id
+               AND vrs.deleted_at IS NULL
+            WHERE dc.user_numeric IS NOT NULL
+              AND ABS(dc.user_numeric - vrs.business_criticality) > 30
+        )
+        SELECT campaign_id, COUNT(*) AS alert_count
+        FROM divergent
+        GROUP BY campaign_id
+    """).bindparams(
+        bindparam("campaign_ids", expanding=True, type_=PGUUID(as_uuid=True)),
+        bindparam("tenant_id", type_=PGUUID(as_uuid=True)),
+    )
+
+    rows = (await session.execute(sql, {"campaign_ids": campaign_ids, "tenant_id": tenant_id})).all()
+    return {row.campaign_id: int(row.alert_count) for row in rows}
+
+
+def _campaign_to_read(row, divergence_alert_count: int = 0) -> AttestationCampaignRead:
     c = row.AttestationCampaign
     rate_pct = None
     if c.total_recipients and c.total_recipients > 0:
@@ -36,6 +101,7 @@ def _campaign_to_read(row) -> AttestationCampaignRead:
         response_count=c.response_count,
         total_recipients=c.total_recipients,
         response_rate_pct=rate_pct,
+        divergence_alert_count=divergence_alert_count,
         notes=c.notes,
         created_at=c.created_at,
         updated_at=c.updated_at,
@@ -115,7 +181,12 @@ async def list_campaigns_read(
         .offset(offset)
     )
     rows = (await session.execute(stmt)).all()
-    return [_campaign_to_read(row) for row in rows], total
+    campaign_ids = [row.AttestationCampaign.campaign_id for row in rows]
+    div_counts = await get_divergence_alert_counts(session, campaign_ids, tenant_id)
+    return [
+        _campaign_to_read(row, div_counts.get(row.AttestationCampaign.campaign_id, 0))
+        for row in rows
+    ], total
 
 
 async def get_campaign_read(
@@ -131,7 +202,11 @@ async def get_campaign_read(
         )
     )
     row = (await session.execute(stmt)).one_or_none()
-    return _campaign_to_read(row) if row else None
+    if row is None:
+        return None
+    tenant_id = row.AttestationCampaign.tenant_id
+    div_counts = await get_divergence_alert_counts(session, [campaign_id], tenant_id)
+    return _campaign_to_read(row, div_counts.get(campaign_id, 0))
 
 
 async def get_campaign_by_id(

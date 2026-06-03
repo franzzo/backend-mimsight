@@ -56,6 +56,7 @@ class AttestationCampaignRead(ReadBaseModel):
     response_count: int
     total_recipients: int
     response_rate_pct: float | None
+    divergence_alert_count: int
     notes: str | None
     created_at: datetime
     updated_at: datetime
@@ -123,6 +124,8 @@ class CriticalityDivergenceAlert(ApiResponseModel):
     """Single subscription where user-attested criticality contradicts portfolio_insights business_criticality."""
     subscription_id: UUID
     vendor_id: UUID
+    product_name: str | None = None
+    vendor_name: str | None = None
     user_dominant_criticality: str
     platform_business_criticality: float
     platform_quadrant: str | None

@@ -414,9 +414,12 @@ async def get_campaign_summary(
 
             divergence = abs(user_numeric - vendor_risk.business_criticality)
             if divergence > Decimal("30"):
+                sub_names = await contract_repo.get_subscription_cross_domain_names(session, sub_id)
                 criticality_divergence_alerts.append(CriticalityDivergenceAlert(
                     subscription_id=sub_id,
                     vendor_id=sub.vendor_id,
+                    product_name=sub_names.get("product_name"),
+                    vendor_name=sub_names.get("vendor_name"),
                     user_dominant_criticality=dominant_crit,
                     platform_business_criticality=float(vendor_risk.business_criticality),
                     platform_quadrant=vendor_risk.quadrant,
