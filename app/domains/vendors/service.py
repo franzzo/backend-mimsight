@@ -272,22 +272,6 @@ async def create_vendor(
         await taxonomy_service.validate_taxonomy_codes(
             session, TaxonomySegment, data.secondary_segments, "secondary_segments"
         )
-    if data.pricing_by_market_data:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_market_data, "pricing_by_market_data"
-        )
-    if data.pricing_by_terminal:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_terminal, "pricing_by_terminal"
-        )
-    if data.pricing_by_region:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_region, "pricing_by_region"
-        )
-    if data.pricing_by_enterprise:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
-        )
     if data.license_structure is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
@@ -337,22 +321,6 @@ async def update_vendor(
         )
     # Remove secondary_segments from scalar updates — handled via junction table below.
     new_secondary_segments = updates.pop("secondary_segments", None)
-    if data.pricing_by_market_data is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_market_data, "pricing_by_market_data"
-        )
-    if data.pricing_by_terminal is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_terminal, "pricing_by_terminal"
-        )
-    if data.pricing_by_region is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_region, "pricing_by_region"
-        )
-    if data.pricing_by_enterprise is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyPricingModel, data.pricing_by_enterprise, "pricing_by_enterprise"
-        )
     if data.license_structure is not None:
         await taxonomy_service.validate_taxonomy_code(
             session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
@@ -1287,10 +1255,6 @@ async def get_vendor_market_intel(
         key_limitations=vendor.key_limitations,
         primary_segment=vendor.primary_segment,
         secondary_segments=vendor.secondary_segments,
-        pricing_by_market_data=vendor.pricing_by_market_data,
-        pricing_by_terminal=vendor.pricing_by_terminal,
-        pricing_by_region=vendor.pricing_by_region,
-        pricing_by_enterprise=vendor.pricing_by_enterprise,
     )
 
 

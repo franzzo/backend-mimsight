@@ -256,26 +256,6 @@ def _validate_vendor_catalog_row(
         else:
             validated[field] = None
 
-    # ── Optional: vendor-level pricing dimensions (Gap 4) ────────────────────
-    for pricing_field in (
-        "pricing_by_market_data",
-        "pricing_by_terminal",
-        "pricing_by_region",
-        "pricing_by_enterprise",
-    ):
-        raw = row.get(pricing_field, "").strip().upper()
-        if raw:
-            if raw not in valid_pricing_models:
-                _add_error(
-                    errors, row_number, pricing_field, "VALIDATION",
-                    f"One of: {', '.join(sorted(valid_pricing_models))}", raw,
-                    f"Invalid {pricing_field}: '{raw}'",
-                )
-            else:
-                validated[pricing_field] = raw
-        else:
-            validated[pricing_field] = None
-
     # ── Optional: vendor-level license structure (p121) ──────────────────────
     license_structure_raw = row.get("license_structure", "").strip().upper()
     if license_structure_raw:

@@ -31,10 +31,6 @@ class ValidatedVendorCatalogRow(BaseModel):
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
-    pricing_by_market_data: str | None = None   # Gap 4: vendor-level pricing dimensions
-    pricing_by_terminal: str | None = None
-    pricing_by_region: str | None = None
-    pricing_by_enterprise: str | None = None
     license_structure: str | None = None         # p121: vendor-level umbrella license structure
     procurement_negotiation_leverage_notes: str | None = None
     typical_annual_uplift_notes: str | None = None

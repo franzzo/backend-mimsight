@@ -49,10 +49,6 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
         (VendorProduct, VendorProduct.product_category, "product_category"),
     ],
     "pricing_models": [
-        (Vendor, Vendor.pricing_by_market_data, "pricing_by_market_data"),
-        (Vendor, Vendor.pricing_by_terminal, "pricing_by_terminal"),
-        (Vendor, Vendor.pricing_by_region, "pricing_by_region"),
-        (Vendor, Vendor.pricing_by_enterprise, "pricing_by_enterprise"),
         (VendorProduct, VendorProduct.pricing_model, "pricing_model"),
         (Subscription, Subscription.pricing_model, "pricing_model"),  # p122
         (SpendForecast, SpendForecast.pricing_model, "pricing_model"),  # p123

@@ -127,31 +127,6 @@ def _build_vendor_catalog_columns(
             "Known limitations or weaknesses",
             label="Key Limitations",
         ),
-        # ── Vendor-Level Pricing Structure ───────────────────────────────────────
-        ColumnDef(
-            "pricing_by_market_data", False, "text",
-            f"Pricing model applied to market data products. Valid values: {', '.join(pricing_models)}.",
-            label="Pricing by Market Data",
-            enum_values=tuple(pricing_models),
-        ),
-        ColumnDef(
-            "pricing_by_terminal", False, "text",
-            f"Pricing model applied to terminal/desktop products. Valid values: {', '.join(pricing_models)}.",
-            label="Pricing by Terminal",
-            enum_values=tuple(pricing_models),
-        ),
-        ColumnDef(
-            "pricing_by_region", False, "text",
-            f"Pricing model applied when pricing is geography-based. Valid values: {', '.join(pricing_models)}.",
-            label="Pricing by Region",
-            enum_values=tuple(pricing_models),
-        ),
-        ColumnDef(
-            "pricing_by_enterprise", False, "text",
-            f"Pricing model applied at enterprise/group level. Valid values: {', '.join(pricing_models)}.",
-            label="Pricing by Enterprise",
-            enum_values=tuple(pricing_models),
-        ),
         ColumnDef(
             "license_structure", False, "text",
             f"Vendor's primary commercial licensing framework (p121). Valid values: {', '.join(license_structures)}.",

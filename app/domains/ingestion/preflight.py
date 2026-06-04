@@ -70,10 +70,6 @@ async def _preflight_vendor_catalog(
     segments = _collect_values(rows, "primary_segment") | _collect_array_values(rows, "secondary_segments")
     market_sectors = _collect_values(rows, "market_sector")
     regions = _collect_values(rows, "primary_region")
-    pricing_values = set()
-    for col in ("pricing_by_market_data", "pricing_by_terminal", "pricing_by_region", "pricing_by_enterprise"):
-        pricing_values |= _collect_values(rows, col)
-
     if vendor_categories:
         valid = {r.code for r in await taxonomy_repo.list_vendor_categories(session, include_inactive=False)}
         missing = vendor_categories - valid
@@ -97,12 +93,6 @@ async def _preflight_vendor_catalog(
         missing = regions - valid
         if missing:
             errors.append(f"Unknown primary_region values: {', '.join(sorted(missing))}")
-
-    if pricing_values:
-        valid = {r.code for r in await taxonomy_repo.list_pricing_models(session, include_inactive=False)}
-        missing = pricing_values - valid
-        if missing:
-            errors.append(f"Unknown pricing_model values: {', '.join(sorted(missing))}")
 
     return errors
 

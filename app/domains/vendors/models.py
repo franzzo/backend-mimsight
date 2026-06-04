@@ -87,21 +87,6 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     primary_region: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )
-    # ── Vendor-level pricing structure — multi-dimensional per CSV ────────────
-    # CSV Vendor Library has 4 separate pricing columns per vendor.
-    # Stored as varchar(100) — validated against taxonomy_pricing_models at API boundary.
-    pricing_by_market_data: Mapped[str | None] = mapped_column(
-        String(100), nullable=True,
-    )
-    pricing_by_terminal: Mapped[str | None] = mapped_column(
-        String(100), nullable=True,
-    )
-    pricing_by_region: Mapped[str | None] = mapped_column(
-        String(100), nullable=True,
-    )
-    pricing_by_enterprise: Mapped[str | None] = mapped_column(
-        String(100), nullable=True,
-    )
     # ── Vendor-level umbrella license structure (p121) ────────────────────────
     # Captures the vendor's primary commercial framework arrangement, independent
     # of individual product license terms (vendor_products.license_structure).

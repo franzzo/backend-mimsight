@@ -37,10 +37,6 @@ class VendorCreate(BaseModel):
     market_positioning: str | None = None
     key_strengths: str | None = None
     key_limitations: str | None = None
-    pricing_by_market_data: str | None = None
-    pricing_by_terminal: str | None = None
-    pricing_by_region: str | None = None
-    pricing_by_enterprise: str | None = None
     license_structure: str | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
@@ -68,10 +64,6 @@ class VendorUpdate(BaseModel):
     market_positioning: str | None = None
     key_strengths: str | None = None
     key_limitations: str | None = None
-    pricing_by_market_data: str | None = None
-    pricing_by_terminal: str | None = None
-    pricing_by_region: str | None = None
-    pricing_by_enterprise: str | None = None
     license_structure: str | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
@@ -102,10 +94,6 @@ class VendorRead(ReadBaseModel):
     market_positioning: str | None
     key_strengths: str | None
     key_limitations: str | None
-    pricing_by_market_data: str | None
-    pricing_by_terminal: str | None
-    pricing_by_region: str | None
-    pricing_by_enterprise: str | None
     license_structure: str | None
     typical_discount_range_low: Decimal | None
     typical_discount_range_high: Decimal | None
@@ -581,7 +569,3 @@ class VendorMarketIntelRef(ApiResponseModel):
     key_limitations: str | None
     primary_segment: str
     secondary_segments: list[str] | None
-    pricing_by_market_data: str | None
-    pricing_by_terminal: str | None
-    pricing_by_region: str | None
-    pricing_by_enterprise: str | None

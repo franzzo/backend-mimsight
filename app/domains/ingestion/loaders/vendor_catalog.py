@@ -83,10 +83,6 @@ async def load_vendor_catalog(
                 market_positioning=row.market_positioning,
                 key_strengths=row.key_strengths,
                 key_limitations=row.key_limitations,
-                pricing_by_market_data=row.pricing_by_market_data,
-                pricing_by_terminal=row.pricing_by_terminal,
-                pricing_by_region=row.pricing_by_region,
-                pricing_by_enterprise=row.pricing_by_enterprise,
                 license_structure=row.license_structure,
                 typical_discount_range_low=row.typical_discount_range_low,
                 typical_discount_range_high=row.typical_discount_range_high,
@@ -157,14 +153,6 @@ async def load_vendor_catalog(
                 update["key_strengths"] = row.key_strengths
             if row.key_limitations is not None:
                 update["key_limitations"] = row.key_limitations
-            if row.pricing_by_market_data is not None:
-                update["pricing_by_market_data"] = row.pricing_by_market_data
-            if row.pricing_by_terminal is not None:
-                update["pricing_by_terminal"] = row.pricing_by_terminal
-            if row.pricing_by_region is not None:
-                update["pricing_by_region"] = row.pricing_by_region
-            if row.pricing_by_enterprise is not None:
-                update["pricing_by_enterprise"] = row.pricing_by_enterprise
             if row.license_structure is not None:
                 update["license_structure"] = row.license_structure
             if row.typical_discount_range_low is not None:
