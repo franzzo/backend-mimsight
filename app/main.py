@@ -64,6 +64,7 @@ from app.domains.taxonomy.router import (
     update_frequency_router,
     usage_context_router,
     vendor_category_router,
+    market_hub_router,
 )
 
 
@@ -225,6 +226,7 @@ def create_app() -> FastAPI:
     app.include_router(license_structure_router)
     app.include_router(regulatory_relevance_router)
     app.include_router(benchmark_accreditation_router)
+    app.include_router(market_hub_router)
 
     # Vendor & Product catalogue (shared data)
     app.include_router(vendor_router)

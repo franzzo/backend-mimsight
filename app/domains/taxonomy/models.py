@@ -261,3 +261,31 @@ class TaxonomyBenchmarkAccreditation(TimestampMixin, SoftDeleteMixin, Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class TaxonomyMarketHub(TimestampMixin, SoftDeleteMixin, Base):
+    """Market Hub taxonomy — pricing hubs, exchanges, trading zones, and geographic markets.
+
+    Unified classification covering both commodity pricing markets (Platts, Argus, ICIS, etc.)
+    and financial market exchanges/benchmarks (NYSE, LME, TTF, JKM, etc.).
+    Seeded via Alembic migration p150 (153 entries). Platform-scope; no RLS.
+    """
+    __tablename__ = "taxonomy_market_hubs"
+
+    from sqlalchemy.dialects.postgresql import JSONB as _JSONB
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    short_label: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    domain: Mapped[str] = mapped_column(String(50), nullable=False)
+    sector: Mapped[str] = mapped_column(String(100), nullable=False)
+    hub_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    region_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_regions.code", ondelete="RESTRICT"), nullable=False,
+    )
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exchange_mic: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    aliases: Mapped[dict | None] = mapped_column(_JSONB, nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

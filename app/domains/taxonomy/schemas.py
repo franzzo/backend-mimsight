@@ -559,3 +559,48 @@ class TaxonomyBenchmarkAccreditationUpdate(BaseModel):
     description: str | None = None
     display_order: int | None = None
     is_active: bool | None = None
+
+
+# ─── Taxonomy MarketHub ───────────────────────────────────────────────────────
+
+class TaxonomyMarketHubRead(ReadBaseModel):
+    id: UUID
+    code: str
+    label: str
+    short_label: str | None
+    domain: str
+    sector: str
+    hub_type: str
+    region_code: str
+    description: str | None
+    exchange_mic: str | None
+    aliases: dict | None
+    display_order: int
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaxonomyMarketHubCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=100)
+    label: str = Field(..., min_length=1, max_length=255)
+    short_label: str | None = Field(None, max_length=80)
+    domain: str = Field(..., pattern=r"^(Commodities|Financial Markets)$")
+    sector: str = Field(..., min_length=1, max_length=100)
+    hub_type: str = Field(..., min_length=1, max_length=50)
+    region_code: str = Field(..., min_length=1, max_length=100)
+    description: str | None = None
+    exchange_mic: str | None = Field(None, max_length=10)
+    aliases: dict | None = None
+    display_order: int = 0
+
+
+class TaxonomyMarketHubUpdate(BaseModel):
+    label: str | None = Field(None, max_length=255)
+    short_label: str | None = Field(None, max_length=80)
+    region_code: str | None = Field(None, max_length=100)
+    description: str | None = None
+    exchange_mic: str | None = Field(None, max_length=10)
+    aliases: dict | None = None
+    display_order: int | None = None
+    is_active: bool | None = None

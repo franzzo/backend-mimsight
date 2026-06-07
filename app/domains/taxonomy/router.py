@@ -16,6 +16,9 @@ from app.domains.taxonomy.schemas import (
     TaxonomyBenchmarkAccreditationCreate,
     TaxonomyBenchmarkAccreditationRead,
     TaxonomyBenchmarkAccreditationUpdate,
+    TaxonomyMarketHubCreate,
+    TaxonomyMarketHubRead,
+    TaxonomyMarketHubUpdate,
     TaxonomyCapabilityCreate,
     TaxonomyCapabilityRead,
     TaxonomyCapabilityUpdate,
@@ -997,3 +1000,60 @@ async def update_benchmark_accreditation(
     await session.commit()
     return obj
 
+
+
+# ─── Market Hubs ─────────────────────────────────────────────────────────────
+
+market_hub_router = APIRouter(prefix="/taxonomy/market-hubs", tags=["taxonomy"])
+
+
+@market_hub_router.get("", response_model=list[TaxonomyMarketHubRead])
+async def list_market_hubs(
+    include_inactive: bool = Query(False),
+    domain: str | None = Query(None),
+    sector: str | None = Query(None),
+    hub_type: str | None = Query(None),
+    region_code: str | None = Query(None),
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.list_market_hubs(
+        session,
+        include_inactive=include_inactive,
+        domain=domain,
+        sector=sector,
+        hub_type=hub_type,
+        region_code=region_code,
+    )
+
+
+@market_hub_router.post("", response_model=TaxonomyMarketHubRead, status_code=201)
+async def create_market_hub(
+    body: TaxonomyMarketHubCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.create_market_hub(session, body, current_user)
+    await session.commit()
+    return obj
+
+
+@market_hub_router.get("/{id}", response_model=TaxonomyMarketHubRead)
+async def get_market_hub(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    return await service.get_market_hub(session, id)
+
+
+@market_hub_router.patch("/{id}", response_model=TaxonomyMarketHubRead)
+async def update_market_hub(
+    id: UUID,
+    body: TaxonomyMarketHubUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    obj = await service.update_market_hub(session, id, body, current_user)
+    await session.commit()
+    return obj

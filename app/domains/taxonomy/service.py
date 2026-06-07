@@ -19,6 +19,7 @@ from app.domains.taxonomy.models import (
     TaxonomyLicenseStructure,
     TaxonomyMarketSector,
     TaxonomyGeographicMarket,
+    TaxonomyMarketHub,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomyRatingLevel,
@@ -70,6 +71,8 @@ from app.domains.taxonomy.schemas import (
     TaxonomyCategoryUpdate,
     TaxonomyGeographicMarketCreate,
     TaxonomyGeographicMarketUpdate,
+    TaxonomyMarketHubCreate,
+    TaxonomyMarketHubUpdate,
 )
 
 # NOTE: write_audit_log is intentionally omitted here.
@@ -1179,3 +1182,86 @@ async def _enqueue_recompute_all_tenants(session: AsyncSession) -> None:
         logging.getLogger(__name__).warning(
             "Could not enqueue global recompute after taxonomy weight change: %s", exc,
         )
+
+
+# ─── TaxonomyMarketHub ────────────────────────────────────────────────────────
+
+async def list_market_hubs(
+    session: AsyncSession,
+    *,
+    include_inactive: bool = False,
+    domain: str | None = None,
+    sector: str | None = None,
+    hub_type: str | None = None,
+    region_code: str | None = None,
+) -> list[TaxonomyMarketHub]:
+    return await repo.list_market_hubs(
+        session,
+        include_inactive=include_inactive,
+        domain=domain,
+        sector=sector,
+        hub_type=hub_type,
+        region_code=region_code,
+    )
+
+
+async def get_market_hub(session: AsyncSession, id: UUID) -> TaxonomyMarketHub:
+    obj = await repo.get_market_hub_by_id(session, id)
+    if not obj:
+        raise EntityNotFound("TaxonomyMarketHub", id)
+    return obj
+
+
+async def create_market_hub(
+    session: AsyncSession,
+    data: TaxonomyMarketHubCreate,
+    current_user: CurrentUser,
+) -> TaxonomyMarketHub:
+    _require_platform_admin(current_user, "Creating taxonomy market hubs")
+    existing = await repo.get_market_hub_by_code(session, data.code)
+    if existing:
+        raise BusinessRuleViolation(
+            "DUPLICATE_TAXONOMY_CODE",
+            f"A taxonomy market hub with code '{data.code}' already exists",
+        )
+    region = await repo.get_region_by_code(session, data.region_code)
+    if not region or not region.is_active:
+        raise BusinessRuleViolation(
+            "INVALID_REGION_CODE",
+            f"Taxonomy region '{data.region_code}' does not exist or is inactive",
+        )
+    obj = TaxonomyMarketHub(
+        code=data.code,
+        label=data.label,
+        short_label=data.short_label,
+        domain=data.domain,
+        sector=data.sector,
+        hub_type=data.hub_type,
+        region_code=data.region_code,
+        description=data.description,
+        exchange_mic=data.exchange_mic,
+        aliases=data.aliases,
+        display_order=data.display_order,
+    )
+    return await repo.create_market_hub(session, obj)
+
+
+async def update_market_hub(
+    session: AsyncSession,
+    id: UUID,
+    data: TaxonomyMarketHubUpdate,
+    current_user: CurrentUser,
+) -> TaxonomyMarketHub:
+    _require_platform_admin(current_user, "Updating taxonomy market hubs")
+    obj = await get_market_hub(session, id)
+    updates = data.model_dump(exclude_unset=True)
+    if not updates:
+        return obj
+    if "region_code" in updates:
+        region = await repo.get_region_by_code(session, updates["region_code"])
+        if not region or not region.is_active:
+            raise BusinessRuleViolation(
+                "INVALID_REGION_CODE",
+                f"Taxonomy region '{updates['region_code']}' does not exist or is inactive",
+            )
+    return await repo.update_market_hub(session, obj, updates)

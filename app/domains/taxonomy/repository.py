@@ -15,6 +15,7 @@ from app.domains.taxonomy.models import (
     TaxonomyDeliveryMethod,
     TaxonomyEmbeddedness,
     TaxonomyLicenseStructure,
+    TaxonomyMarketHub,
     TaxonomyMarketSector,
     TaxonomyGeographicMarket,
     TaxonomyPricingModel,
@@ -1205,5 +1206,78 @@ async def update_benchmark_accreditation(
     await session.flush()
     result = await session.execute(
         select(TaxonomyBenchmarkAccreditation).where(TaxonomyBenchmarkAccreditation.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+# ─── TaxonomyMarketHub ────────────────────────────────────────────────────────
+
+async def list_market_hubs(
+    session: AsyncSession,
+    *,
+    include_inactive: bool = False,
+    domain: str | None = None,
+    sector: str | None = None,
+    hub_type: str | None = None,
+    region_code: str | None = None,
+) -> list[TaxonomyMarketHub]:
+    q = select(TaxonomyMarketHub).where(TaxonomyMarketHub.deleted_at.is_(None))
+    if not include_inactive:
+        q = q.where(TaxonomyMarketHub.is_active.is_(True))
+    if domain:
+        q = q.where(TaxonomyMarketHub.domain == domain)
+    if sector:
+        q = q.where(TaxonomyMarketHub.sector == sector)
+    if hub_type:
+        q = q.where(TaxonomyMarketHub.hub_type == hub_type)
+    if region_code:
+        q = q.where(TaxonomyMarketHub.region_code == region_code)
+    q = q.order_by(TaxonomyMarketHub.display_order, TaxonomyMarketHub.code)
+    return list((await session.execute(q)).scalars().all())
+
+
+async def get_market_hub_by_code(
+    session: AsyncSession, code: str
+) -> TaxonomyMarketHub | None:
+    result = await session.execute(
+        select(TaxonomyMarketHub).where(
+            TaxonomyMarketHub.code == code,
+            TaxonomyMarketHub.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_market_hub_by_id(
+    session: AsyncSession, id: UUID
+) -> TaxonomyMarketHub | None:
+    result = await session.execute(
+        select(TaxonomyMarketHub).where(
+            TaxonomyMarketHub.id == id,
+            TaxonomyMarketHub.deleted_at.is_(None),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def create_market_hub(
+    session: AsyncSession, obj: TaxonomyMarketHub
+) -> TaxonomyMarketHub:
+    session.add(obj)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyMarketHub).where(TaxonomyMarketHub.id == obj.id)
+    )
+    return result.scalar_one()
+
+
+async def update_market_hub(
+    session: AsyncSession, obj: TaxonomyMarketHub, updates: dict
+) -> TaxonomyMarketHub:
+    for key, value in updates.items():
+        setattr(obj, key, value)
+    await session.flush()
+    result = await session.execute(
+        select(TaxonomyMarketHub).where(TaxonomyMarketHub.id == obj.id)
     )
     return result.scalar_one()
