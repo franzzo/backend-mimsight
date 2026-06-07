@@ -3,8 +3,7 @@
 These are SHARED across tenants (system-managed), with tenant-level extension
 capability for Commodity via the optional tenant_id FK.
 
-TaxonomyGeographicMarket (formerly TaxonomyPricingMarket, formerly Geography) is now defined
-directly in app/domains/taxonomy/models.py and managed via /taxonomy/geographic-markets.
+TaxonomyMarketHub is defined in app/domains/taxonomy/models.py and managed via /taxonomy/market-hubs (seeded in migration p150).
 """
 
 import uuid

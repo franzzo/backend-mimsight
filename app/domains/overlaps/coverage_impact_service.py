@@ -21,7 +21,7 @@ from app.domains.vendors.models import (  # cross-domain JOIN dependency — rep
 )
 from app.domains.tenants.models import BusinessUnit  # cross-domain JOIN dependency
 from app.shared.reference_data import Commodity, DataType  # cross-domain JOIN dependency
-from app.domains.taxonomy.models import TaxonomyGeographicMarket  # cross-domain JOIN dependency
+from app.domains.taxonomy.models import TaxonomyMarketHub  # cross-domain JOIN dependency
 from app.domains.overlaps.models import OverlapDimension
 from app.domains.overlaps.schemas import (
     CancellationImpactRead,
@@ -99,8 +99,8 @@ async def compute_cancellation_impact(
     market_label_map: dict[str, str] = {}
     if market_ids:
         rows = await session.execute(
-            select(TaxonomyGeographicMarket.code, TaxonomyGeographicMarket.label)
-            .where(TaxonomyGeographicMarket.code.in_(market_ids))
+            select(TaxonomyMarketHub.code, TaxonomyMarketHub.label)
+            .where(TaxonomyMarketHub.code.in_(market_ids))
         )
         market_label_map = {row.code: row.label for row in rows}
 
@@ -353,7 +353,7 @@ class _ImpactContext:
     """Pre-fetched context shared across all per-item coverage analyzers.
 
     Today this holds a subscription-level MC flag only, because
-    SubscriptionDependency has no item-FK columns (commodity_id / geographic_market_code /
+    SubscriptionDependency has no item-FK columns (commodity_id / market_hub_code /
     data_type_id).  When those columns are added via migration, extend this
     dataclass (e.g. mc_commodity_ids: frozenset[UUID]) and update the check
     inside each analyzer — no function signatures need to change.
@@ -390,7 +390,7 @@ async def _fetch_coverage_for_subscription(
         .where(ProductCommodityCoverage.product_id == product_id)
     )
     market_rows = await session.execute(
-        select(ProductMarketCoverage.geographic_market_code, ProductMarketCoverage.coverage_depth)
+        select(ProductMarketCoverage.market_hub_code, ProductMarketCoverage.coverage_depth)
         .where(ProductMarketCoverage.product_id == product_id)
     )
     datatype_rows = await session.execute(
@@ -399,7 +399,7 @@ async def _fetch_coverage_for_subscription(
     )
     return (
         [_CoverageItem(r.commodity_id, r.coverage_depth) for r in commodity_rows],
-        [_CoverageItem(r.geographic_market_code, r.coverage_depth) for r in market_rows],
+        [_CoverageItem(r.market_hub_code, r.coverage_depth) for r in market_rows],
         [_CoverageItem(r.data_type_id, r.coverage_depth) for r in datatype_rows],
     )
 
@@ -466,7 +466,7 @@ async def _get_other_active_subscriptions(
     market_rows = await session.execute(
         select(
             ProductMarketCoverage.product_id,
-            ProductMarketCoverage.geographic_market_code,
+            ProductMarketCoverage.market_hub_code,
             ProductMarketCoverage.coverage_depth,
         )
         .where(ProductMarketCoverage.product_id.in_(product_ids))
@@ -489,7 +489,7 @@ async def _get_other_active_subscriptions(
     market_map: dict[UUID, list[_CoverageItem]] = {}
     for r in market_rows:
         market_map.setdefault(r.product_id, []).append(
-            _CoverageItem(r.geographic_market_code, r.coverage_depth)
+            _CoverageItem(r.market_hub_code, r.coverage_depth)
         )
     datatype_map: dict[UUID, list[_CoverageItem]] = {}
     for r in datatype_rows:
@@ -671,7 +671,7 @@ def _extract_product_coverage_profile(product: VendorProduct) -> dict:
     """Extract coverage profile from a product."""
     return {
         "commodity_ids": {c.commodity_id for c in product.commodity_coverages},
-        "market_ids": {g.geographic_market_code for g in product.market_coverages},
+        "market_ids": {g.market_hub_code for g in product.market_coverages},
         "datatype_ids": {d.data_type_id for d in product.datatype_coverages},
     }
 

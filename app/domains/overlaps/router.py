@@ -62,7 +62,7 @@ async def list_overlaps(
     vendor_id: UUID | None = None,
     subscription_id: UUID | None = Query(None),
     contract_id: UUID | None = Query(None),
-    geographic_market_code: str | None = Query(None, description="Filter to overlaps where both products cover this geographic market code e.g. UK, SINGAPORE"),
+    market_hub_code: str | None = Query(None, description="Filter to overlaps where both products cover this market hub code e.g. UK, SINGAPORE"),
     include_excluded: bool = False,
     sort_by: str | None = None,
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
@@ -77,7 +77,7 @@ async def list_overlaps(
         vendor_id=vendor_id,
         subscription_id=subscription_id,
         contract_id=contract_id,
-        geographic_market_code=geographic_market_code,
+        market_hub_code=market_hub_code,
         include_excluded=include_excluded,
         sort_by=sort_by,
         sort_dir=sort_dir,
@@ -89,10 +89,10 @@ async def list_overlaps(
 async def get_overlap_summary(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
-    geographic_market_code: str | None = Query(None, description="Scope summary to pairs where both products cover this geographic market code e.g. UK, SINGAPORE"),
+    market_hub_code: str | None = Query(None, description="Scope summary to pairs where both products cover this market hub code e.g. UK, SINGAPORE"),
 ):
     """Get aggregate overlap statistics for the tenant dashboard."""
-    return await service.get_summary(session, current_user, geographic_market_code=geographic_market_code)
+    return await service.get_summary(session, current_user, market_hub_code=market_hub_code)
 
 
 # ─── Phase 4b: Clusters (must come before /{overlap_id}) ──────────────────

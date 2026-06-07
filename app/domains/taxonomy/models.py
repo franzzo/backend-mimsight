@@ -183,26 +183,6 @@ class TaxonomyRatingLevel(TimestampMixin, SoftDeleteMixin, Base):
 # Imported here as TaxonomyDataType so the taxonomy CRUD stack can use it uniformly.
 from app.shared.reference_data import DataType as TaxonomyDataType  # noqa: E402
 
-class TaxonomyGeographicMarket(TimestampMixin, SoftDeleteMixin, Base):
-    """Geographic market — country/city-level market where a vendor product is licensed or delivered.
-
-    Promoted from geographies (p97), renamed from TaxonomyPricingMarket (p111).
-    Coverage refs use geographic_market_code (str code FK) — deactivation guard
-    wired via check_taxonomy_code_references["geographic_markets"].
-    """
-    __tablename__ = "taxonomy_geographic_markets"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
-    code: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
-    label: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    region_code: Mapped[str] = mapped_column(
-        String(100), ForeignKey("taxonomy_regions.code", ondelete="RESTRICT"), nullable=False,
-    )
-    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-
-
 class TaxonomyDependencyType(TimestampMixin, SoftDeleteMixin, Base):
     """Subscription dependency type classifications — DB-managed taxonomy replacing DependencyType enum."""
     __tablename__ = "taxonomy_dependency_types"

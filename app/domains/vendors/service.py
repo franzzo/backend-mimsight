@@ -22,8 +22,8 @@ from app.domains.taxonomy.models import (
     TaxonomyCategory,
     TaxonomyCriticality,
     TaxonomyDeliveryMethod,
-    TaxonomyGeographicMarket,
     TaxonomyLicenseStructure,
+    TaxonomyMarketHub,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomySegment,
@@ -374,7 +374,7 @@ async def list_products(
     product_category: str | None = None,
     product_criticality: str | None = None,
     commodity_id: UUID | None = None,
-    geographic_market_code: str | None = None,
+    market_hub_code: str | None = None,
     segment_code: str | None = None,
     subsegment_code: str | None = None,
 ) -> tuple[list[VendorProduct], int]:
@@ -387,7 +387,7 @@ async def list_products(
         product_category=product_category,
         product_criticality=product_criticality,
         commodity_id=commodity_id,
-        geographic_market_code=geographic_market_code,
+        market_hub_code=market_hub_code,
         segment_code=segment_code,
         subsegment_code=subsegment_code,
     )
@@ -555,18 +555,18 @@ async def add_market_coverage(
 ) -> MarketCoverageRead:
     await get_product(session, product_id)
     await taxonomy_service.validate_taxonomy_code(
-        session, TaxonomyGeographicMarket, data.geographic_market_code, "geographic_market_code"
+        session, TaxonomyMarketHub, data.market_hub_code, "market_hub_code"
     )
     # Check for duplicate
-    existing = await repo.get_market_coverage(session, product_id, data.geographic_market_code)
+    existing = await repo.get_market_coverage(session, product_id, data.market_hub_code)
     if existing:
         raise BusinessRuleViolation(
             "COVERAGE-DUP",
-            f"Market coverage already exists for product {product_id} and geographic market {data.geographic_market_code}",
+            f"Market coverage already exists for product {product_id} and market hub {data.market_hub_code}",
         )
     coverage = ProductMarketCoverage(
         product_id=product_id,
-        geographic_market_code=data.geographic_market_code,
+        market_hub_code=data.market_hub_code,
         coverage_depth=data.coverage_depth,
     )
     coverage = await repo.add_market_coverage(session, coverage)

@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.ingestion.row_models.product_coverage import ValidatedProductCoverageRow
 from app.domains.ingestion.validators.base import _add_error, _build_lookup_cache
 from app.domains.vendors.models import ProductCommodityCoverage, ProductDatatypeCoverage, ProductMarketCoverage
-from app.domains.taxonomy.models import TaxonomyGeographicMarket
+from app.domains.taxonomy.models import TaxonomyMarketHub
 from app.shared.enums import CommodityCoverageDepth, DatatypeCoverageDepth, MarketCoverageDepth
 from app.shared.reference_data import Commodity, DataType
 
@@ -42,8 +42,8 @@ async def _build_commodity_cache(
 async def _build_market_cache(
     session: AsyncSession,
 ) -> dict[str, str]:
-    """Pre-load all geographic markets keyed by lower-cased label, returning code."""
-    result = await session.execute(select(TaxonomyGeographicMarket.label, TaxonomyGeographicMarket.code))
+    """Pre-load all market hubs keyed by lower-cased label, returning code."""
+    result = await session.execute(select(TaxonomyMarketHub.label, TaxonomyMarketHub.code))
     return {name.lower(): code for name, code in result.all()}
 
 
@@ -72,11 +72,11 @@ async def _build_existing_commodity_coverage_cache(
 async def _build_existing_market_coverage_cache(
     session: AsyncSession,
 ) -> dict[tuple[UUID, str], UUID]:
-    """Pre-load non-deleted market coverages keyed by (product_id, geographic_market_code)."""
+    """Pre-load non-deleted market coverages keyed by (product_id, market_hub_code)."""
     result = await session.execute(
         select(
             ProductMarketCoverage.product_id,
-            ProductMarketCoverage.geographic_market_code,
+            ProductMarketCoverage.market_hub_code,
             ProductMarketCoverage.id,
         ).where(ProductMarketCoverage.deleted_at.is_(None))
     )
@@ -218,8 +218,8 @@ def _validate_product_coverage_row(
             if item_code is None:
                 _add_error(
                     errors, row_number, "item_name", "REFERENTIAL_INTEGRITY",
-                    "Existing label in the taxonomy_geographic_markets table", item_name,
-                    f"Geographic market '{item_name}' not found in the reference data.",
+                    "Existing label in the taxonomy_market_hubs table", item_name,
+                    f"Market hub '{item_name}' not found in the reference data.",
                 )
             else:
                 validated["item_code"] = item_code

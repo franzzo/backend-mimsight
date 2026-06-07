@@ -449,37 +449,6 @@ class TaxonomyCapabilityUpdate(BaseModel):
     display_order: int | None = None
 
 
-# ─── Taxonomy GeographicMarket ────────────────────────────────────────────────
-# Renamed from TaxonomyPricingMarket (p111). Table: taxonomy_geographic_markets.
-
-class TaxonomyGeographicMarketRead(ReadBaseModel):
-    id: UUID
-    code: str
-    label: str
-    description: str | None
-    region_code: str
-    is_active: bool
-    display_order: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class TaxonomyGeographicMarketCreate(BaseModel):
-    code: str = Field(..., min_length=1, max_length=100)
-    label: str = Field(..., min_length=1, max_length=255)
-    description: str | None = None
-    region_code: str = Field(..., min_length=1, max_length=100)
-    display_order: int = 0
-
-
-class TaxonomyGeographicMarketUpdate(BaseModel):
-    label: str | None = Field(None, max_length=255)
-    description: str | None = None
-    region_code: str | None = Field(None, max_length=100)
-    display_order: int | None = None
-    is_active: bool | None = None
-
-
 # ─── Taxonomy LicenseStructure ────────────────────────────────────────────────
 
 class TaxonomyLicenseStructureRead(ReadBaseModel):

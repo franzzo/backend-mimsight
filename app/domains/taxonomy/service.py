@@ -18,7 +18,6 @@ from app.domains.taxonomy.models import (
     TaxonomyEmbeddedness,
     TaxonomyLicenseStructure,
     TaxonomyMarketSector,
-    TaxonomyGeographicMarket,
     TaxonomyMarketHub,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
@@ -69,8 +68,6 @@ from app.domains.taxonomy.schemas import (
     TaxonomyUsageContextUpdate,
     TaxonomyCategoryCreate,
     TaxonomyCategoryUpdate,
-    TaxonomyGeographicMarketCreate,
-    TaxonomyGeographicMarketUpdate,
     TaxonomyMarketHubCreate,
     TaxonomyMarketHubUpdate,
 )
@@ -903,78 +900,6 @@ async def update_rating_level(
         return obj
     await _guard_deactivation(session, "rating_levels", obj, updates)
     return await repo.update_rating_level(session, obj, updates)
-
-
-# ─── TaxonomyGeographicMarket ────────────────────────────────────────────────
-
-async def list_geographic_markets(
-    session: AsyncSession,
-    *,
-    include_inactive: bool = False,
-    region_code: str | None = None,
-) -> list[TaxonomyGeographicMarket]:
-    return await repo.list_geographic_markets(
-        session, include_inactive=include_inactive, region_code=region_code
-    )
-
-
-async def get_geographic_market(
-    session: AsyncSession, id: UUID
-) -> TaxonomyGeographicMarket:
-    obj = await repo.get_geographic_market_by_id(session, id)
-    if not obj:
-        raise EntityNotFound("TaxonomyGeographicMarket", id)
-    return obj
-
-
-async def create_geographic_market(
-    session: AsyncSession,
-    data: TaxonomyGeographicMarketCreate,
-    current_user: CurrentUser,
-) -> TaxonomyGeographicMarket:
-    _require_platform_admin(current_user, "Creating taxonomy geographic markets")
-    existing = await repo.get_geographic_market_by_code(session, data.code)
-    if existing:
-        raise BusinessRuleViolation(
-            "DUPLICATE_TAXONOMY_CODE",
-            f"A taxonomy geographic market with code '{data.code}' already exists",
-        )
-    region = await repo.get_region_by_code(session, data.region_code)
-    if not region or not region.is_active:
-        raise BusinessRuleViolation(
-            "INVALID_REGION_CODE",
-            f"Taxonomy region '{data.region_code}' does not exist or is inactive",
-        )
-    obj = TaxonomyGeographicMarket(
-        code=data.code,
-        label=data.label,
-        region_code=data.region_code,
-        description=data.description,
-        display_order=data.display_order,
-    )
-    return await repo.create_geographic_market(session, obj)
-
-
-async def update_geographic_market(
-    session: AsyncSession,
-    id: UUID,
-    data: TaxonomyGeographicMarketUpdate,
-    current_user: CurrentUser,
-) -> TaxonomyGeographicMarket:
-    _require_platform_admin(current_user, "Updating taxonomy geographic markets")
-    obj = await get_geographic_market(session, id)
-    updates = data.model_dump(exclude_unset=True)
-    if not updates:
-        return obj
-    if "region_code" in updates:
-        region = await repo.get_region_by_code(session, updates["region_code"])
-        if not region or not region.is_active:
-            raise BusinessRuleViolation(
-                "INVALID_REGION_CODE",
-                f"Taxonomy region '{updates['region_code']}' does not exist or is inactive",
-            )
-    await _guard_deactivation(session, "geographic_markets", obj, updates)
-    return await repo.update_geographic_market(session, obj, updates)
 
 
 # ─── TaxonomyLicenseStructure ─────────────────────────────────────────────────

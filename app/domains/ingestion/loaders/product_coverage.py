@@ -197,7 +197,7 @@ def _insert_coverage(
     elif row.coverage_type == "MARKET":
         cov = ProductMarketCoverage(
             product_id=row.product_id,
-            geographic_market_code=row.item_code,
+            market_hub_code=row.item_code,
             coverage_depth=MarketCoverageDepth(row.coverage_depth),
             created_by=user_id,
             updated_by=user_id,

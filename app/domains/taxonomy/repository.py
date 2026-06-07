@@ -17,7 +17,6 @@ from app.domains.taxonomy.models import (
     TaxonomyLicenseStructure,
     TaxonomyMarketHub,
     TaxonomyMarketSector,
-    TaxonomyGeographicMarket,
     TaxonomyPricingModel,
     TaxonomyProductCategory,
     TaxonomyRatingLevel,
@@ -960,75 +959,6 @@ async def update_rating_level(
     await session.flush()
     result = await session.execute(
         select(TaxonomyRatingLevel).where(TaxonomyRatingLevel.id == obj.id)
-    )
-    return result.scalar_one()
-
-
-# ─── TaxonomyGeographicMarket ────────────────────────────────────────────────
-
-
-async def list_geographic_markets(
-    session: AsyncSession,
-    *,
-    include_inactive: bool = False,
-    region_code: str | None = None,
-) -> list[TaxonomyGeographicMarket]:
-    q = select(TaxonomyGeographicMarket).where(TaxonomyGeographicMarket.deleted_at.is_(None))
-    if not include_inactive:
-        q = q.where(TaxonomyGeographicMarket.is_active.is_(True))
-    if region_code:
-        q = q.where(TaxonomyGeographicMarket.region_code == region_code)
-    q = q.order_by(TaxonomyGeographicMarket.display_order, TaxonomyGeographicMarket.code)
-    return list((await session.execute(q)).scalars().all())
-
-
-async def get_geographic_market_by_code(
-    session: AsyncSession, code: str
-) -> TaxonomyGeographicMarket | None:
-    result = await session.execute(
-        select(TaxonomyGeographicMarket).where(
-            TaxonomyGeographicMarket.code == code,
-            TaxonomyGeographicMarket.deleted_at.is_(None),
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def get_geographic_market_by_id(
-    session: AsyncSession, id: UUID
-) -> TaxonomyGeographicMarket | None:
-    result = await session.execute(
-        select(TaxonomyGeographicMarket).where(
-            TaxonomyGeographicMarket.id == id,
-            TaxonomyGeographicMarket.deleted_at.is_(None),
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def create_geographic_market(
-    session: AsyncSession, obj: TaxonomyGeographicMarket
-) -> TaxonomyGeographicMarket:
-    session.add(obj)
-    await session.flush()
-    result = await session.execute(
-        select(TaxonomyGeographicMarket).where(
-            TaxonomyGeographicMarket.id == obj.id
-        )
-    )
-    return result.scalar_one()
-
-
-async def update_geographic_market(
-    session: AsyncSession, obj: TaxonomyGeographicMarket, updates: dict
-) -> TaxonomyGeographicMarket:
-    for key, value in updates.items():
-        setattr(obj, key, value)
-    await session.flush()
-    result = await session.execute(
-        select(TaxonomyGeographicMarket).where(
-            TaxonomyGeographicMarket.id == obj.id
-        )
     )
     return result.scalar_one()
 

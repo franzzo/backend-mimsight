@@ -58,9 +58,6 @@ from app.domains.taxonomy.schemas import (
     TaxonomyRegulatoryRelevanceCreate,
     TaxonomyRegulatoryRelevanceRead,
     TaxonomyRegulatoryRelevanceUpdate,
-    TaxonomyGeographicMarketCreate,
-    TaxonomyGeographicMarketRead,
-    TaxonomyGeographicMarketUpdate,
     TaxonomySegmentCreate,
     TaxonomySegmentRead,
     TaxonomySegmentUpdate,
@@ -810,55 +807,6 @@ async def update_dependency_type(
     session: AsyncSession = Depends(get_async_session),
 ):
     obj = await service.update_dependency_type(session, id, body, current_user)
-    await session.commit()
-    return obj
-
-
-# ─── Geographic Markets ───────────────────────────────────────────────────────
-
-geographic_market_router = APIRouter(prefix="/taxonomy/geographic-markets", tags=["taxonomy"])
-
-
-@geographic_market_router.get("", response_model=list[TaxonomyGeographicMarketRead])
-async def list_geographic_markets(
-    include_inactive: bool = Query(False),
-    region_code: str | None = Query(None),
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    return await service.list_geographic_markets(
-        session, include_inactive=include_inactive, region_code=region_code
-    )
-
-
-@geographic_market_router.post("", response_model=TaxonomyGeographicMarketRead, status_code=201)
-async def create_geographic_market(
-    body: TaxonomyGeographicMarketCreate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    obj = await service.create_geographic_market(session, body, current_user)
-    await session.commit()
-    return obj
-
-
-@geographic_market_router.get("/{id}", response_model=TaxonomyGeographicMarketRead)
-async def get_geographic_market(
-    id: UUID,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    return await service.get_geographic_market(session, id)
-
-
-@geographic_market_router.patch("/{id}", response_model=TaxonomyGeographicMarketRead)
-async def update_geographic_market(
-    id: UUID,
-    body: TaxonomyGeographicMarketUpdate,
-    current_user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    obj = await service.update_geographic_market(session, id, body, current_user)
     await session.commit()
     return obj
 

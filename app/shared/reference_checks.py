@@ -25,7 +25,6 @@ from app.domains.vendors.models import (
     VendorProduct,
     VendorSecondarySegment,
 )
-from app.domains.taxonomy.models import TaxonomyGeographicMarket  # cross-domain reference check
 from app.shared.reference_data import (
     Commodity,
     CommodityCategory,
@@ -83,10 +82,9 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     ],
     "regions": [
         (Vendor, Vendor.primary_region, "primary_region"),
-        (TaxonomyGeographicMarket, TaxonomyGeographicMarket.region_code, "region_code"),
     ],
-    "geographic_markets": [
-        (ProductMarketCoverage, ProductMarketCoverage.geographic_market_code, "geographic_market_code"),
+    "market_hubs": [
+        (ProductMarketCoverage, ProductMarketCoverage.market_hub_code, "market_hub_code"),
     ],
     # taxonomy_rating_levels (new in p64) — §18.8 L3 deactivation guard
     "rating_levels": [

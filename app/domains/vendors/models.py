@@ -297,8 +297,8 @@ class ProductMarketCoverage(SoftDeleteMixin, TimestampMixin, Base):
     product_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vendor_products.product_id"), nullable=False, index=True,
     )
-    geographic_market_code: Mapped[str] = mapped_column(
-        String(100), ForeignKey("taxonomy_geographic_markets.code", ondelete="RESTRICT"), nullable=False, index=True,
+    market_hub_code: Mapped[str] = mapped_column(
+        String(100), ForeignKey("taxonomy_market_hubs.code", ondelete="RESTRICT"), nullable=False, index=True,
     )
     coverage_depth: Mapped[MarketCoverageDepth] = mapped_column(
         nullable=False, default=MarketCoverageDepth.STANDARD,

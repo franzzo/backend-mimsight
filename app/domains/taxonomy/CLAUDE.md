@@ -22,7 +22,7 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 | Region | `taxonomy_regions` | `taxonomy_repo.list_regions()` |
 | Rating Level | `taxonomy_rating_levels` | `taxonomy_repo.list_rating_levels()` |
 | Capability | `taxonomy_capabilities` | `taxonomy_repo.list_capabilities()` |
-| **Geographic Market** | **`taxonomy_geographic_markets`** | **`taxonomy_repo.list_geographic_markets()`** |
+| **Market Hub** | **`taxonomy_market_hubs`** | **`taxonomy_repo.list_market_hubs()`** |
 | **License Structure** | **`taxonomy_license_structures`** | **`taxonomy_repo.list_license_structures()`** |
 | **Regulatory Relevance** | **`taxonomy_regulatory_relevance`** | **`taxonomy_repo.list_regulatory_relevance()`** |
 | **Benchmark Accreditation** | **`taxonomy_benchmark_accreditations`** | **`taxonomy_repo.list_benchmark_accreditations()`** |
@@ -31,13 +31,12 @@ Taxonomy dimensions are managed via `app/domains/taxonomy/` tables and the `/tax
 but defined in `shared/reference_data.py` as `DataType`, imported as `TaxonomyDataType`
 in `taxonomy/models.py`. Not counted as a standalone taxonomy domain dimension.
 
-**Geographic Market notes (migrations p97, p98, p110, p111):**
-- Renamed from `TaxonomyPricingMarket` / `taxonomy_pricing_markets` in p111.
-- Model: `TaxonomyGeographicMarket` defined in `taxonomy/models.py`.
-- `region_code` FK → `taxonomy_regions.code` — provides broad parent region for each market.
-- Coverage refs use `geographic_market_code` (code string FK, ON DELETE RESTRICT) not UUID — deactivation guard wired via `check_taxonomy_code_references["geographic_markets"]`.
-- Coverage junction: `product_market_coverages`. Column `geographic_market_code` FK → `taxonomy_geographic_markets(code)`.
-- 17 contaminated entries (benchmark hubs + exchange venues + geographic zones) removed in p110.
+**Market Hub notes (migrations p150, p151):**
+- Introduced in p150 as `taxonomy_market_hubs` — 153 entries seeded covering all geographic markets, financial market hubs, and exchange venues needed for product coverage.
+- Replaces `taxonomy_geographic_markets` (dropped in p151). Model: `TaxonomyMarketHub` in `taxonomy/models.py`.
+- `region_code` FK → `taxonomy_regions.code` — provides broad parent region for each hub.
+- Coverage refs use `market_hub_code` (code string FK, ON DELETE RESTRICT) — deactivation guard wired via `check_taxonomy_code_references["market_hubs"]`.
+- Coverage junction: `product_market_coverages`. Column `market_hub_code` FK → `taxonomy_market_hubs(code)`.
 - `OverlapDimension.MARKET`. `overlap_analyses.market_overlap_pct`.
 
 Only remaining enum: `SwitchingDifficulty` (no taxonomy table, used in schema validation).
@@ -211,8 +210,10 @@ When adding a new taxonomy value, follow the p51 pattern with `ON CONFLICT (code
 | `p147a1b2c3d4e5` | **Seed 2 product category codes + 2 subsegment codes for CME Group (parent) vendor seeding.** Product categories: CLEARING_SERVICE (display_order 160); HOSTING_INFRASTRUCTURE (170). Subsegments: OTC_CLEARING → DERIVATIVES_RISK_ANALYTICS (116); EXCHANGE_INFRASTRUCTURE → DERIVATIVES_RISK_ANALYTICS (117). | `taxonomy_product_categories`, `taxonomy_subsegments` |
 | `p148a1b2c3d4e5` | **Seed 4 subsegment codes + 1 geographic market code for CME Group (CBOT) vendor seeding.** Subsegments: AGRICULTURAL_BENCHMARKS → BENCHMARK_PRICE_REPORTING (118); LIVESTOCK_MARKETS → BENCHMARK_PRICE_REPORTING (119); DAIRY_MARKETS → BENCHMARK_PRICE_REPORTING (120); TIMBER_MARKETS → BENCHMARK_PRICE_REPORTING (121). Geographic market: US_INTEREST_RATE_MARKETS → NORTH_AMERICA (display_order 16). | `taxonomy_subsegments`, `taxonomy_geographic_markets` |
 | `p149a1b2c3d4e5` | **Seed 1 geographic market code + 1 system-managed commodity for CME Group (COMEX) vendor seeding.** Geographic market: TURKEY → EUROPE (display_order 17) — Turkey steel/ferrous scrap import market, required for HMS 80/20 Ferrous Scrap CFR Turkey (Platts TSI) product coverage. Commodity: MOLYBDENUM → BASE_METALS — Molybdenum, required for Molybdenum Oxide (Platts) Futures product coverage. | `taxonomy_geographic_markets`, `commodities` |
+| `p150a1b2c3d4e5` | **Introduce taxonomy_market_hubs — 153-entry replacement for taxonomy_geographic_markets.** Creates `taxonomy_market_hubs` table (code, label, region_code FK → taxonomy_regions, display_order, is_active, soft-delete lifecycle columns). Seeds all 153 market hub codes covering geographic markets, financial market hubs, and exchange venues needed across the product catalogue. No RLS (platform-scope reference table). | `taxonomy_market_hubs` *(new)* |
+| `p151a1b2c3d4e5` | **Pivot product_market_coverages from geographic_markets to market_hubs. Drop taxonomy_geographic_markets.** Drops unique partial index `uq_pmc_product_market_active`, FK `fk_pmc_geographic_market_code`, and index `ix_product_market_coverages_geographic_market_code`. Renames column `geographic_market_code` → `market_hub_code`. Adds FK `fk_pmc_market_hub_code` → `taxonomy_market_hubs(code)` ON DELETE RESTRICT, index `ix_product_market_coverages_market_hub_code`, and unique partial index `uq_pmc_product_market_hub_active`. Drops `taxonomy_geographic_markets` table. | `product_market_coverages`, `taxonomy_geographic_markets` *(dropped)* |
 
-**Current totals (as of p149):** vendor_types=6, segments=12, subsegments=54, market_sectors=21, regions=8, criticalities=9, pricing_models=10 active (3 soft-deactivated: ENTERPRISE_LICENSE, DATA_FEED_LICENSING, BENCHMARK_LICENSING), delivery_methods=11 active (1 soft-deactivated: HISTORICAL_ARCHIVES), embeddedness_indicators=8 active (1 soft-deactivated: STANDALONE), **product_categories=15 active (2 soft-deleted: FORWARD_CURVES, TRANSACTION_DATA)**, data_types=14 active (1 soft-deleted: ANALYTICS_TOOLS), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, rating_levels=3, **geographic_markets=29** (renamed from pricing_markets; 17 contaminated entries deleted in p110; financial market codes added p146+p148; TURKEY added p149), **license_structures=9** (p103+p119+BENCHMARK_LICENSE via API; consumed by vendor_products, vendors p121, subscriptions p122, spend_forecasts+budget_allocations p134), **regulatory_relevance=6** (p104), **benchmark_accreditations=4** (p105). vendors.pricing_by_* columns dropped in p142.
+**Current totals (as of p151):** vendor_types=6, segments=12, subsegments=54, market_sectors=21, regions=8, criticalities=9, pricing_models=10 active (3 soft-deactivated: ENTERPRISE_LICENSE, DATA_FEED_LICENSING, BENCHMARK_LICENSING), delivery_methods=11 active (1 soft-deactivated: HISTORICAL_ARCHIVES), embeddedness_indicators=8 active (1 soft-deactivated: STANDALONE), **product_categories=15 active (2 soft-deleted: FORWARD_CURVES, TRANSACTION_DATA)**, data_types=14 active (1 soft-deleted: ANALYTICS_TOOLS), usage_contexts=8, update_frequencies=11, dependency_types=8, capabilities=14, rating_levels=3, **market_hubs=153** (replaces geographic_markets; introduced p150; coverage column pivoted in p151), **license_structures=9** (p103+p119+BENCHMARK_LICENSE via API; consumed by vendor_products, vendors p121, subscriptions p122, spend_forecasts+budget_allocations p134), **regulatory_relevance=6** (p104), **benchmark_accreditations=4** (p105). vendors.pricing_by_* columns dropped in p142.
 
 ---
 

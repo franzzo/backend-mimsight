@@ -52,7 +52,7 @@ class CoverageBreakdown(BaseModel):
     """Coverage items shared between two overlapping products."""
 
     shared_commodity_ids: list[UUID] = []
-    shared_geographic_market_codes: list[str] = []
+    shared_market_hub_codes: list[str] = []
     shared_datatype_ids: list[UUID] = []
     product_a_commodity_count: int = 0
     product_a_market_count: int = 0

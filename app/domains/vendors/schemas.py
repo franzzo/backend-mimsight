@@ -269,7 +269,7 @@ class VendorCoverageSummaryRead(ApiResponseModel):
 
     vendor_id: UUID
     commodities: list[str]       # distinct commodity_name values
-    geographic_markets: list[str]   # distinct taxonomy_geographic_markets.label values
+    market_hubs: list[str]           # distinct taxonomy_market_hubs.label values
     data_types: list[str]        # distinct taxonomy_data_types.label values
     delivery_methods: list[str]  # distinct taxonomy_delivery_methods.label values
     capabilities: list[str]      # distinct taxonomy_capabilities.label values
@@ -300,7 +300,7 @@ class CommodityCoverageRead(ReadBaseModel):
 
 
 class MarketCoverageCreate(BaseModel):
-    geographic_market_code: str
+    market_hub_code: str
     coverage_depth: MarketCoverageDepth = MarketCoverageDepth.STANDARD
 
 
@@ -308,7 +308,7 @@ class MarketCoverageRead(ReadBaseModel):
 
     id: UUID
     product_id: UUID
-    geographic_market_code: str
+    market_hub_code: str
     market_label: str
     region_name: str
     coverage_depth: MarketCoverageDepth

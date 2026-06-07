@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.shared.enums import TemplateType
 from app.domains.taxonomy import repository as taxonomy_repo
 from app.shared.reference_data import Commodity, DataType
-from app.domains.taxonomy.models import TaxonomyGeographicMarket
+from app.domains.taxonomy.models import TaxonomyMarketHub
 
 
 async def run_preflight_check(
@@ -160,7 +160,7 @@ async def _preflight_product_coverage(
             errors.append(f"Unknown commodity names: {', '.join(sorted(missing))}")
 
     if market_labels:
-        result = await session.execute(select(TaxonomyGeographicMarket.label))
+        result = await session.execute(select(TaxonomyMarketHub.label))
         valid = {name.lower() for (name,) in result.all()}
         missing = market_labels - valid
         if missing:
