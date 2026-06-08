@@ -37,7 +37,6 @@ class VendorCreate(BaseModel):
     market_positioning: str | None = None
     key_strengths: str | None = None
     key_limitations: str | None = None
-    license_structure: str | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
@@ -64,7 +63,6 @@ class VendorUpdate(BaseModel):
     market_positioning: str | None = None
     key_strengths: str | None = None
     key_limitations: str | None = None
-    license_structure: str | None = None
     typical_discount_range_low: Decimal | None = None
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
@@ -94,7 +92,6 @@ class VendorRead(ReadBaseModel):
     market_positioning: str | None
     key_strengths: str | None
     key_limitations: str | None
-    license_structure: str | None
     typical_discount_range_low: Decimal | None
     typical_discount_range_high: Decimal | None
     typical_annual_uplift_low: Decimal | None

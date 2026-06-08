@@ -87,15 +87,6 @@ class Vendor(TimestampMixin, SoftDeleteMixin, Base):
     primary_region: Mapped[str | None] = mapped_column(
         String(100), nullable=True,
     )
-    # ── Vendor-level umbrella license structure (p121) ────────────────────────
-    # Captures the vendor's primary commercial framework arrangement, independent
-    # of individual product license terms (vendor_products.license_structure).
-    license_structure: Mapped[str | None] = mapped_column(
-        String(100),
-        ForeignKey("taxonomy_license_structures.code", ondelete="RESTRICT"),
-        nullable=True,
-    )
-
     # ── Procurement intelligence fields ──────────────────────────────────────
     typical_discount_range_low: Mapped[Decimal | None] = mapped_column(
         Numeric(5, 2), nullable=True,

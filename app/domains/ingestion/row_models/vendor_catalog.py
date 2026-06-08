@@ -31,7 +31,6 @@ class ValidatedVendorCatalogRow(BaseModel):
     typical_discount_range_high: Decimal | None = None
     typical_annual_uplift_low: Decimal | None = None
     typical_annual_uplift_high: Decimal | None = None
-    license_structure: str | None = None         # p121: vendor-level umbrella license structure
     procurement_negotiation_leverage_notes: str | None = None
     typical_annual_uplift_notes: str | None = None
     parent_vendor_id: UUID | None = None

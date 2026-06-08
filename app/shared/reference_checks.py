@@ -91,12 +91,11 @@ _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
         (ProductEmbeddednessRating, ProductEmbeddednessRating.rating_code, "rating_code"),
     ],
     # p103: license_structures — vendor_products.license_structure
-    # p121: vendors.license_structure added
     # p122: subscriptions.license_structure added
     # p123: spend_forecasts.license_structure added (snapshot)
+    # p152: vendors.license_structure removed (wrong level — Contract+Product, not Vendor)
     "license_structures": [
         (VendorProduct, VendorProduct.license_structure, "license_structure"),
-        (Vendor, Vendor.license_structure, "license_structure"),
         (Subscription, Subscription.license_structure, "license_structure"),
         (SpendForecast, SpendForecast.license_structure, "license_structure"),  # p123
         (BenchmarkContribution, BenchmarkContribution.license_structure, "license_structure"),  # p135

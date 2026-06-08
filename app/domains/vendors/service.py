@@ -272,10 +272,6 @@ async def create_vendor(
         await taxonomy_service.validate_taxonomy_codes(
             session, TaxonomySegment, data.secondary_segments, "secondary_segments"
         )
-    if data.license_structure is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
-        )
     vendor = Vendor(**data.model_dump(exclude={"secondary_segments"}))
     vendor = await repo.create_vendor(session, vendor)
     if data.secondary_segments:
@@ -321,10 +317,6 @@ async def update_vendor(
         )
     # Remove secondary_segments from scalar updates — handled via junction table below.
     new_secondary_segments = updates.pop("secondary_segments", None)
-    if data.license_structure is not None:
-        await taxonomy_service.validate_taxonomy_code(
-            session, TaxonomyLicenseStructure, data.license_structure, "license_structure"
-        )
     if "parent_vendor_id" in updates and updates["parent_vendor_id"] is not None:
         await _check_parent_vendor_cycle(session, vendor_id, updates["parent_vendor_id"])
     vendor = await repo.update_vendor(session, vendor, updates)

@@ -18,7 +18,6 @@ def _build_vendor_catalog_columns(
     market_sectors = valid_taxonomy.get("market_sectors", [])
     regions = valid_taxonomy.get("regions", [])
     pricing_models = valid_taxonomy.get("pricing_models", [])
-    license_structures = valid_taxonomy.get("license_structures", [])
     return [
         # ── Identity & Classification ────────────────────────────────────────────
         ColumnDef(
@@ -126,12 +125,6 @@ def _build_vendor_catalog_columns(
             "key_limitations", False, "text",
             "Known limitations or weaknesses",
             label="Key Limitations",
-        ),
-        ColumnDef(
-            "license_structure", False, "text",
-            f"Vendor's primary commercial licensing framework (p121). Valid values: {', '.join(license_structures)}.",
-            label="License Structure",
-            enum_values=tuple(license_structures),
         ),
         # ── Procurement Intelligence ─────────────────────────────────────────────
         ColumnDef(

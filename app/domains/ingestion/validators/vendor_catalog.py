@@ -58,7 +58,6 @@ def _validate_vendor_catalog_row(
     valid_pricing_models: frozenset[str],
     valid_market_sectors: frozenset[str],
     valid_regions: frozenset[str],
-    valid_license_structures: frozenset[str],
 ) -> ValidatedVendorCatalogRow | None:
     """Validate a single VENDOR_CATALOG row.
 
@@ -256,20 +255,6 @@ def _validate_vendor_catalog_row(
         else:
             validated[field] = None
 
-    # ── Optional: vendor-level license structure (p121) ──────────────────────
-    license_structure_raw = row.get("license_structure", "").strip().upper()
-    if license_structure_raw:
-        if license_structure_raw not in valid_license_structures:
-            _add_error(
-                errors, row_number, "license_structure", "VALIDATION",
-                f"One of: {', '.join(sorted(valid_license_structures))}", license_structure_raw,
-                f"Invalid license_structure: '{license_structure_raw}'",
-            )
-        else:
-            validated["license_structure"] = license_structure_raw
-    else:
-        validated["license_structure"] = None
-
     # ── Optional: free-text Procurement fields ────────────────────────────────
     validated["procurement_negotiation_leverage_notes"] = row.get("procurement_negotiation_leverage_notes", "").strip() or None
     validated["typical_annual_uplift_notes"] = row.get("typical_annual_uplift_notes", "").strip() or None
@@ -335,9 +320,6 @@ async def validate_vendor_catalog_rows(
     valid_regions = frozenset(
         row.code for row in await taxonomy_repo.list_regions(session)
     )
-    valid_license_structures = frozenset(
-        row.code for row in await taxonomy_repo.list_license_structures(session)
-    )
 
     validated_rows: list[ValidatedVendorCatalogRow] = []
     errors: list[dict] = []
@@ -347,7 +329,7 @@ async def validate_vendor_catalog_rows(
         result = _validate_vendor_catalog_row(
             row, row_number, vendor_name_cache, soft_deleted_vendor_names, errors,
             valid_vendor_categories, valid_market_segments, valid_pricing_models,
-            valid_market_sectors, valid_regions, valid_license_structures,
+            valid_market_sectors, valid_regions,
         )
         if result is not None:
             validated_rows.append(result)
