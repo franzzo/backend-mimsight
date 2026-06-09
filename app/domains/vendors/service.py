@@ -613,6 +613,7 @@ async def add_datatype_coverage(
     coverage = ProductDatatypeCoverage(
         product_id=product_id,
         data_type_id=data.data_type_id,
+        coverage_depth=data.coverage_depth,
     )
     coverage = await repo.add_datatype_coverage(session, coverage)
     await write_audit_log(
