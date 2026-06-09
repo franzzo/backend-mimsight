@@ -182,6 +182,7 @@ async def validate_product_delivery_method_rows(
 
     validated_rows: list[ValidatedProductDeliveryMethodRow] = []
     errors: list[dict] = []
+    seen_in_batch: set[tuple] = set()
 
     for idx, row in enumerate(rows):
         row_number = idx + 1
@@ -189,6 +190,20 @@ async def validate_product_delivery_method_rows(
             row, row_number, cache, existing_cache, errors, valid_delivery_methods,
         )
         if result is not None:
-            validated_rows.append(result)
+            batch_key = (result.product_id, result.delivery_method_code)
+            if batch_key in seen_in_batch:
+                _add_error(
+                    errors, row_number, "delivery_method_code", "DUPLICATE_IN_BATCH",
+                    "Each product-delivery method combination must appear at most once per upload",
+                    result.delivery_method_code,
+                    (
+                        f"Duplicate row: '{result.delivery_method_code}' already appears earlier "
+                        f"in this upload for '{result.product_name}'. "
+                        "Remove the duplicate row and re-upload."
+                    ),
+                )
+            else:
+                seen_in_batch.add(batch_key)
+                validated_rows.append(result)
 
     return validated_rows, errors

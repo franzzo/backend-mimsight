@@ -55,7 +55,6 @@ def _validate_vendor_catalog_row(
     errors: list[dict],
     valid_vendor_categories: frozenset[str],
     valid_market_segments: frozenset[str],
-    valid_pricing_models: frozenset[str],
     valid_market_sectors: frozenset[str],
     valid_regions: frozenset[str],
 ) -> ValidatedVendorCatalogRow | None:
@@ -311,9 +310,6 @@ async def validate_vendor_catalog_rows(
     valid_market_segments = frozenset(
         row.code for row in await taxonomy_repo.list_segments(session)
     )
-    valid_pricing_models = frozenset(
-        row.code for row in await taxonomy_repo.list_pricing_models(session)
-    )
     valid_market_sectors = frozenset(
         row.code for row in await taxonomy_repo.list_market_sectors(session)
     )
@@ -328,7 +324,7 @@ async def validate_vendor_catalog_rows(
         row_number = idx + 1
         result = _validate_vendor_catalog_row(
             row, row_number, vendor_name_cache, soft_deleted_vendor_names, errors,
-            valid_vendor_categories, valid_market_segments, valid_pricing_models,
+            valid_vendor_categories, valid_market_segments,
             valid_market_sectors, valid_regions,
         )
         if result is not None:

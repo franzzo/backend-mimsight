@@ -77,7 +77,13 @@ async def load_product_capabilities(
 
         await session.flush()
 
+        seen_in_batch: set[tuple] = set()
         for row in rows:
+            batch_key = (row.product_id, row.capability_code)
+            if batch_key in seen_in_batch:
+                capabilities_skipped += 1
+                continue
+            seen_in_batch.add(batch_key)
             session.add(_build_capability(row, user_id))
             capabilities_created += 1
 

@@ -115,7 +115,8 @@ async def load_product_coverage(
 
         # After soft-deleting, insert all rows — deduplicate within-batch so
         # a CSV with the same product-coverage pair twice doesn't re-introduce
-        # duplicates even though the DB unique index would catch it anyway.
+        # duplicates. The coverage tables have no unique index; this dedup is
+        # the only guard against duplicate rows.
         seen_in_batch: set[tuple] = set()
         for row in rows:
             batch_key = (row.product_id, row.item_id if row.item_id is not None else row.item_code)
