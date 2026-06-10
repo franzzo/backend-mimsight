@@ -508,6 +508,14 @@ class VendorBulkDeleteRequest(BaseModel):
     vendor_ids: list[UUID] = Field(..., min_length=1, max_length=50)
 
 
+class VendorExportRequest(BaseModel):
+    """Request body for the catalog export endpoint.
+
+    vendor_ids: subset of vendors to export.  Empty list = export every vendor.
+    """
+    vendor_ids: list[UUID] = Field(default_factory=list)
+
+
 class VendorBulkDeleteFailure(BaseModel):
     vendor_id: str
     reason: str

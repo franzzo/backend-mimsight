@@ -1,5 +1,8 @@
 """Service layer for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
 
+import csv
+import io
+import zipfile
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -8,7 +11,8 @@ from uuid import UUID
 if TYPE_CHECKING:
     from app.domains.vendors.schemas import VendorCoverageSummaryRead
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import bindparam, delete, func, select, text
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import invalidate_dashboard
@@ -1337,3 +1341,231 @@ async def _enqueue_recompute_for_vendor_all_tenants(
             vendor_id, exc,
         )
 
+
+
+# ─── Platform Catalog Export ──────────────────────────────────────────────────
+
+async def _run_query_to_csv(
+    session: AsyncSession,
+    sql: str,
+    params: dict | None = None,
+) -> bytes:
+    """Execute *sql* and return the result as UTF-8 encoded CSV bytes (with header row)."""
+    result = await session.execute(text(sql), params or {})
+    cols = list(result.keys())
+    rows = result.all()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(cols)
+    for row in rows:
+        writer.writerow([("" if v is None else str(v)) for v in row])
+    return buf.getvalue().encode("utf-8")
+
+
+async def export_vendor_zip(
+    session: AsyncSession,
+    vendor_ids: list[UUID],
+) -> bytes:
+    """Build an in-memory ZIP containing 5 CSV files that match the ingestion templates.
+
+    vendor_ids: IDs to include.  Empty list → export every non-deleted vendor.
+    Returns raw ZIP bytes suitable for streaming directly to the HTTP response.
+    """
+    has_filter = bool(vendor_ids)
+
+    # ── Build vendor-filter clause and params ──────────────────────────────────
+    # Expanding bindparam is required for IN clauses per CLAUDE.md Raw SQL rules.
+    def make_stmt(sql_template: str, extra_params: dict | None = None) -> tuple[object, dict]:
+        params: dict = extra_params or {}
+        if has_filter:
+            stmt = text(sql_template).bindparams(
+                bindparam("vendor_ids", expanding=True, type_=PGUUID(as_uuid=True))
+            )
+            return stmt, {**params, "vendor_ids": vendor_ids}
+        # Remove the optional filter placeholder from the SQL when exporting all
+        clean_sql = sql_template.replace("AND v.vendor_id IN :vendor_ids", "")
+        return text(clean_sql), params
+
+    # ── 1. vendor_catalog ─────────────────────────────────────────────────────
+    vc_sql = """
+SELECT
+    v.vendor_name,
+    v.vendor_type,
+    v.primary_segment,
+    COALESCE(
+        ARRAY_TO_STRING(
+            ARRAY(
+                SELECT vss.segment_code
+                FROM vendor_secondary_segments vss
+                WHERE vss.vendor_id = v.vendor_id
+                ORDER BY vss.segment_code
+            ), ','
+        ), ''
+    )                                                          AS secondary_segments,
+    COALESCE(v.market_sector, '')                              AS market_sector,
+    COALESCE(v.primary_region, '')                             AS primary_region,
+    v.is_active,
+    COALESCE(v.headquarters_country, '')                       AS headquarters_country,
+    COALESCE(v.website_url, '')                                AS website_url,
+    COALESCE(v.logo_url, '')                                   AS logo_url,
+    COALESCE(v.year_founded::TEXT, '')                         AS year_founded,
+    COALESCE(v.parent_company, '')                             AS parent_company,
+    COALESCE(ARRAY_TO_STRING(v.vendor_aliases, ','), '')       AS vendor_aliases,
+    COALESCE(v.vendor_description, '')                         AS vendor_description,
+    COALESCE(v.market_positioning, '')                         AS market_positioning,
+    COALESCE(v.key_strengths, '')                              AS key_strengths,
+    COALESCE(v.key_limitations, '')                            AS key_limitations,
+    COALESCE(v.typical_discount_range_low::TEXT, '')           AS typical_discount_range_low,
+    COALESCE(v.typical_discount_range_high::TEXT, '')          AS typical_discount_range_high,
+    COALESCE(v.typical_annual_uplift_low::TEXT, '')            AS typical_annual_uplift_low,
+    COALESCE(v.typical_annual_uplift_high::TEXT, '')           AS typical_annual_uplift_high,
+    COALESCE(v.procurement_negotiation_leverage_notes, '')     AS procurement_negotiation_leverage_notes,
+    COALESCE(v.typical_annual_uplift_notes, '')                AS typical_annual_uplift_notes,
+    COALESCE(pv.vendor_name, '')                               AS parent_vendor_name
+FROM vendors v
+LEFT JOIN vendors pv ON pv.vendor_id = v.parent_vendor_id AND pv.deleted_at IS NULL
+WHERE v.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+ORDER BY v.vendor_name
+"""
+
+    # ── 2. product_catalog ────────────────────────────────────────────────────
+    pc_sql = """
+SELECT
+    v.vendor_name,
+    vp.product_name,
+    COALESCE(vp.product_code, '')                AS product_code,
+    COALESCE(vp.product_url, '')                 AS product_url,
+    vp.product_category,
+    COALESCE(vp.update_frequency, '')            AS update_frequency,
+    COALESCE(vp.pricing_model, '')               AS pricing_model,
+    COALESCE(vp.indicative_price_range, '')      AS indicative_price_range,
+    COALESCE(vp.product_description, '')         AS product_description,
+    COALESCE(vp.target_user_group, '')           AS target_user_group,
+    COALESCE(vp.product_criticality, '')         AS product_criticality,
+    COALESCE(vp.product_subsegment, '')          AS product_subsegment,
+    COALESCE(vp.license_structure, '')           AS license_structure,
+    COALESCE(vp.benchmark_accreditation, '')     AS benchmark_accreditation,
+    vp.is_active
+FROM vendor_products vp
+JOIN vendors v ON v.vendor_id = vp.vendor_id AND v.deleted_at IS NULL
+WHERE vp.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+ORDER BY v.vendor_name, vp.product_name
+"""
+
+    # ── 3. product_coverage (UNION of all 3 coverage sub-tables) ─────────────
+    # item_name is resolved to the human-readable value the validator expects:
+    #   COMMODITY → commodities.commodity_name
+    #   MARKET    → taxonomy_market_hubs.label
+    #   DATATYPE  → taxonomy_data_types.label
+    pco_sql = """
+SELECT
+    v.vendor_name,
+    vp.product_name,
+    'COMMODITY'                   AS coverage_type,
+    c.commodity_name              AS item_name,
+    pcc.coverage_depth::TEXT      AS coverage_depth,
+    COALESCE(pcc.notes, '')       AS notes
+FROM product_commodity_coverages pcc
+JOIN vendor_products vp ON vp.product_id = pcc.product_id AND vp.deleted_at IS NULL
+JOIN vendors v           ON v.vendor_id  = vp.vendor_id    AND v.deleted_at  IS NULL
+JOIN commodities c       ON c.commodity_id = pcc.commodity_id
+WHERE pcc.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+
+UNION ALL
+
+SELECT
+    v.vendor_name,
+    vp.product_name,
+    'MARKET'                      AS coverage_type,
+    tmh.label                     AS item_name,
+    pmc.coverage_depth::TEXT      AS coverage_depth,
+    ''                            AS notes
+FROM product_market_coverages pmc
+JOIN vendor_products vp       ON vp.product_id    = pmc.product_id AND vp.deleted_at IS NULL
+JOIN vendors v                ON v.vendor_id      = vp.vendor_id   AND v.deleted_at  IS NULL
+JOIN taxonomy_market_hubs tmh ON tmh.code         = pmc.market_hub_code
+WHERE pmc.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+
+UNION ALL
+
+SELECT
+    v.vendor_name,
+    vp.product_name,
+    'DATATYPE'                    AS coverage_type,
+    tdt.label                     AS item_name,
+    pdc.coverage_depth::TEXT      AS coverage_depth,
+    ''                            AS notes
+FROM product_datatype_coverages pdc
+JOIN vendor_products vp        ON vp.product_id    = pdc.product_id  AND vp.deleted_at IS NULL
+JOIN vendors v                 ON v.vendor_id      = vp.vendor_id    AND v.deleted_at  IS NULL
+JOIN taxonomy_data_types tdt   ON tdt.data_type_id = pdc.data_type_id
+WHERE pdc.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+
+ORDER BY vendor_name, product_name, coverage_type, item_name
+"""
+
+    # ── 4. product_capabilities ───────────────────────────────────────────────
+    pca_sql = """
+SELECT
+    v.vendor_name,
+    vp.product_name,
+    pc.capability_code,
+    COALESCE(pc.capability_detail, '')  AS capability_detail,
+    pc.is_included,
+    COALESCE(pc.add_on_cost::TEXT, '')  AS add_on_cost
+FROM product_capabilities pc
+JOIN vendor_products vp ON vp.product_id = pc.product_id AND vp.deleted_at IS NULL
+JOIN vendors v          ON v.vendor_id   = vp.vendor_id   AND v.deleted_at  IS NULL
+WHERE pc.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+ORDER BY v.vendor_name, vp.product_name, pc.capability_code
+"""
+
+    # ── 5. product_delivery_methods ───────────────────────────────────────────
+    pdm_sql = """
+SELECT
+    v.vendor_name,
+    vp.product_name,
+    pdm.delivery_method_code,
+    pdm.is_included,
+    COALESCE(pdm.add_on_cost::TEXT, '')  AS add_on_cost
+FROM product_delivery_methods pdm
+JOIN vendor_products vp ON vp.product_id = pdm.product_id AND vp.deleted_at IS NULL
+JOIN vendors v          ON v.vendor_id   = vp.vendor_id   AND v.deleted_at  IS NULL
+WHERE pdm.deleted_at IS NULL
+AND v.vendor_id IN :vendor_ids
+ORDER BY v.vendor_name, vp.product_name, pdm.delivery_method_code
+"""
+
+    queries = [
+        ("vendor_catalog.csv",           vc_sql),
+        ("product_catalog.csv",          pc_sql),
+        ("product_coverage.csv",         pco_sql),
+        ("product_capabilities.csv",     pca_sql),
+        ("product_delivery_methods.csv", pdm_sql),
+    ]
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for filename, sql_template in queries:
+            stmt, params = make_stmt(sql_template)
+            result = await session.execute(stmt, params)
+            cols = list(result.keys())
+            rows = result.all()
+
+            csv_buf = io.StringIO()
+            writer = csv.writer(csv_buf, lineterminator="\r\n")
+            writer.writerow(cols)
+            for row in rows:
+                writer.writerow([("" if v is None else str(v)) for v in row])
+
+            zf.writestr(filename, csv_buf.getvalue().encode("utf-8"))
+
+    zip_buf.seek(0)
+    return zip_buf.getvalue()

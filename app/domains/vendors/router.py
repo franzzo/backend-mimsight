@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_session
@@ -38,6 +39,7 @@ from app.domains.vendors.schemas import (
     VendorBulkDeleteRequest,
     VendorBulkDeleteResponse,
     VendorCoverageSummaryRead,
+    VendorExportRequest,
     VendorPortfolioItemRead,
     VendorContactCreate,
     VendorContactRead,
@@ -158,6 +160,31 @@ async def bulk_delete_vendors(
 
     await session.commit()
     return VendorBulkDeleteResponse(deleted_count=deleted_count, failed=failed)
+
+
+# ─── Catalog Export (PLATFORM_ADMIN) ─────────────────────────────────────────
+
+
+@vendor_router.post("/export")
+async def export_vendor_catalog(
+    body: VendorExportRequest,
+    current_user: CurrentUser = Depends(require_role("PLATFORM_ADMIN")),
+    session: AsyncSession = Depends(get_async_session),
+) -> StreamingResponse:
+    """Export vendor + product catalog tables as a ZIP of 5 CSV files.
+
+    The CSVs match the ingestion template column order exactly and can be
+    re-ingested without modification via VENDOR_CATALOG / PRODUCT_CATALOG /
+    PRODUCT_COVERAGE / PRODUCT_CAPABILITIES / PRODUCT_DELIVERY_METHODS.
+
+    Body.vendor_ids: subset of vendors to export.  Empty list → export all.
+    """
+    zip_bytes = await service.export_vendor_zip(session, body.vendor_ids)
+    return StreamingResponse(
+        iter([zip_bytes]),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="vendor_catalog_export.zip"'},
+    )
 
 
 # ─── Segment Overlap Matrix (Phase 5) ────────────────────────────────────────
