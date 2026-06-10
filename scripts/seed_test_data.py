@@ -38,6 +38,10 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is not set.")
 
+# Railway injects postgresql:// but only psycopg (v3) is installed — normalise driver
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
+
 # ── Deterministic UUIDs — 'ce' prefix, no collision with 'cc' platform or '1d' load-test
 GETC_TENANT_ID = "ce000000-0000-0000-0000-000000000001"
 USER_ADMIN     = "ce000000-0000-0000-0000-000000000010"
@@ -100,9 +104,9 @@ def _wipe(conn) -> None:
         "budget_allocations",
         "subscription_cost_components",
         "subscription_cost_histories",
+        "usage_metrics",
         "subscription_user_assignments",
         "subscription_dependencies",
-        "usage_metrics",
         "usage_records",
         "tenant_vendor_notes",
         "vendor_relationship_scores",
