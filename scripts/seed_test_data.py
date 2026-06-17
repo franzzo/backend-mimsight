@@ -42,14 +42,14 @@ if not DATABASE_URL:
 if DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 
-# ── Deterministic UUIDs — 'ce' prefix, no collision with 'cc' platform or '1d' load-test
+# ── Stable RFC 4122 v4 UUIDs for GETC demo tenant
 GETC_TENANT_ID = "ce000000-0000-0000-0000-000000000001"
-USER_ADMIN     = "ce000000-0000-0000-0000-000000000010"
-USER_DAVID     = "ce000000-0000-0000-0000-000000000011"
-USER_EMILY     = "ce000000-0000-0000-0000-000000000012"
-USER_JOHN      = "ce000000-0000-0000-0000-000000000013"
-USER_SARAH     = "ce000000-0000-0000-0000-000000000014"
-USER_MIKE      = "ce000000-0000-0000-0000-000000000015"
+USER_ADMIN     = "beb2b0ae-b512-4c19-a27f-acfc20004ce3"
+USER_DAVID     = "a1e0880a-82f2-4f64-988e-aaa45274df97"
+USER_EMILY     = "639148c9-9258-4b85-bb83-14d8eafcac2c"
+USER_JOHN      = "8c0628e4-3e27-46b0-a93f-cbd6a985e3d2"
+USER_SARAH     = "f5dd914b-4ff4-4bb7-b971-fa1a0cd0426a"
+USER_MIKE      = "c339be1e-8a25-43db-b4e5-576489ab3562"
 
 # bcrypt hash of "password123" — generated via app.core.security.hash_password
 PASSWORD_HASH = "$2b$12$RfbNRigKKSAGWY9AEXI2K.lxFfv8TVg5iAv7dV9xK.DSRn3MkGGve"
