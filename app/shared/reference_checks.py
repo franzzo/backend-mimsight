@@ -10,6 +10,8 @@ from uuid import UUID
 from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+_MAX_NAMES = 5  # maximum display names to include in structured error references
+
 from app.domains.portfolio_insights.models import (
     ProductEmbeddednessRating,
     TenantSubscriptionEmbeddedness,
@@ -32,82 +34,85 @@ from app.shared.reference_data import (
 
 # ─── Taxonomy code → catalogue data references ──────────────────────────────
 
-# Scalar columns: (Model, column_attribute, column_name)
+# Scalar columns: (Model, column_attribute, column_name, name_col | None)
+# name_col: an attribute on the same model returning a human-readable display
+#   name to include in structured error responses. Set to None when no single
+#   name column is available (junction tables, multi-hop joins, etc.).
 _TAXONOMY_SCALAR_REFS: dict[str, list[tuple]] = {
     "vendor_categories": [
-        (Vendor, Vendor.vendor_type, "vendor_type"),
+        (Vendor, Vendor.vendor_type, "vendor_type", Vendor.vendor_name),
     ],
     "segments": [
-        (Vendor, Vendor.primary_segment, "primary_segment"),
-        (VendorSecondarySegment, VendorSecondarySegment.segment_code, "segment_code"),
+        (Vendor, Vendor.primary_segment, "primary_segment", Vendor.vendor_name),
+        (VendorSecondarySegment, VendorSecondarySegment.segment_code, "segment_code", None),
     ],
     "subsegments": [
-        (VendorProduct, VendorProduct.product_subsegment, "product_subsegment"),
+        (VendorProduct, VendorProduct.product_subsegment, "product_subsegment", VendorProduct.product_name),
     ],
     "product_categories": [
-        (VendorProduct, VendorProduct.product_category, "product_category"),
+        (VendorProduct, VendorProduct.product_category, "product_category", VendorProduct.product_name),
     ],
     "pricing_models": [
-        (VendorProduct, VendorProduct.pricing_model, "pricing_model"),
-        (Subscription, Subscription.pricing_model, "pricing_model"),  # p122
-        (SpendForecast, SpendForecast.pricing_model, "pricing_model"),  # p123
-        (BenchmarkContribution, BenchmarkContribution.pricing_model, "pricing_model"),  # p135
-        (BenchmarkAggregate, BenchmarkAggregate.pricing_model, "pricing_model"),  # p136
+        (VendorProduct, VendorProduct.pricing_model, "pricing_model", VendorProduct.product_name),
+        (Subscription, Subscription.pricing_model, "pricing_model", None),  # p122
+        (SpendForecast, SpendForecast.pricing_model, "pricing_model", None),  # p123
+        (BenchmarkContribution, BenchmarkContribution.pricing_model, "pricing_model", None),  # p135
+        (BenchmarkAggregate, BenchmarkAggregate.pricing_model, "pricing_model", None),  # p136
     ],
     "criticalities": [
-        (VendorProduct, VendorProduct.product_criticality, "product_criticality"),
-        (SubscriptionDependency, SubscriptionDependency.criticality, "criticality"),
-        (Subscription, Subscription.criticality_override, "criticality_override"),
+        (VendorProduct, VendorProduct.product_criticality, "product_criticality", VendorProduct.product_name),
+        (SubscriptionDependency, SubscriptionDependency.criticality, "criticality", None),
+        (Subscription, Subscription.criticality_override, "criticality_override", None),
     ],
     "dependency_types": [
-        (SubscriptionDependency, SubscriptionDependency.dependency_type, "dependency_type"),
+        (SubscriptionDependency, SubscriptionDependency.dependency_type, "dependency_type", None),
     ],
     "usage_contexts": [
-        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.usage_context, "usage_context"),
+        (TenantSubscriptionEmbeddedness, TenantSubscriptionEmbeddedness.usage_context, "usage_context", None),
     ],
     "delivery_methods": [
-        (ProductDeliveryMethod, ProductDeliveryMethod.delivery_method_code, "delivery_method_code"),
+        (ProductDeliveryMethod, ProductDeliveryMethod.delivery_method_code, "delivery_method_code", None),
     ],
     "capabilities": [
-        (ProductCapability, ProductCapability.capability_code, "capability_code"),
+        (ProductCapability, ProductCapability.capability_code, "capability_code", None),
     ],
     "embeddedness_indicators": [
-        (ProductEmbeddednessRating, ProductEmbeddednessRating.indicator_code, "indicator_code"),
+        (ProductEmbeddednessRating, ProductEmbeddednessRating.indicator_code, "indicator_code", None),
     ],
     "update_frequencies": [
-        (VendorProduct, VendorProduct.update_frequency, "update_frequency"),
+        (VendorProduct, VendorProduct.update_frequency, "update_frequency", VendorProduct.product_name),
     ],
     "market_sectors": [
-        (Vendor, Vendor.market_sector, "market_sector"),
+        (Vendor, Vendor.market_sector, "market_sector", Vendor.vendor_name),
     ],
     "regions": [
-        (Vendor, Vendor.primary_region, "primary_region"),
+        (Vendor, Vendor.primary_region, "primary_region", Vendor.vendor_name),
     ],
     "market_hubs": [
-        (ProductMarketCoverage, ProductMarketCoverage.market_hub_code, "market_hub_code"),
+        (ProductMarketCoverage, ProductMarketCoverage.market_hub_code, "market_hub_code", None),
     ],
     # taxonomy_rating_levels (new in p64) — §18.8 L3 deactivation guard
     "rating_levels": [
-        (ProductEmbeddednessRating, ProductEmbeddednessRating.rating_code, "rating_code"),
+        (ProductEmbeddednessRating, ProductEmbeddednessRating.rating_code, "rating_code", None),
     ],
     # p103: license_structures — vendor_products.license_structure
     # p122: subscriptions.license_structure added
     # p123: spend_forecasts.license_structure added (snapshot)
     # p152: vendors.license_structure removed (wrong level — Contract+Product, not Vendor)
     "license_structures": [
-        (VendorProduct, VendorProduct.license_structure, "license_structure"),
-        (Subscription, Subscription.license_structure, "license_structure"),
-        (SpendForecast, SpendForecast.license_structure, "license_structure"),  # p123
-        (BenchmarkContribution, BenchmarkContribution.license_structure, "license_structure"),  # p135
-        (BenchmarkAggregate, BenchmarkAggregate.license_structure, "license_structure"),  # p136
+        (VendorProduct, VendorProduct.license_structure, "license_structure", VendorProduct.product_name),
+        (Subscription, Subscription.license_structure, "license_structure", None),
+        (SpendForecast, SpendForecast.license_structure, "license_structure", None),  # p123
+        (BenchmarkContribution, BenchmarkContribution.license_structure, "license_structure", None),  # p135
+        (BenchmarkAggregate, BenchmarkAggregate.license_structure, "license_structure", None),  # p136
     ],
     # p104: regulatory_relevance — subscriptions.regulatory_relevance (tenant-scoped)
     "regulatory_relevance": [
-        (Subscription, Subscription.regulatory_relevance, "regulatory_relevance"),
+        (Subscription, Subscription.regulatory_relevance, "regulatory_relevance", None),
     ],
     # p105: benchmark_accreditations — vendor_products.benchmark_accreditation
     "benchmark_accreditations": [
-        (VendorProduct, VendorProduct.benchmark_accreditation, "benchmark_accreditation"),
+        (VendorProduct, VendorProduct.benchmark_accreditation, "benchmark_accreditation", VendorProduct.product_name),
     ],
 }
 
@@ -129,18 +134,26 @@ async def check_taxonomy_code_references(
 ) -> list[dict]:
     """Check if a taxonomy code is referenced by active catalogue data.
 
-    Returns list of {"table": str, "column": str, "count": int}.
+    Returns list of {"table": str, "column": str, "count": int, "names": list[str]}.
     Empty list means safe to deactivate.
     """
     refs: list[dict] = []
 
-    for model, col, col_name in _TAXONOMY_SCALAR_REFS.get(dimension, []):
+    for spec in _TAXONOMY_SCALAR_REFS.get(dimension, []):
+        model, col, col_name, name_col = spec[0], spec[1], spec[2], spec[3]
         q = select(func.count()).select_from(model).where(col == code)
         if hasattr(model, "deleted_at"):
             q = q.where(model.deleted_at.is_(None))
         count = (await session.execute(q)).scalar_one()
         if count > 0:
-            refs.append({"table": model.__tablename__, "column": col_name, "count": count})
+            names: list[str] = []
+            if name_col is not None:
+                names_q = select(name_col).select_from(model).where(col == code)
+                if hasattr(model, "deleted_at"):
+                    names_q = names_q.where(model.deleted_at.is_(None))
+                names_q = names_q.limit(_MAX_NAMES)
+                names = list((await session.execute(names_q)).scalars().all())
+            refs.append({"table": model.__tablename__, "column": col_name, "count": count, "names": names})
 
     for model, arr_col, col_name in _TAXONOMY_ARRAY_REFS.get(dimension, []):
         q = select(func.count()).select_from(model).where(

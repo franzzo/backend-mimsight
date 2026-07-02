@@ -29,9 +29,10 @@ class PermissionDenied(DomainException):
 
 
 class BusinessRuleViolation(DomainException):
-    def __init__(self, rule_code: str, message: str):
+    def __init__(self, rule_code: str, message: str, references: list[dict] | None = None):
         super().__init__(f"[{rule_code}] {message}")
         self.rule_code = rule_code
+        self.references: list[dict] = references or []
 
 
 class IngestionError(DomainException):

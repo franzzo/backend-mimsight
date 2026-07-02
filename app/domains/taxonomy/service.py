@@ -144,6 +144,7 @@ async def _guard_deactivation(
         raise BusinessRuleViolation(
             "TAXONOMY_CODE_IN_USE",
             f"Cannot deactivate {dimension} code '{obj.code}' — referenced by: {ref_summary}",
+            references=refs,
         )
 
 

@@ -8,6 +8,7 @@ from uuid import uuid4
 from app.core.config import settings
 from app.core.logging_config import clear_log_context, get_logger, set_log_context, setup_logging
 from app.core.exceptions import (
+    BusinessRuleViolation,
     DomainException,
     EntityNotFound,
     PermissionDenied,
@@ -138,7 +139,10 @@ def create_app() -> FastAPI:
             req.url.path,
             exc.message,
         )
-        return JSONResponse(status_code=400, content={"detail": exc.message})
+        content: dict = {"detail": exc.message}
+        if isinstance(exc, BusinessRuleViolation) and exc.references:
+            content["references"] = exc.references
+        return JSONResponse(status_code=400, content=content)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(req: Request, exc: Exception) -> JSONResponse:
