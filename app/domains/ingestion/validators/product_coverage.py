@@ -34,8 +34,10 @@ _VALID_DATATYPE_DEPTHS = frozenset(e.value for e in DatatypeCoverageDepth)
 async def _build_commodity_cache(
     session: AsyncSession,
 ) -> dict[str, UUID]:
-    """Pre-load all commodities keyed by lower-cased commodity_name."""
-    result = await session.execute(select(Commodity.commodity_name, Commodity.commodity_id))
+    """Pre-load active commodities keyed by lower-cased commodity_name."""
+    result = await session.execute(
+        select(Commodity.commodity_name, Commodity.commodity_id).where(Commodity.is_active.is_(True))
+    )
     return {name.lower(): cid for name, cid in result.all()}
 
 

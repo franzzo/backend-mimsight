@@ -176,34 +176,71 @@ async def check_reference_data_references(
 ) -> list[dict]:
     """Check if a reference data item is referenced by coverage or child data.
 
-    Returns list of {"table": str, "column": str, "count": int}.
-    Empty list means safe to delete.
+    Returns list of {"table": str, "column": str, "count": int, "names": list[str]}.
+    Empty list means safe to delete/deactivate. "names" carries up to _MAX_NAMES
+    human-readable identifiers of the referencing rows, for a legible error message
+    (e.g. product names) instead of a bare table/column/count triple.
     """
     from app.domains.vendors.models import (
         ProductCommodityCoverage,
         ProductDatatypeCoverage,
+        VendorProduct,
     )
 
     refs: list[dict] = []
 
-    checks: dict[str, list[tuple]] = {
-        "commodity": [
-            (ProductCommodityCoverage, ProductCommodityCoverage.commodity_id, "commodity_id"),
-        ],
-        "data_type": [
-            (ProductDatatypeCoverage, ProductDatatypeCoverage.data_type_id, "data_type_id"),
-        ],
-        "commodity_category": [
-            (Commodity, Commodity.category_id, "category_id"),
-        ],
-    }
-
-    for model, col, col_name in checks.get(entity_type, []):
-        q = select(func.count()).select_from(model).where(col == entity_id)
-        if hasattr(model, "deleted_at"):
-            q = q.where(model.deleted_at.is_(None))
-        count = (await session.execute(q)).scalar_one()
+    if entity_type == "commodity":
+        count_q = (
+            select(func.count())
+            .select_from(ProductCommodityCoverage)
+            .where(
+                ProductCommodityCoverage.commodity_id == entity_id,
+                ProductCommodityCoverage.deleted_at.is_(None),
+            )
+        )
+        count = (await session.execute(count_q)).scalar_one()
         if count > 0:
-            refs.append({"table": model.__tablename__, "column": col_name, "count": count})
+            names_q = (
+                select(VendorProduct.product_name)
+                .select_from(ProductCommodityCoverage)
+                .join(VendorProduct, VendorProduct.product_id == ProductCommodityCoverage.product_id)
+                .where(
+                    ProductCommodityCoverage.commodity_id == entity_id,
+                    ProductCommodityCoverage.deleted_at.is_(None),
+                )
+                .limit(_MAX_NAMES)
+            )
+            names = list((await session.execute(names_q)).scalars().all())
+            refs.append({
+                "table": "product_commodity_coverages", "column": "commodity_id",
+                "count": count, "names": names,
+            })
+
+    elif entity_type == "commodity_category":
+        count_q = select(func.count()).select_from(Commodity).where(Commodity.category_id == entity_id)
+        count = (await session.execute(count_q)).scalar_one()
+        if count > 0:
+            names_q = (
+                select(Commodity.commodity_name)
+                .where(Commodity.category_id == entity_id)
+                .limit(_MAX_NAMES)
+            )
+            names = list((await session.execute(names_q)).scalars().all())
+            refs.append({
+                "table": "commodities", "column": "category_id",
+                "count": count, "names": names,
+            })
+
+    elif entity_type == "data_type":
+        count_q = select(func.count()).select_from(ProductDatatypeCoverage).where(
+            ProductDatatypeCoverage.data_type_id == entity_id,
+            ProductDatatypeCoverage.deleted_at.is_(None),
+        )
+        count = (await session.execute(count_q)).scalar_one()
+        if count > 0:
+            refs.append({
+                "table": "product_datatype_coverages", "column": "data_type_id",
+                "count": count, "names": [],
+            })
 
     return refs

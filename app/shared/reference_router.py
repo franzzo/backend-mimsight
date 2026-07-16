@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_async_session
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
 from app.core.security import CurrentUser, get_current_user
+from app.shared.reference_checks import check_reference_data_references
 from app.shared.reference_data import (
     Commodity,
     CommodityCategory,
@@ -38,6 +39,26 @@ def _require_platform_admin(current_user: CurrentUser, action: str) -> None:
         )
 
 
+async def _guard_reference_deactivation(
+    session: AsyncSession,
+    entity_type: str,
+    entity_id: UUID,
+    updates: dict,
+    was_active: bool,
+) -> None:
+    """Block deactivation of a reference-data row still referenced by live data."""
+    if updates.get("is_active") is not False or not was_active:
+        return
+    refs = await check_reference_data_references(session, entity_type, entity_id)
+    if refs:
+        ref_summary = "; ".join(f"{r['table']}.{r['column']} ({r['count']} rows)" for r in refs)
+        raise BusinessRuleViolation(
+            "REFERENCE_DATA_IN_USE",
+            f"Cannot deactivate {entity_type} — referenced by: {ref_summary}",
+            references=refs,
+        )
+
+
 # ─── Read schemas ────────────────────────────────────────────────────────────
 
 
@@ -45,6 +66,7 @@ class CommodityCategoryRead(ApiResponseModel):
     category_id: UUID
     category_code: str
     category_name: str
+    is_active: bool
 
 
 class CommodityRead(ApiResponseModel):
@@ -53,6 +75,7 @@ class CommodityRead(ApiResponseModel):
     commodity_code: str
     category_code: str
     category_name: str
+    is_active: bool
 
 
 class DataTypeRead(ApiResponseModel):
@@ -77,6 +100,7 @@ class CommodityCategoryCreate(BaseModel):
 
 class CommodityCategoryUpdate(BaseModel):
     category_name: str | None = Field(None, max_length=255)
+    is_active: bool | None = None
 
 
 class CommodityCreate(BaseModel):
@@ -88,6 +112,7 @@ class CommodityCreate(BaseModel):
 class CommodityUpdate(BaseModel):
     commodity_name: str | None = Field(None, max_length=255)
     category_code: str | None = Field(None, max_length=50, description="Existing category_code")
+    is_active: bool | None = None
 
 
 class DataTypeCreate(BaseModel):
@@ -149,17 +174,20 @@ _CURRENCIES: list[dict[str, str]] = [
 
 @router.get("/commodity-categories", response_model=list[CommodityCategoryRead])
 async def list_commodity_categories(
+    include_inactive: bool = Query(False),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    result = await session.execute(
-        select(CommodityCategory).order_by(CommodityCategory.category_name)
-    )
+    q = select(CommodityCategory)
+    if not include_inactive:
+        q = q.where(CommodityCategory.is_active.is_(True))
+    result = await session.execute(q.order_by(CommodityCategory.category_name))
     return [
         CommodityCategoryRead(
             category_id=c.category_id,
             category_code=c.category_code,
             category_name=c.category_name,
+            is_active=c.is_active,
         )
         for c in result.scalars().all()
     ]
@@ -191,6 +219,7 @@ async def create_commodity_category(
         category_id=created.category_id,
         category_code=created.category_code,
         category_name=created.category_name,
+        is_active=created.is_active,
     )
 
 
@@ -208,15 +237,18 @@ async def update_commodity_category(
     updates = body.model_dump(exclude_unset=True)
     if not updates:
         return CommodityCategoryRead(
-            category_id=obj.category_id, category_code=obj.category_code, category_name=obj.category_name
+            category_id=obj.category_id, category_code=obj.category_code,
+            category_name=obj.category_name, is_active=obj.is_active,
         )
+    await _guard_reference_deactivation(session, "commodity_category", obj.category_id, updates, obj.is_active)
     for key, value in updates.items():
         setattr(obj, key, value)
     await session.flush()
     await session.refresh(obj)
     await session.commit()
     return CommodityCategoryRead(
-        category_id=obj.category_id, category_code=obj.category_code, category_name=obj.category_name
+        category_id=obj.category_id, category_code=obj.category_code,
+        category_name=obj.category_name, is_active=obj.is_active,
     )
 
 
@@ -227,13 +259,15 @@ async def update_commodity_category(
 
 @router.get("/commodities", response_model=list[CommodityRead])
 async def list_commodities(
+    include_inactive: bool = Query(False),
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
+    q = select(Commodity).join(CommodityCategory, Commodity.category_id == CommodityCategory.category_id)
+    if not include_inactive:
+        q = q.where(Commodity.is_active.is_(True))
     result = await session.execute(
-        select(Commodity)
-        .join(CommodityCategory, Commodity.category_id == CommodityCategory.category_id)
-        .order_by(CommodityCategory.category_name, Commodity.commodity_name)
+        q.order_by(CommodityCategory.category_name, Commodity.commodity_name)
     )
     return [
         CommodityRead(
@@ -242,6 +276,7 @@ async def list_commodities(
             commodity_code=c.commodity_code,
             category_code=c.category.category_code,
             category_name=c.category.category_name,
+            is_active=c.is_active,
         )
         for c in result.scalars().all()
     ]
@@ -286,6 +321,7 @@ async def create_commodity(
         commodity_code=created.commodity_code,
         category_code=created.category.category_code,
         category_name=created.category.category_name,
+        is_active=created.is_active,
     )
 
 
@@ -305,8 +341,9 @@ async def update_commodity(
         return CommodityRead(
             commodity_id=obj.commodity_id, commodity_name=obj.commodity_name,
             commodity_code=obj.commodity_code, category_code=obj.category.category_code,
-            category_name=obj.category.category_name,
+            category_name=obj.category.category_name, is_active=obj.is_active,
         )
+    await _guard_reference_deactivation(session, "commodity", obj.commodity_id, updates, obj.is_active)
     if "category_code" in updates:
         cat = await session.execute(
             select(CommodityCategory).where(CommodityCategory.category_code == updates.pop("category_code"))
@@ -323,7 +360,7 @@ async def update_commodity(
     return CommodityRead(
         commodity_id=obj.commodity_id, commodity_name=obj.commodity_name,
         commodity_code=obj.commodity_code, category_code=obj.category.category_code,
-        category_name=obj.category.category_name,
+        category_name=obj.category.category_name, is_active=obj.is_active,
     )
 
 

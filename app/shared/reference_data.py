@@ -17,7 +17,7 @@ from app.shared.models import SoftDeleteMixin, TimestampMixin, new_uuid
 
 # ─── Commodity ───────────────────────────────────────────────────────────────
 
-class CommodityCategory(Base):
+class CommodityCategory(TimestampMixin, Base):
     __tablename__ = "commodity_categories"
 
     category_id: Mapped[uuid.UUID] = mapped_column(
@@ -29,13 +29,14 @@ class CommodityCategory(Base):
     category_name: Mapped[str] = mapped_column(
         String(255), nullable=False,
     )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     commodities: Mapped[list["Commodity"]] = relationship(
         back_populates="category", lazy="selectin",
     )
 
 
-class Commodity(Base):
+class Commodity(TimestampMixin, Base):
     __tablename__ = "commodities"
 
     commodity_id: Mapped[uuid.UUID] = mapped_column(
@@ -56,6 +57,7 @@ class Commodity(Base):
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("tenants.tenant_id"), nullable=True,
     )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     category: Mapped["CommodityCategory"] = relationship(
         back_populates="commodities",
