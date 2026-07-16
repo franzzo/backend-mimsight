@@ -2367,14 +2367,19 @@ async def list_embeddedness_weight_overrides(
     return list(result.scalars().all())
 
 
-async def get_embeddedness_weight_override_by_indicator(
+async def get_embeddedness_weight_override_by_indicator_any(
     session: AsyncSession, tenant_id: UUID, indicator_code: str
 ) -> TenantEmbeddednessWeightOverride | None:
+    """Look up an override for (tenant_id, indicator_code) including soft-deleted rows.
+
+    Used by the set/upsert write path so a previously-cleared override gets resurrected
+    instead of inserting a new row — the partial unique index only allows one *active*
+    row per (tenant_id, indicator_code), but a soft-deleted row for that pair may exist.
+    """
     result = await session.execute(
         select(TenantEmbeddednessWeightOverride).where(
             TenantEmbeddednessWeightOverride.tenant_id == tenant_id,
             TenantEmbeddednessWeightOverride.indicator_code == indicator_code,
-            TenantEmbeddednessWeightOverride.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -2440,14 +2445,20 @@ async def list_product_embeddedness_ratings(
     return list(result.scalars().all())
 
 
-async def get_product_embeddedness_rating_by_indicator(
+async def get_product_embeddedness_rating_by_indicator_any(
     session: AsyncSession, product_id: UUID, indicator_code: str
 ) -> ProductEmbeddednessRating | None:
+    """Look up a rating for (product_id, indicator_code) including soft-deleted rows.
+
+    Used by the set/upsert write path so a previously-cleared rating gets resurrected
+    (deleted_at cleared, rating_code updated) instead of inserting a new row — the
+    partial unique index only allows one *active* row per (product_id, indicator_code),
+    but a soft-deleted row for that pair may already exist.
+    """
     result = await session.execute(
         select(ProductEmbeddednessRating).where(
             ProductEmbeddednessRating.product_id == product_id,
             ProductEmbeddednessRating.indicator_code == indicator_code,
-            ProductEmbeddednessRating.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -2528,14 +2539,19 @@ async def list_criticality_weight_overrides(
     return list(result.scalars().all())
 
 
-async def get_criticality_weight_override_by_criticality(
+async def get_criticality_weight_override_by_criticality_any(
     session: AsyncSession, tenant_id: UUID, criticality_code: str
 ) -> TenantCriticalityWeightOverride | None:
+    """Look up an override for (tenant_id, criticality_code) including soft-deleted rows.
+
+    Used by the set/upsert write path so a previously-cleared override gets resurrected
+    instead of inserting a new row — the partial unique index only allows one *active*
+    row per (tenant_id, criticality_code), but a soft-deleted row for that pair may exist.
+    """
     result = await session.execute(
         select(TenantCriticalityWeightOverride).where(
             TenantCriticalityWeightOverride.tenant_id == tenant_id,
             TenantCriticalityWeightOverride.criticality_code == criticality_code,
-            TenantCriticalityWeightOverride.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()
@@ -2604,18 +2620,25 @@ async def list_subscription_embeddedness_overrides(
     return list(result.scalars().all())
 
 
-async def get_subscription_embeddedness_override_by_indicator(
+async def get_subscription_embeddedness_override_by_indicator_any(
     session: AsyncSession,
     tenant_id: UUID,
     subscription_id: UUID,
     indicator_code: str,
 ) -> TenantEmbeddednessSubscriptionOverride | None:
+    """Look up an override for (tenant_id, subscription_id, indicator_code) including
+    soft-deleted rows.
+
+    Used by the set/upsert write path so a previously-cleared override gets resurrected
+    instead of inserting a new row — the partial unique index only allows one *active*
+    row per (tenant_id, subscription_id, indicator_code), but a soft-deleted row for
+    that triple may exist.
+    """
     result = await session.execute(
         select(TenantEmbeddednessSubscriptionOverride).where(
             TenantEmbeddednessSubscriptionOverride.tenant_id == tenant_id,
             TenantEmbeddednessSubscriptionOverride.subscription_id == subscription_id,
             TenantEmbeddednessSubscriptionOverride.indicator_code == indicator_code,
-            TenantEmbeddednessSubscriptionOverride.deleted_at.is_(None),
         )
     )
     return result.scalar_one_or_none()

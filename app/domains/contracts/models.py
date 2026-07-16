@@ -9,12 +9,12 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     Uuid,
-    UniqueConstraint,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -303,11 +303,13 @@ class SubscriptionUserAssignment(
     """
     __tablename__ = "subscription_user_assignments"
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_subscription_user_assignment",
             "tenant_id",
             "subscription_id",
             "user_identifier",
-            name="uq_subscription_user_assignment",
+            unique=True,
+            postgresql_where="deleted_at IS NULL",
         ),
     )
 

@@ -22,11 +22,11 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
-    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -310,7 +310,12 @@ class ProductEmbeddednessRating(TimestampMixin, SoftDeleteMixin, Base):
     """
     __tablename__ = "product_embeddedness_ratings"
     __table_args__ = (
-        UniqueConstraint("product_id", "indicator_code", name="uq_product_embeddedness_rating"),
+        Index(
+            "uq_product_embeddedness_rating",
+            "product_id", "indicator_code",
+            unique=True,
+            postgresql_where="deleted_at IS NULL",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
@@ -341,9 +346,11 @@ class TenantEmbeddednessSubscriptionOverride(TenantScopedMixin, TimestampMixin, 
     """
     __tablename__ = "tenant_embeddedness_subscription_overrides"
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_teso_subscription_indicator",
             "tenant_id", "subscription_id", "indicator_code",
-            name="uq_teso_subscription_indicator",
+            unique=True,
+            postgresql_where="deleted_at IS NULL",
         ),
     )
 
@@ -381,9 +388,11 @@ class TenantEmbeddednessWeightOverride(TenantScopedMixin, TimestampMixin, SoftDe
             "numeric_value >= 0 AND numeric_value <= 100",
             name="ck_tenant_embed_weight_range",
         ),
-        UniqueConstraint(
+        Index(
+            "uq_tenant_embeddedness_weight_active",
             "tenant_id", "indicator_code",
-            name="uq_tenant_embeddedness_weight_active",
+            unique=True,
+            postgresql_where="deleted_at IS NULL",
         ),
     )
 
@@ -418,9 +427,11 @@ class TenantCriticalityWeightOverride(TenantScopedMixin, TimestampMixin, SoftDel
             "numeric_value >= 0 AND numeric_value <= 100",
             name="ck_tenant_crit_weight_range",
         ),
-        UniqueConstraint(
+        Index(
+            "uq_tenant_criticality_weight_active",
             "tenant_id", "criticality_code",
-            name="uq_tenant_criticality_weight_active",
+            unique=True,
+            postgresql_where="deleted_at IS NULL",
         ),
     )
 

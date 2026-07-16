@@ -1464,15 +1464,20 @@ async def set_embeddedness_weight_override(
         session, TaxonomyEmbeddedness, data.indicator_code, "indicator_code"
     )
 
-    existing = await repository.get_embeddedness_weight_override_by_indicator(
+    existing = await repository.get_embeddedness_weight_override_by_indicator_any(
         session, current_user.tenant_id, data.indicator_code
     )
 
     if existing is not None:
-        # Update in place — one override per tenant per indicator
+        # Update in place — one active override per tenant per indicator. Also
+        # resurrects a previously-cleared (soft-deleted) row for this pair.
         updated = await repository.update_embeddedness_weight_override(
             session, existing,
-            {"numeric_value": data.numeric_value, "updated_by": current_user.user_id},
+            {
+                "numeric_value": data.numeric_value,
+                "updated_by": current_user.user_id,
+                "deleted_at": None,
+            },
         )
         return TenantEmbeddednessWeightOverrideRead.model_validate(updated)
 
@@ -1544,13 +1549,14 @@ async def set_product_embeddedness_rating(
     await validate_taxonomy_code(session, TaxonomyEmbeddedness, data.indicator_code, "indicator_code")
     await validate_taxonomy_code(session, TaxonomyRatingLevel, data.rating_code, "rating_code")
 
-    existing = await repository.get_product_embeddedness_rating_by_indicator(
+    existing = await repository.get_product_embeddedness_rating_by_indicator_any(
         session, data.product_id, data.indicator_code
     )
 
     if existing is not None:
         existing.rating_code = data.rating_code
         existing.updated_by = current_user.user_id
+        existing.deleted_at = None
         row = await repository.upsert_product_embeddedness_rating(session, existing)
         await _enqueue_recompute_for_product(session, data.product_id)
         return ProductEmbeddednessRatingRead.model_validate(row)
@@ -1608,14 +1614,19 @@ async def set_criticality_weight_override(
         session, TaxonomyCriticality, data.criticality_code, "criticality_code"
     )
 
-    existing = await repository.get_criticality_weight_override_by_criticality(
+    existing = await repository.get_criticality_weight_override_by_criticality_any(
         session, current_user.tenant_id, data.criticality_code
     )
 
     if existing is not None:
+        # Also resurrects a previously-cleared (soft-deleted) row for this pair.
         updated = await repository.update_criticality_weight_override(
             session, existing,
-            {"numeric_value": data.numeric_value, "updated_by": current_user.user_id},
+            {
+                "numeric_value": data.numeric_value,
+                "updated_by": current_user.user_id,
+                "deleted_at": None,
+            },
         )
         return TenantCriticalityWeightOverrideRead.model_validate(updated)
 
@@ -1691,13 +1702,15 @@ async def set_subscription_embeddedness_override(
     await validate_taxonomy_code(session, TaxonomyEmbeddedness, data.indicator_code, "indicator_code")
     await validate_taxonomy_code(session, TaxonomyRatingLevel, data.rating_override, "rating_override")
 
-    existing = await repository.get_subscription_embeddedness_override_by_indicator(
+    existing = await repository.get_subscription_embeddedness_override_by_indicator_any(
         session, current_user.tenant_id, subscription_id, data.indicator_code
     )
 
     if existing is not None:
+        # Also resurrects a previously-cleared (soft-deleted) row for this triple.
         existing.rating_override = data.rating_override
         existing.updated_by = current_user.user_id
+        existing.deleted_at = None
         row = await repository.upsert_subscription_embeddedness_override(session, existing)
         return SubscriptionEmbeddednessOverrideRead.model_validate(row)
 

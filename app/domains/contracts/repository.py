@@ -832,6 +832,30 @@ async def get_user_assignment(
     return result.scalar_one_or_none()
 
 
+async def get_user_assignment_by_key_any(
+    session: AsyncSession,
+    tenant_id: UUID,
+    subscription_id: UUID,
+    user_identifier: str,
+) -> SubscriptionUserAssignment | None:
+    """Look up an assignment for (tenant_id, subscription_id, user_identifier)
+    including soft-deleted rows.
+
+    Used by the create write path so a previously-removed assignment gets
+    resurrected instead of inserting a new row — the partial unique index only
+    allows one *active* row per (tenant_id, subscription_id, user_identifier),
+    but a soft-deleted row for that triple may already exist.
+    """
+    result = await session.execute(
+        select(SubscriptionUserAssignment).where(
+            SubscriptionUserAssignment.tenant_id == tenant_id,
+            SubscriptionUserAssignment.subscription_id == subscription_id,
+            SubscriptionUserAssignment.user_identifier == user_identifier,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
 async def create_user_assignment(
     session: AsyncSession, assignment: SubscriptionUserAssignment
 ) -> SubscriptionUserAssignment:

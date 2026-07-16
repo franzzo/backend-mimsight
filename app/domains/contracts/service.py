@@ -781,8 +781,23 @@ async def create_user_assignment(
     assignment_data["tenant_id"] = current_user.tenant_id
     assignment_data["subscription_id"] = subscription_id
 
-    assignment = SubscriptionUserAssignment(**assignment_data)
-    assignment = await repo.create_user_assignment(session, assignment)
+    existing = await repo.get_user_assignment_by_key_any(
+        session, current_user.tenant_id, subscription_id, data.user_identifier
+    )
+    if existing is not None:
+        if existing.deleted_at is None:
+            raise BusinessRuleViolation(
+                "DUPLICATE_USER_ASSIGNMENT",
+                f"User '{data.user_identifier}' is already assigned to this subscription",
+            )
+        # Resurrect a previously-removed assignment for this (subscription, user) pair.
+        for key, value in assignment_data.items():
+            setattr(existing, key, value)
+        existing.deleted_at = None
+        assignment = await repo.update_user_assignment(session, existing)
+    else:
+        assignment = SubscriptionUserAssignment(**assignment_data)
+        assignment = await repo.create_user_assignment(session, assignment)
 
     await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
