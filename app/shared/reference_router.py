@@ -51,6 +51,7 @@ class CommodityRead(ApiResponseModel):
     commodity_id: UUID
     commodity_name: str
     commodity_code: str
+    category_code: str
     category_name: str
 
 
@@ -239,6 +240,7 @@ async def list_commodities(
             commodity_id=c.commodity_id,
             commodity_name=c.commodity_name,
             commodity_code=c.commodity_code,
+            category_code=c.category.category_code,
             category_name=c.category.category_name,
         )
         for c in result.scalars().all()
@@ -282,6 +284,7 @@ async def create_commodity(
         commodity_id=created.commodity_id,
         commodity_name=created.commodity_name,
         commodity_code=created.commodity_code,
+        category_code=created.category.category_code,
         category_name=created.category.category_name,
     )
 
@@ -301,7 +304,8 @@ async def update_commodity(
     if not updates:
         return CommodityRead(
             commodity_id=obj.commodity_id, commodity_name=obj.commodity_name,
-            commodity_code=obj.commodity_code, category_name=obj.category.category_name,
+            commodity_code=obj.commodity_code, category_code=obj.category.category_code,
+            category_name=obj.category.category_name,
         )
     if "category_code" in updates:
         cat = await session.execute(
@@ -318,7 +322,8 @@ async def update_commodity(
     await session.commit()
     return CommodityRead(
         commodity_id=obj.commodity_id, commodity_name=obj.commodity_name,
-        commodity_code=obj.commodity_code, category_name=obj.category.category_name,
+        commodity_code=obj.commodity_code, category_code=obj.category.category_code,
+        category_name=obj.category.category_name,
     )
 
 
