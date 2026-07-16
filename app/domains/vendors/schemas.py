@@ -376,7 +376,6 @@ class TenantVendorNoteRead(ReadBaseModel):
 
 
 class ProductCapabilityCreate(BaseModel):
-    product_id: UUID
     capability_code: str
     capability_detail: str | None = None
     is_included: bool = True

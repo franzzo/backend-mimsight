@@ -847,9 +847,7 @@ async def create_subscription_dependency(
     session: AsyncSession = Depends(get_current_tenant_session),
 ):
     """Create a new subscription dependency."""
-    # Override subscription_id from path
-    data = body.model_copy(update={"subscription_id": subscription_id})
-    dependency = await service.create_subscription_dependency(session, data, current_user)
+    dependency = await service.create_subscription_dependency(session, subscription_id, body, current_user)
     await session.commit()
     return await service._dependency_to_read(session, dependency)
 

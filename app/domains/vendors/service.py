@@ -741,16 +741,19 @@ async def get_product_capability(
 
 async def create_product_capability(
     session: AsyncSession,
+    product_id: UUID,
     data: ProductCapabilityCreate,
     current_user: CurrentUser,
 ) -> ProductCapability:
     # Validate product exists
-    await get_product(session, data.product_id)
+    await get_product(session, product_id)
     # Validate capability_code is an active taxonomy value
     await taxonomy_service.validate_taxonomy_code(
         session, TaxonomyCapability, data.capability_code, "capability_code"
     )
-    capability = ProductCapability(**data.model_dump())
+    capability_data = data.model_dump()
+    capability_data["product_id"] = product_id
+    capability = ProductCapability(**capability_data)
     capability = await repo.create_product_capability(session, capability)
     await write_audit_log(
         session,

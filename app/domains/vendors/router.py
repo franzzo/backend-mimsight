@@ -561,9 +561,7 @@ async def create_product_capability(
     session: AsyncSession = Depends(get_async_session),
 ):
     """Create a new product capability."""
-    # Override product_id from path
-    data = body.model_copy(update={"product_id": product_id})
-    capability = await service.create_product_capability(session, data, current_user)
+    capability = await service.create_product_capability(session, product_id, body, current_user)
     await session.commit()
     return capability
 

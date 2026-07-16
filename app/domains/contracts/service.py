@@ -1677,11 +1677,12 @@ async def get_subscription_dependency(
 
 async def create_subscription_dependency(
     session: AsyncSession,
+    subscription_id: UUID,
     data: SubscriptionDependencyCreate,
     current_user: CurrentUser,
 ) -> SubscriptionDependency:
     # Validate subscription exists
-    await get_subscription(session, data.subscription_id)
+    await get_subscription(session, subscription_id)
 
     # L2 taxonomy validation for dependency_type and criticality
     from app.domains.taxonomy.service import validate_taxonomy_code
@@ -1689,8 +1690,9 @@ async def create_subscription_dependency(
     await validate_taxonomy_code(session, TaxonomyDependencyType, data.dependency_type, "dependency_type")
     await validate_taxonomy_code(session, TaxonomyCriticality, data.criticality, "criticality")
 
-    # Create dependency with tenant_id from current user
+    # Create dependency with subscription_id from path and tenant_id from current user
     dependency_data = data.model_dump()
+    dependency_data["subscription_id"] = subscription_id
     dependency_data["tenant_id"] = current_user.tenant_id
     dependency = SubscriptionDependency(**dependency_data)
 

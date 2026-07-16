@@ -640,7 +640,6 @@ class ClauseAnalysisRead(ApiResponseModel):
 class SubscriptionDependencyCreate(BaseModel):
     """Create a new subscription dependency."""
 
-    subscription_id: UUID
     dependency_type: str = Field(..., min_length=1, max_length=100)
     criticality: str = Field(..., min_length=1, max_length=100)
     dependent_process: str = Field(..., min_length=1, max_length=500)
