@@ -212,6 +212,101 @@ for table in ["new_table_name"]:
 
 ---
 
+## Soft-Delete + Uniqueness — Partial Unique Index Rule
+
+**Rule: any table with both a `deleted_at` column (soft-delete) and a `UNIQUE` constraint
+must scope that constraint to active rows only, via a partial unique index.** Never
+`sa.UniqueConstraint(...)` on a soft-deletable table.
+
+**Why:** a plain `UniqueConstraint` counts soft-deleted rows toward uniqueness. If a row
+is set, then cleared (soft-deleted), a later attempt to set a new value for that same
+key falls into the create branch (the active-only lookup correctly finds nothing) and
+collides with the dead row on INSERT — `UniqueViolation`, surfaced to the user as an
+opaque 500. The business rule ("one *active* X per key") and the DB-enforced rule ("one
+X per key, ever") silently diverge the moment anyone clears-then-resets a value.
+
+*Incident reference: migration `p79a1b2c3d4e5` (`product_embeddedness_ratings`) shipped
+a plain `UniqueConstraint(product_id, indicator_code)`. On 2026-07-16 this surfaced as
+"Failed to save rating." for Argus AgriMarkets — clearing "Used In Risk Reporting" then
+re-rating it hit the dead row. The same defect was found in three more tables via a
+full-codebase audit (migrations `p177`–`p181` fix all four): `tenant_embeddedness_weight_overrides`,
+`tenant_criticality_weight_overrides`, `tenant_embeddedness_subscription_overrides`,
+`subscription_user_assignments`.*
+
+### The pattern — migration
+
+```python
+# WRONG — plain constraint counts soft-deleted rows
+op.create_table(
+    "new_table",
+    ...,
+    sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
+    sa.UniqueConstraint("tenant_id", "some_code", name="uq_new_table_key"),
+)
+
+# RIGHT — partial index scoped to active rows
+op.create_index(
+    "uq_new_table_key",
+    "new_table",
+    ["tenant_id", "some_code"],
+    unique=True,
+    postgresql_where=sa.text("deleted_at IS NULL"),
+)
+```
+
+### The pattern — ORM model
+
+`sa.UniqueConstraint` has no `WHERE` option — use `Index(..., unique=True, postgresql_where=...)`
+in `__table_args__` instead, so the model matches the DB and `alembic --autogenerate`
+doesn't try to revert the fix on a later migration:
+
+```python
+__table_args__ = (
+    Index(
+        "uq_new_table_key",
+        "tenant_id", "some_code",
+        unique=True,
+        postgresql_where="deleted_at IS NULL",
+    ),
+)
+```
+
+### The pattern — service-layer write path
+
+The create-or-update lookup must see soft-deleted rows too, and resurrect (not
+re-insert) when it finds one:
+
+```python
+# WRONG — lookup only sees active rows; a cleared-then-reset value crashes on INSERT
+existing = await repo.get_thing_by_key(session, tenant_id, code)  # filters deleted_at IS NULL
+if existing is None:
+    obj = Thing(tenant_id=tenant_id, code=code, ...)   # collides with the dead row
+    ...
+
+# RIGHT — lookup sees soft-deleted rows; resurrect instead of insert
+existing = await repo.get_thing_by_key_any(session, tenant_id, code)  # no deleted_at filter
+if existing is not None:
+    existing.value = new_value
+    existing.deleted_at = None   # resurrect
+    ...
+else:
+    obj = Thing(tenant_id=tenant_id, code=code, ...)
+```
+
+If the create path has no existing-row check at all (unconditional insert), add one —
+and raise `BusinessRuleViolation` for a genuine active duplicate rather than letting a
+raw `IntegrityError` reach the user as a 500.
+
+### Checklist for any new soft-deletable table with a uniqueness rule
+
+- [ ] Migration uses `op.create_index(..., postgresql_where=sa.text("deleted_at IS NULL"))`, never `sa.UniqueConstraint`
+- [ ] ORM model's `__table_args__` uses `Index(..., postgresql_where=...)`, matching the migration
+- [ ] Write-path lookup (`get_*_by_key`) has an `_any` variant that omits the `deleted_at` filter, used only by the create-or-update path
+- [ ] Found row that's soft-deleted → resurrect (`deleted_at = None` + field updates), never re-insert
+- [ ] Found row that's active → existing behavior (update in place, or reject as duplicate if creation is meant to be exclusive)
+
+---
+
 ## Cross-Domain Boundary Rules — Vendors
 
 **Service layer (MANDATORY):** No `service.py` outside `vendors/` may import from `app.domains.vendors.models`.
