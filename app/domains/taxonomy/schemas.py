@@ -568,6 +568,7 @@ class TaxonomyMarketHubUpdate(BaseModel):
     label: str | None = Field(None, max_length=255)
     short_label: str | None = Field(None, max_length=80)
     region_code: str | None = Field(None, max_length=100)
+    hub_type: str | None = Field(None, min_length=1, max_length=50)
     description: str | None = None
     exchange_mic: str | None = Field(None, max_length=10)
     aliases: dict | None = None
