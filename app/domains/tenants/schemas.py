@@ -222,6 +222,17 @@ class BusinessUnitCostRollUp(BaseModel):
     rollup_subscription_count: int
 
 
+# ─── Role ───────────────────────────────────────────────────────────────────
+
+
+class RoleRead(ReadBaseModel):
+
+    role_id: UUID
+    role_name: str
+    role_description: str | None
+    is_system_role: bool
+
+
 # ─── User ───────────────────────────────────────────────────────────────────
 
 

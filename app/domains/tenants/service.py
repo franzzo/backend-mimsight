@@ -18,6 +18,7 @@ from app.core.security import CurrentUser, hash_password
 from app.domains.tenants import repository as repo
 from app.domains.tenants.models import (
     BusinessUnit,
+    Role,
     Tenant,
     TenantConfiguration,
     UserAccount,
@@ -400,6 +401,10 @@ async def list_users(
     search: str | None = None,
 ) -> tuple[list[UserAccount], int]:
     return await repo.list_users(session, limit=limit, offset=offset, search=search)
+
+
+async def list_roles(session: AsyncSession) -> list[Role]:
+    return await repo.list_roles(session)
 
 
 async def get_user(session: AsyncSession, user_id: UUID) -> UserAccount:

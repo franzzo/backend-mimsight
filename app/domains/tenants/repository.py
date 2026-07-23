@@ -398,6 +398,11 @@ async def update_user(
     return user
 
 
+async def list_roles(session: AsyncSession) -> list[Role]:
+    result = await session.execute(select(Role).order_by(Role.role_name))
+    return list(result.scalars().all())
+
+
 async def get_role_by_id(session: AsyncSession, role_id: UUID) -> Role | None:
     result = await session.execute(
         select(Role).where(Role.role_id == role_id)

@@ -19,6 +19,7 @@ from app.domains.tenants.schemas import (
     BusinessUnitRead,
     BusinessUnitTree,
     BusinessUnitUpdate,
+    RoleRead,
     TenantAdminUpdate,
     TenantConfigurationRead,
     TenantConfigurationUpdate,
@@ -299,3 +300,17 @@ async def delete_user(
     await service.delete_user(session, user_id, current_user)
     await session.commit()
     return MessageResponse(detail="User deactivated")
+
+
+# ─── Role Router ────────────────────────────────────────────────────────────
+
+role_router = APIRouter(prefix="/roles", tags=["roles"])
+
+
+@role_router.get("", response_model=list[RoleRead])
+async def list_roles(
+    current_user: CurrentUser = Depends(require_role("TENANT_ADMIN")),
+    session: AsyncSession = Depends(get_current_tenant_session),
+):
+    """All system roles assignable to a user. Same gate as user management."""
+    return await service.list_roles(session)

@@ -20,6 +20,7 @@ from app.domains.contracts.router import contract_router, dependency_router, sub
 from app.domains.tenants.router import (
     admin_tenant_router,
     bu_router,
+    role_router,
     tenant_router,
     user_router,
 )
@@ -204,6 +205,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_tenant_router)
     app.include_router(bu_router)
     app.include_router(user_router)
+    app.include_router(role_router)
 
     # Reference data (shared, read-only)
     app.include_router(reference_router)
