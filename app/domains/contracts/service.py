@@ -108,8 +108,17 @@ async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") ->
     )
 
 
-async def _contract_to_read(session: "AsyncSession", c: "Contract") -> ContractRead:
-    """Build ContractRead from ORM Contract with cross-domain JOIN data."""
+async def _contract_to_read(
+    session: "AsyncSession",
+    c: "Contract",
+    annual_value_variance_pct: Decimal | None = None,
+) -> ContractRead:
+    """Build ContractRead from ORM Contract with cross-domain JOIN data.
+
+    annual_value_variance_pct is precomputed by the caller (see
+    get_annual_value_variance_pct_bulk) rather than looked up here, so a page of
+    contracts costs one batched query instead of N+1.
+    """
     from app.domains.portfolio_insights import repository as pi_repo
     cross = await repo.get_contract_cross_domain_names(session, c.contract_id)
     vendor_risk = await pi_repo.get_vendor_risk_score_by_vendor(
@@ -129,6 +138,7 @@ async def _contract_to_read(session: "AsyncSession", c: "Contract") -> ContractR
             "vendor_quadrant": vendor_risk.quadrant if vendor_risk else None,
             "vendor_final_risk_score": vendor_risk.final_score if vendor_risk else None,
             "vendor_risk_flag": risk_flag,
+            "annual_value_variance_pct": annual_value_variance_pct,
         }
     )
 
@@ -1989,6 +1999,95 @@ async def get_total_subscription_cost(
     return await repo.get_total_subscription_cost_normalised(
         session, contract_id, tenant_id, reporting_currency
     )
+
+
+def _fx_convert(
+    amount: Decimal,
+    currency_code: str,
+    fx_map: dict[str, Decimal],
+    reporting_currency: str,
+) -> Decimal | None:
+    """Convert amount from currency_code into reporting_currency using a prefetched fx_map.
+
+    Returns None when currency_code has no FX rate on file and isn't already
+    reporting_currency — per R-CST-01, an unconvertible amount must never be silently
+    treated as already normalised (rate 1).
+    """
+    if currency_code == reporting_currency:
+        return amount
+    rate = fx_map.get(currency_code)
+    if rate is None:
+        return None
+    return amount * rate
+
+
+def _variance_pct(acv_reporting_currency: Decimal | None, subscribed_annual_cost: Decimal) -> Decimal | None:
+    if acv_reporting_currency is None or acv_reporting_currency == 0:
+        return None
+    return (subscribed_annual_cost - acv_reporting_currency) / acv_reporting_currency * 100
+
+
+async def get_annual_value_variance(
+    session: AsyncSession,
+    contract: Contract,
+    subscribed_annual_cost: Decimal,
+    reporting_currency: str,
+    tenant_id: UUID,
+) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
+    """Compare a contract's Annual Value against its subscriptions' summed annual cost.
+
+    Both figures must be in the same currency before they can be compared:
+    annual_contract_value is denominated in the contract's own currency_code, while
+    subscribed_annual_cost is already FX-normalised to reporting_currency.
+
+    Returns (annual_contract_value_reporting_currency, variance_amount, variance_pct),
+    all in reporting_currency. Returns (None, None, None) when the contract's currency
+    has no FX rate to reporting_currency.
+    """
+    fx_map: dict[str, Decimal] = {}
+    if contract.currency_code != reporting_currency:
+        fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+
+    acv_reporting_currency = _fx_convert(
+        contract.annual_contract_value, contract.currency_code, fx_map, reporting_currency
+    )
+    if acv_reporting_currency is None:
+        return None, None, None
+
+    variance_amount = subscribed_annual_cost - acv_reporting_currency
+    variance_pct = _variance_pct(acv_reporting_currency, subscribed_annual_cost)
+    return acv_reporting_currency, variance_amount, variance_pct
+
+
+async def get_annual_value_variance_pct_bulk(
+    session: AsyncSession,
+    contracts: list[Contract],
+    tenant_id: UUID,
+    reporting_currency: str,
+) -> dict[UUID, Decimal | None]:
+    """Batched variance_pct lookup for the contracts list page (portfolio triage badge).
+
+    One FX-rate fetch plus one grouped subscription-cost query for the whole page,
+    rather than N+1 per-contract queries. Contracts with no subscriptions get a
+    variance_pct of None (nothing to compare against — not treated as a 0% match).
+    """
+    if not contracts:
+        return {}
+
+    fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+    subscribed_costs = await repo.get_total_subscription_cost_normalised_bulk(
+        session, [c.contract_id for c in contracts], tenant_id, reporting_currency
+    )
+
+    result: dict[UUID, Decimal | None] = {}
+    for c in contracts:
+        subscribed = subscribed_costs.get(c.contract_id)
+        if subscribed is None:
+            result[c.contract_id] = None
+            continue
+        acv_reporting_currency = _fx_convert(c.annual_contract_value, c.currency_code, fx_map, reporting_currency)
+        result[c.contract_id] = _variance_pct(acv_reporting_currency, subscribed)
+    return result
 
 
 async def get_ownership_history(

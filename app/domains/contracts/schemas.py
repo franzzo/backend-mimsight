@@ -130,6 +130,10 @@ class ContractRead(ReadBaseModel):
     vendor_quadrant: str | None = None
     vendor_final_risk_score: Decimal | None = None
     vendor_risk_flag: bool | None = None
+    # Value reconciliation triage signal (list-page badge): % gap between
+    # annual_contract_value and the contract's subscribed annual cost, both
+    # normalised to reporting_currency. None when not computed or FX-unavailable.
+    annual_value_variance_pct: Decimal | None = None
 
 
 # ─── Phase 9A: Contract Ownership Schemas ───────────────────────────────────
@@ -385,6 +389,12 @@ class ContractDetailRead(ContractRead):
     # Currency that total_subscription_cost is denominated in (tenant reporting_currency).
     # Included so the frontend can format the projected cost correctly without a separate tenant fetch.
     reporting_currency: str | None = None
+    # annual_contract_value converted to reporting_currency, for apples-to-apples comparison
+    # against total_subscription_cost. None when the contract's currency has no FX rate on file.
+    annual_contract_value_reporting_currency: Decimal | None = None
+    # total_subscription_cost - annual_contract_value_reporting_currency, in reporting_currency.
+    # annual_value_variance_pct itself is inherited from ContractRead (shared with the list page).
+    annual_value_variance_amount: Decimal | None = None
     # Vendor procurement enrichment (populated via vendor_service)
     procurement_negotiation_leverage_notes: str | None = None
     typical_discount_range_low: Decimal | None = None

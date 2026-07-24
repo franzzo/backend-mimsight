@@ -1787,6 +1787,67 @@ async def get_total_subscription_cost_normalised(
     return result.scalar_one()
 
 
+async def get_total_subscription_cost_normalised_bulk(
+    session: AsyncSession,
+    contract_ids: list[UUID],
+    tenant_id: UUID,
+    reporting_currency: str,
+) -> dict[UUID, Decimal]:
+    """Batched version of get_total_subscription_cost_normalised for the contracts list page.
+
+    Returns one grouped query for the whole page of contracts instead of N+1 per-row
+    queries. Contracts with no active subscriptions are simply absent from the result —
+    callers should treat a missing key as Decimal("0").
+    """
+    if not contract_ids:
+        return {}
+
+    latest_date = (
+        select(
+            TenantFxRate.from_currency,
+            func.max(TenantFxRate.effective_date).label("max_date"),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .group_by(TenantFxRate.from_currency)
+        .subquery("latest_fx_date_bulk")
+    )
+
+    fx_rates = (
+        select(
+            TenantFxRate.from_currency,
+            TenantFxRate.rate,
+        )
+        .join(
+            latest_date,
+            and_(
+                TenantFxRate.from_currency == latest_date.c.from_currency,
+                TenantFxRate.effective_date == latest_date.c.max_date,
+            ),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .subquery("fx_rates_bulk")
+    )
+
+    normalised_cost = Subscription.annual_cost * func.coalesce(fx_rates.c.rate, 1)
+    q = (
+        select(Subscription.contract_id, func.sum(normalised_cost))
+        .outerjoin(fx_rates, Subscription.currency_code == fx_rates.c.from_currency)
+        .where(
+            Subscription.contract_id.in_(contract_ids),
+            Subscription.deleted_at.is_(None),
+        )
+        .group_by(Subscription.contract_id)
+    )
+    result = await session.execute(q)
+    return {row[0]: row[1] for row in result}
+
+
 async def get_ownership_history(
     session: AsyncSession,
     contract_id: UUID,

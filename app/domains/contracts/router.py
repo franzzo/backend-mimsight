@@ -106,8 +106,17 @@ async def list_contracts(
         sort_by=sort_by,
         sort_dir=sort_dir,
     )
+    # Value-reconciliation triage badge: one batched query for the whole page rather
+    # than N+1 per-row lookups (see get_annual_value_variance_pct_bulk).
+    tenant = await tenant_service.get_tenant(session, current_user.tenant_id)
+    variance_by_contract = await service.get_annual_value_variance_pct_bulk(
+        session, items, current_user.tenant_id, tenant.reporting_currency
+    )
     # Enrich with cross-domain JOIN data (vendor_name, backup_owner_name not on Contract ORM)
-    enriched = [await service._contract_to_read(session, c) for c in items]
+    enriched = [
+        await service._contract_to_read(session, c, variance_by_contract.get(c.contract_id))
+        for c in items
+    ]
     return PaginatedResponse(items=enriched, total=total, limit=limit, offset=offset)
 
 
@@ -206,6 +215,13 @@ async def get_contract(
         session, contract_id, current_user.tenant_id, tenant.reporting_currency
     )
     contract.reporting_currency = tenant.reporting_currency
+    (
+        contract.annual_contract_value_reporting_currency,
+        contract.annual_value_variance_amount,
+        contract.annual_value_variance_pct,
+    ) = await service.get_annual_value_variance(
+        session, contract, contract.total_subscription_cost, tenant.reporting_currency, current_user.tenant_id
+    )
 
     # Vendor procurement enrichment (cross-domain service calls)
     intel = await vendor_service.get_vendor_procurement_intel(session, contract.vendor_id)
@@ -287,6 +303,24 @@ async def get_contract(
                 f"({row['license_structure']}) differs from product catalog default "
                 f"({row['product_license_structure']}) — tenant-negotiated deviation"
             )
+
+    # Advisory: warn when Annual Value diverges materially from the subscriptions'
+    # summed annual cost — the two are independently maintained (see contracts/CLAUDE.md
+    # value-reconciliation notes) and can legitimately differ, but a large gap is worth
+    # surfacing so business users aren't left guessing why the numbers don't match.
+    if contract.annual_value_variance_pct is not None and abs(contract.annual_value_variance_pct) >= 10:
+        direction = "exceeds" if contract.annual_value_variance_pct > 0 else "is below"
+        warnings.append(
+            f"Subscribed annual cost ({contract.reporting_currency} "
+            f"{contract.total_subscription_cost:,.2f}) {direction} the contracted Annual Value "
+            f"({contract.reporting_currency} {contract.annual_contract_value_reporting_currency:,.2f}) "
+            f"by {_pct(abs(contract.annual_value_variance_pct))}%"
+        )
+    elif contract.annual_value_variance_pct is None and contract.total_subscription_cost:
+        warnings.append(
+            f"Cannot compare Annual Value against subscribed cost — no FX rate on file "
+            f"for {contract.currency_code} → {contract.reporting_currency}"
+        )
 
     # Set enrichment attributes for Pydantic serialisation
     contract.procurement_negotiation_leverage_notes = intel.procurement_negotiation_leverage_notes if intel else None
