@@ -1,5 +1,6 @@
 """Routers for Vendor, VendorProduct, ProductCoverage, TenantVendorNote, VendorContact, VendorRelationshipScore."""
 
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -359,6 +360,9 @@ async def list_products(
     market_hub_code: str | None = Query(None, description="Taxonomy market hub code e.g. TTF, HENRY_HUB, NYSE"),
     segment_code: str | None = Query(None, description="Taxonomy segment code e.g. BENCHMARK_PRICE_REPORTING"),
     subsegment_code: str | None = Query(None, description="Taxonomy subsegment code e.g. OIL_BENCHMARKS"),
+    status: Literal["active", "inactive", "all"] = Query(
+        "active", description="Filter by active status — 'inactive'/'all' are a PLATFORM_ADMIN use case"
+    ),
 ):
     items, total = await service.list_products(
         session,
@@ -372,6 +376,7 @@ async def list_products(
         market_hub_code=market_hub_code,
         segment_code=segment_code,
         subsegment_code=subsegment_code,
+        status=status,
     )
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 

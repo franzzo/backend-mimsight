@@ -360,15 +360,18 @@ async def list_products(
     market_hub_code: str | None = None,
     segment_code: str | None = None,
     subsegment_code: str | None = None,
+    status: str = "active",
     sort_by: str | None = None,
     sort_dir: str = "asc",
 ) -> tuple[list[VendorProduct], int]:
-    base = select(VendorProduct).where(
-        VendorProduct.deleted_at.is_(None), VendorProduct.is_active.is_(True)
-    )
-    count_q = select(func.count()).select_from(VendorProduct).where(
-        VendorProduct.deleted_at.is_(None), VendorProduct.is_active.is_(True)
-    )
+    conditions = [VendorProduct.deleted_at.is_(None)]
+    if status == "active":
+        conditions.append(VendorProduct.is_active.is_(True))
+    elif status == "inactive":
+        conditions.append(VendorProduct.is_active.is_(False))
+    # status == "all" → no is_active condition
+    base = select(VendorProduct).where(*conditions)
+    count_q = select(func.count()).select_from(VendorProduct).where(*conditions)
 
     if vendor_id:
         base = base.where(VendorProduct.vendor_id == vendor_id)

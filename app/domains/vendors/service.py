@@ -373,6 +373,7 @@ async def list_products(
     market_hub_code: str | None = None,
     segment_code: str | None = None,
     subsegment_code: str | None = None,
+    status: str = "active",
 ) -> tuple[list[VendorProduct], int]:
     return await repo.list_products(
         session,
@@ -386,6 +387,7 @@ async def list_products(
         market_hub_code=market_hub_code,
         segment_code=segment_code,
         subsegment_code=subsegment_code,
+        status=status,
     )
 
 
