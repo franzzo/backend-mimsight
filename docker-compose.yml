@@ -1,3 +1,5 @@
+name: mktintel
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -40,7 +42,14 @@ services:
     restart: unless-stopped
 
 volumes:
+  # Pinned to the pre-existing physical volumes by exact name. Without this,
+  # renaming the Compose project (above) would make Compose look for
+  # "mktintel_pgdata"/"mktintel_redisdata" instead of the real
+  # "backend_pgdata"/"backend_redisdata" volumes that already hold this
+  # project's data — silently creating fresh empty ones instead.
   pgdata:
-    driver: local
+    external: true
+    name: backend_pgdata
   redisdata:
-    driver: local
+    external: true
+    name: backend_redisdata
