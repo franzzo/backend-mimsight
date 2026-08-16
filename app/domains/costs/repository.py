@@ -115,6 +115,9 @@ async def get_subscriptions_with_seat_data(
             Subscription.licensed_seats > 0,
             Subscription.pricing_model == "PER_SEAT",
             Subscription.license_structure != "ENTERPRISE_WIDE",
+            # GAP 2: per-user cost math needs a known fee; exclude rather than
+            # silently treat an unknown fee as zero cost.
+            Subscription.annual_cost.isnot(None),
         )
         .options(
             selectinload(Subscription.contract),

@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
+from dateutil.relativedelta import relativedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BusinessRuleViolation, EntityNotFound
@@ -67,8 +68,39 @@ def _compute_notice_deadline(
     return None
 
 
+def _is_short_duration(contract_start_date: date, contract_end_date: date) -> bool:
+    """A contract is short-duration when its term is 12 months or less.
+
+    Uses calendar-month arithmetic (dateutil.relativedelta), not a day-count
+    approximation — same convention as reporting/repository.py's month math.
+    """
+    return contract_start_date + relativedelta(months=12) >= contract_end_date
+
+
+def _derive_or_validate_term_value(
+    contract_start_date: date,
+    contract_end_date: date,
+    annual_contract_value: Decimal,
+    provided_term_value: Decimal | None,
+) -> Decimal:
+    """GAP 4: total_contract_value tracks contract duration.
+
+    <=12 months: defaults to annual_contract_value unless the caller explicitly
+    provided a separate figure. >12 months: a distinct, explicitly-provided figure
+    is required — raises rather than silently leaving it blank.
+    """
+    if _is_short_duration(contract_start_date, contract_end_date):
+        return provided_term_value if provided_term_value is not None else annual_contract_value
+    if provided_term_value is None:
+        raise BusinessRuleViolation(
+            "CONTRACT-TERM-VALUE-REQUIRED",
+            "total_contract_value is required for contracts longer than 12 months",
+        )
+    return provided_term_value
+
+
 def _compute_per_seat_cost(
-    annual_cost: Decimal,
+    annual_cost: Decimal | None,
     licensed_seats: int | None,
     pricing_model: str | None,
 ) -> Decimal | None:
@@ -77,8 +109,11 @@ def _compute_per_seat_cost(
     For all other pricing models the per-seat figure is economically meaningless
     — a MODULE_BASED or TIERED subscription with licensed_seats set for capacity
     tracking would produce a misleading per-seat number if we divided here.
-    Returns None when pricing_model is not PER_SEAT or when licensed_seats is absent.
+    Returns None when pricing_model is not PER_SEAT, when licensed_seats is absent,
+    or when annual_cost hasn't been itemized yet.
     """
+    if annual_cost is None:
+        return None
     if pricing_model != "PER_SEAT":
         return None
     if licensed_seats and licensed_seats > 0:
@@ -205,6 +240,13 @@ async def create_contract(
     contract_data["notice_deadline_date"] = _compute_notice_deadline(
         data.contract_end_date, data.notice_period_days
     )
+    # GAP 4: term value tracks contract duration
+    contract_data["total_contract_value"] = _derive_or_validate_term_value(
+        data.contract_start_date,
+        data.contract_end_date,
+        data.annual_contract_value,
+        data.total_contract_value,
+    )
     contract_data["tenant_id"] = current_user.tenant_id
 
     contract = Contract(**contract_data)
@@ -280,8 +322,50 @@ async def update_contract(
                 "notice_period_days is required when auto_renewal is true",
             )
 
+    # GAP 4: term value tracks contract duration. Only re-derive/re-validate when a
+    # duration-relevant field actually changed — a save that only touches unrelated
+    # fields (e.g. contract_notes) must not disturb an already-settled term value.
+    if any(k in updates for k in ("contract_start_date", "contract_end_date", "annual_contract_value", "total_contract_value")):
+        effective_annual_value = updates.get("annual_contract_value", contract.annual_contract_value)
+        was_short = _is_short_duration(contract.contract_start_date, contract.contract_end_date)
+        now_short = _is_short_duration(start, end_date)
+        if now_short:
+            provided_term_value = updates.get("total_contract_value", contract.total_contract_value)
+            updates["total_contract_value"] = (
+                provided_term_value if provided_term_value is not None else effective_annual_value
+            )
+        elif was_short:
+            # Flipping short → long: a term value not explicitly given in *this*
+            # update can't be trusted — it may just be the auto-derived value from
+            # when the contract was still short, not a genuinely negotiated figure.
+            if updates.get("total_contract_value") is None:
+                raise BusinessRuleViolation(
+                    "CONTRACT-TERM-VALUE-REQUIRED",
+                    "total_contract_value must be explicitly provided when a contract's "
+                    "duration extends beyond 12 months",
+                )
+        elif "total_contract_value" in updates and updates["total_contract_value"] is None:
+            # Already long-duration before and after — explicitly clearing the value
+            # is rejected the same as never having provided one.
+            raise BusinessRuleViolation(
+                "CONTRACT-TERM-VALUE-REQUIRED",
+                "total_contract_value is required for contracts longer than 12 months",
+            )
+
     contract = await repo.update_contract(session, contract, updates)
     await invalidate_dashboard(current_user.tenant_id)
+
+    # GAP 3: if the annual value or currency changed, re-check reconciliation against
+    # a contract that's already fully itemized.
+    if "annual_contract_value" in updates or "currency_code" in updates:
+        from app.domains.tenants import repository as tenant_repo
+
+        tenant = await tenant_repo.get_tenant_by_id(session, current_user.tenant_id)
+        if tenant:
+            await _enforce_contract_reconciliation(
+                session, contract, current_user.tenant_id, tenant.reporting_currency
+            )
+
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -456,19 +540,29 @@ async def create_subscription(
     sub = Subscription(**sub_data)
     sub = await repo.create_subscription(session, sub)
 
-    # Create initial cost history entry — snapshot pricing basis at creation time
-    initial_history = SubscriptionCostHistory(
-        tenant_id=current_user.tenant_id,
-        subscription_id=sub.subscription_id,
-        period_start=data.start_date,
-        period_end=data.end_date,
-        annual_cost=data.annual_cost,
-        currency_code=data.currency_code,
-        change_reason=CostChangeReason.NEW,
-        pricing_model=sub.pricing_model,
-        license_structure=sub.license_structure,
+    # GAP 3: if this subscription completes full itemization of the contract
+    # (every active subscription now has a known fee), the fees must sum to the
+    # contract's annual value — blocks the save if they don't.
+    await _enforce_contract_reconciliation(
+        session, contract, current_user.tenant_id, tenant.reporting_currency
     )
-    await repo.create_cost_history(session, initial_history)
+
+    # Create initial cost history entry — snapshot pricing basis at creation time.
+    # Skipped when the fee isn't known yet: a cost-history row records a known
+    # price at a point in time, and there's nothing to snapshot for an unknown fee.
+    if data.annual_cost is not None:
+        initial_history = SubscriptionCostHistory(
+            tenant_id=current_user.tenant_id,
+            subscription_id=sub.subscription_id,
+            period_start=data.start_date,
+            period_end=data.end_date,
+            annual_cost=data.annual_cost,
+            currency_code=data.currency_code,
+            change_reason=CostChangeReason.NEW,
+            pricing_model=sub.pricing_model,
+            license_structure=sub.license_structure,
+        )
+        await repo.create_cost_history(session, initial_history)
 
     await invalidate_dashboard(current_user.tenant_id)
     await write_audit_log(
@@ -480,16 +574,17 @@ async def create_subscription(
         entity_id=sub.subscription_id,
         new_values=model_to_dict(sub),
     )
-    # Audit-log the auto-created initial cost history entry
-    await write_audit_log(
-        session,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.user_id,
-        action="cost_history.create",
-        entity_type="SUBSCRIPTION_COST_HISTORY",
-        entity_id=initial_history.cost_history_id,
-        new_values=model_to_dict(initial_history),
-    )
+    # Audit-log the auto-created initial cost history entry, if one was created
+    if data.annual_cost is not None:
+        await write_audit_log(
+            session,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.user_id,
+            action="cost_history.create",
+            entity_type="SUBSCRIPTION_COST_HISTORY",
+            entity_id=initial_history.cost_history_id,
+            new_values=model_to_dict(initial_history),
+        )
     return sub
 
 
@@ -589,8 +684,24 @@ async def update_subscription(
     sub = await repo.update_subscription(session, sub, updates)
     await invalidate_dashboard(current_user.tenant_id)
 
-    # Create cost history entry if cost changed
-    if "annual_cost" in updates and old_cost != new_cost:
+    # GAP 3: if this update completes (or disturbs) full itemization of the
+    # subscription's contract, the fees must sum to the contract's annual value —
+    # blocks the save if they don't. Only the subscription's current (post-update)
+    # contract is checked; if it moved between contracts, the origin contract
+    # (now short one subscription) is not re-validated here.
+    from app.domains.tenants import repository as tenant_repo
+
+    current_contract = await repo.get_contract_by_id(session, sub.contract_id)
+    tenant = await tenant_repo.get_tenant_by_id(session, current_user.tenant_id)
+    if current_contract and tenant:
+        await _enforce_contract_reconciliation(
+            session, current_contract, current_user.tenant_id, tenant.reporting_currency
+        )
+
+    # Create cost history entry if cost changed to a known value. A cost-history
+    # row snapshots a known price at a point in time — clearing a fee back to
+    # unknown (new_cost is None) isn't a "cost change" to snapshot.
+    if "annual_cost" in updates and old_cost != new_cost and new_cost is not None:
         change_pct = None
         if old_cost and old_cost > 0:
             change_pct = ((new_cost - old_cost) / old_cost * 100).quantize(
@@ -983,6 +1094,20 @@ async def compute_per_user_metrics(
 
     pricing_model = subscription.pricing_model
     license_structure = subscription.license_structure
+
+    # GAP 2: no fee itemized yet — nothing to attribute per user.
+    if subscription.annual_cost is None:
+        return [
+            {
+                "user_identifier": a.user_identifier,
+                "user_name": a.user_name,
+                "allocated_cost": None,
+                "usage_share_pct": None,
+                "attribution_method": "NOT_APPLICABLE",
+                "attribution_note": "Subscription fee not itemized — cost attribution is not available",
+            }
+            for a in active_assignments
+        ]
 
     # ENTERPRISE_WIDE: unlimited users — per-user cost attribution is not applicable.
     # Return total cost once (not per-user) with an explicit NOT_APPLICABLE flag.
@@ -2088,6 +2213,63 @@ async def get_annual_value_variance_pct_bulk(
         acv_reporting_currency = _fx_convert(c.annual_contract_value, c.currency_code, fx_map, reporting_currency)
         result[c.contract_id] = _variance_pct(acv_reporting_currency, subscribed)
     return result
+
+
+async def _enforce_contract_reconciliation(
+    session: AsyncSession,
+    contract: Contract,
+    tenant_id: UUID,
+    reporting_currency: str,
+) -> None:
+    """Hard-block: once a contract's subscriptions are fully itemized (every active
+    subscription has a known fee), their sum must exactly equal the contract's own
+    annual value. Raises BusinessRuleViolation rather than merely flagging a mismatch.
+
+    Does nothing while itemization is incomplete — a contract with zero subscriptions,
+    or with at least one subscription still missing a fee, has no reconciliation check
+    to satisfy yet. This is what lets subscriptions be itemized incrementally without
+    the check firing prematurely.
+    """
+    (
+        subscription_count,
+        unknown_fee_count,
+        known_fee_sum,
+        unconvertible_currencies,
+    ) = await repo.get_contract_itemization_status(
+        session, contract.contract_id, tenant_id, reporting_currency
+    )
+
+    if subscription_count == 0 or unknown_fee_count > 0:
+        return
+
+    if unconvertible_currencies:
+        raise BusinessRuleViolation(
+            "CONTRACT-VALUE-RECONCILIATION-UNVERIFIABLE",
+            "Cannot verify subscriptions reconcile with the contract's annual value: "
+            f"no FX rate on file for {', '.join(unconvertible_currencies)}.",
+        )
+
+    fx_map: dict[str, Decimal] = {}
+    if contract.currency_code != reporting_currency:
+        fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
+    acv_reporting_currency = _fx_convert(
+        contract.annual_contract_value, contract.currency_code, fx_map, reporting_currency
+    )
+    if acv_reporting_currency is None:
+        raise BusinessRuleViolation(
+            "CONTRACT-VALUE-RECONCILIATION-UNVERIFIABLE",
+            f"Cannot verify subscriptions reconcile with the contract's annual value: "
+            f"no FX rate on file for {contract.currency_code}.",
+        )
+
+    if known_fee_sum.quantize(Decimal("0.01")) != acv_reporting_currency.quantize(Decimal("0.01")):
+        raise BusinessRuleViolation(
+            "CONTRACT-VALUE-RECONCILIATION",
+            f"Subscriptions are fully itemized but their fees sum to "
+            f"{known_fee_sum.quantize(Decimal('0.01'))} {reporting_currency}, which does not "
+            f"match the contract's annual value of "
+            f"{acv_reporting_currency.quantize(Decimal('0.01'))} {reporting_currency}.",
+        )
 
 
 async def get_ownership_history(

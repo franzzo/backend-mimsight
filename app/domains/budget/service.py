@@ -452,6 +452,11 @@ async def generate_forecasts(
 
     count = 0
     for sub in subscriptions:
+        # GAP 2: nothing to forecast without a known current fee — exclude rather
+        # than silently treat an unknown fee as zero cost.
+        if sub.annual_cost is None:
+            continue
+
         # Effective pricing_model/license_structure: sub override ?? product default
         product = product_map.get(sub.product_id)
         effective_pm = sub.pricing_model or (product.pricing_model if product else None)

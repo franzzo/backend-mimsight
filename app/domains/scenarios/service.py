@@ -987,6 +987,9 @@ async def get_suggestions(
         session, [s.subscription_id for s in dormant_subs]
     )
     for sub in dormant_subs:
+        # GAP 2: can't suggest cancellation savings without a known fee.
+        if sub.annual_cost is None:
+            continue
         _dn = dormant_names.get(sub.subscription_id, {})
         product_name = _dn.get("product_name") or "Unknown"
         vendor_name = _dn.get("vendor_name") or "Unknown"
@@ -1104,6 +1107,10 @@ async def get_suggestions(
         if not sub.actual_users or sub.actual_users <= 0:
             continue
         if sub.pricing_model not in ("PER_SEAT", "TIERED"):
+            continue
+        # get_subscriptions_with_seat_data() already filters annual_cost IS NOT NULL —
+        # this narrows the type for the divisions below.
+        if sub.annual_cost is None:
             continue
         cost_per_active = (sub.annual_cost / Decimal(sub.actual_users)).quantize(
             Decimal("0.01")

@@ -45,7 +45,7 @@ from app.shared.fx import get_fx_rate_map, get_fx_vol_map
 
 async def normalise_cost(
     session: AsyncSession,
-    amount: Decimal,
+    amount: Decimal | None,
     from_currency: str,
     to_currency: str,
     config: TenantConfiguration,
@@ -57,7 +57,14 @@ async def normalise_cost(
 
     Phase 3: Uses temporal range lookup via repository (no hardcoded fallback rates).
     Conversion path: direct rate first, then from_currency -> USD -> to_currency.
+
+    GAP 2: amount may be None (subscription fee not itemized yet) — there is
+    nothing to normalise, so this returns (None, None, source) immediately rather
+    than letting None flow into arithmetic below.
     """
+    if amount is None:
+        return None, None, config.fx_rate_source.value
+
     if from_currency == to_currency:
         return amount, Decimal("1.000000"), config.fx_rate_source.value
 
@@ -402,6 +409,11 @@ async def get_per_user_costs(
     )
 
     for sub in subscriptions:
+        # get_subscriptions_with_seat_data() already filters annual_cost IS NOT NULL —
+        # this narrows the type for the divisions below.
+        if sub.annual_cost is None:
+            continue
+
         _names = seat_sub_names.get(sub.subscription_id, {})
         product_name = _names.get("product_name") or "Unknown"
         vendor_name = _names.get("vendor_name") or "Unknown"
@@ -826,13 +838,13 @@ async def create_fx_rate(
 
 
 def _normalise_cost(
-    cost: Decimal,
+    cost: Decimal | None,
     currency_code: str,
     reporting_currency: str | None,
     fx_map: dict[str, Decimal] | None,
 ) -> tuple[Decimal | None, Decimal | None]:
-    """Return (normalised_cost, fx_rate) or (None, None) when FX context unavailable."""
-    if reporting_currency is None or fx_map is None:
+    """Return (normalised_cost, fx_rate) or (None, None) when cost or FX context unavailable."""
+    if cost is None or reporting_currency is None or fx_map is None:
         return None, None
     rate = fx_map.get(currency_code, Decimal("1"))
     return (cost * rate).quantize(Decimal("0.01")), rate
@@ -873,6 +885,30 @@ async def forecast_subscription_cost(
             vendor_uplift_high = procurement_intel.typical_annual_uplift_high
 
     esc_sub_names = await contract_repo.get_subscription_cross_domain_names(session, subscription_id)
+
+    # GAP 2: nothing to forecast without a known current fee.
+    if sub.annual_cost is None:
+        return {
+            "subscription_id": subscription_id,
+            "vendor_id": vendor_id,
+            "product_name": esc_sub_names.get("product_name") or "Unknown",
+            "vendor_name": esc_sub_names.get("vendor_name") or "Unknown",
+            "current_annual_cost": None,
+            "currency_code": sub.currency_code,
+            "reporting_currency": reporting_currency,
+            "normalised_projected_cost": None,
+            "fx_rate": None,
+            "target_year": target_year,
+            "projected_cost": None,
+            "escalation_rate_pct": None,
+            "escalation_type": None,
+            "notes": "Fee not itemized — cannot forecast",
+            "vendor_typical_uplift_low": vendor_uplift_low,
+            "vendor_typical_uplift_high": vendor_uplift_high,
+            "pricing_model": sub.pricing_model,
+            "license_structure": sub.license_structure,
+            "forecast_note": None,
+        }
 
     if not contract:
         norm_cost, rate = _normalise_cost(sub.annual_cost, sub.currency_code, reporting_currency, fx_map)
@@ -1085,8 +1121,12 @@ async def forecast_contract_cost(
             reporting_currency=reporting_currency, fx_map=fx_map,
         )
         sub_forecasts.append(forecast)
-        current_total += forecast["current_annual_cost"]
-        projected_total += forecast["projected_cost"]
+        # GAP 2: a subscription with an unknown fee has no forecast figures —
+        # exclude it from the contract-level totals rather than treating it as 0.
+        if forecast["current_annual_cost"] is not None:
+            current_total += forecast["current_annual_cost"]
+        if forecast["projected_cost"] is not None:
+            projected_total += forecast["projected_cost"]
 
     contract_names = await contract_repo.get_contract_cross_domain_names(session, contract_id)
     norm_cost, rate = _normalise_cost(projected_total, contract.currency_code, reporting_currency, fx_map)

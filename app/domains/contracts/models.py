@@ -154,8 +154,11 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     actual_users: Mapped[int | None] = mapped_column(
         Integer, nullable=True,
     )
-    annual_cost: Mapped[Decimal] = mapped_column(
-        Numeric(15, 2), nullable=False,
+    # Nullable — itemizing a contract's subscriptions by fee is optional; a
+    # subscription may be recorded with a product, dates, seats etc. without a
+    # known individual fee when only a total contract value was negotiated.
+    annual_cost: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
     )
     currency_code: Mapped[str] = mapped_column(
         String(3), nullable=False,

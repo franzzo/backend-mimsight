@@ -283,7 +283,9 @@ async def get_utilisation_summary(
     tenant = await get_tenant(session, current_user.tenant_id)
     fx_map = await get_fx_rate_map(session, tenant.reporting_currency, current_user.tenant_id)
 
-    def _fx_convert(amount: Decimal, currency_code: str) -> Decimal:
+    def _fx_convert(amount: Decimal | None, currency_code: str) -> Decimal | None:
+        if amount is None:
+            return None
         rate = fx_map.get(currency_code, Decimal("1"))
         return (amount * rate).quantize(Decimal("0.01"))
 
@@ -424,6 +426,10 @@ async def get_under_utilised(
     vendor_ref_cache: dict[UUID, VendorIdentityRef | None] = {}
     results: list[UnderUtilisedRead] = []
     for sub, usage in rows:
+        # GAP 2: waste_cost is undefined without a known fee — exclude rather
+        # than silently treat an unknown fee as zero cost / zero waste.
+        if sub.annual_cost is None:
+            continue
         utilisation_pct = usage.utilisation_pct or Decimal("0")
         normalised_cost = _fx_convert(sub.annual_cost, sub.currency_code)
         if sub.pricing_model == "USAGE_BASED":
@@ -531,6 +537,11 @@ async def get_dormant_subscriptions(
     vendor_name_cache: dict[UUID, str] = {}
     results: list[DormantSubscriptionRead] = []
     for sub in dormant_subs:
+        # GAP 2: waste_cost is undefined without a known fee — exclude rather
+        # than silently treat an unknown fee as zero cost / zero waste.
+        if sub.annual_cost is None:
+            continue
+
         # Get the last usage record (if any) to report last_usage_date.
         # Uses period_end (when usage actually occurred), not created_at (when entered).
         latest = await repo.get_latest_usage_record(session, sub.subscription_id)
@@ -769,6 +780,10 @@ async def _compute_raw_kpis(
             continue
         if sub.subscription_id in dormant_ids:
             continue
+        # GAP 2: waste is undefined without a known fee — exclude rather than
+        # silently treat an unknown fee as zero cost / zero waste.
+        if sub.annual_cost is None:
+            continue
         normalised = _fx(sub.annual_cost, sub.currency_code)
         ls, au = sub.licensed_seats, sub.actual_users
         if ls and ls > 0 and au is not None:
@@ -779,7 +794,7 @@ async def _compute_raw_kpis(
     dormant_waste = sum(
         _fx(sub.annual_cost, sub.currency_code)
         for sub in dormant_subs
-        if sub.pricing_model != "USAGE_BASED"
+        if sub.pricing_model != "USAGE_BASED" and sub.annual_cost is not None
     )
     total_waste = (under_waste + dormant_waste).quantize(Decimal("0.01"))
 
@@ -903,6 +918,10 @@ async def generate_insights(
     # Waste is computed using the spec formula: (ls − au) × (annual_cost / ls)
     # so the dollar figure reflects the live contract position.
     def _callout_waste(u: UtilisationSummaryRead) -> Decimal:
+        # GAP 2: waste is undefined without a known fee — callers filter these out
+        # of callout_candidates already; this guard also satisfies the type checker.
+        if u.annual_cost is None:
+            return Decimal("0")
         ls, au = u.licensed_seats, u.actual_users
         if ls and ls > 0 and au is not None:
             return max(Decimal("0"), (Decimal(ls) - Decimal(au)) * (u.annual_cost / Decimal(ls)))
@@ -917,6 +936,8 @@ async def generate_insights(
         and u.utilisation_pct < INSIGHT_CALLOUT_THRESHOLD_PCT
         and u.licensed_seats  # seat data required to make the dollar argument concrete
         and u.confidence_level != ConfidenceLevel.NONE
+        # GAP 2: waste is undefined without a known fee.
+        and u.annual_cost is not None
     ]
     if callout_candidates:
         top = max(callout_candidates, key=_callout_waste)

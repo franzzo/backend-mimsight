@@ -67,7 +67,7 @@ class UtilisationSummaryRead(ReadBaseModel):
     vendor_id: UUID | None = None
     vendor_name: str
     business_unit_name: str
-    annual_cost: Decimal
+    annual_cost: Decimal | None
     utilisation_method: UtilisationMethod
     utilisation_pct: Decimal | None
     confidence_level: ConfidenceLevel

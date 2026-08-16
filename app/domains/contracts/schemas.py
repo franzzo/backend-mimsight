@@ -220,7 +220,9 @@ class SubscriptionCreate(BaseModel):
     subscription_status: SubscriptionStatus = SubscriptionStatus.ACTIVE
     licensed_seats: int | None = Field(None, ge=1)
     actual_users: int | None = Field(None, ge=0)
-    annual_cost: Decimal = Field(..., ge=Decimal("0"))
+    # Optional — a subscription may exist without a known individual fee when the
+    # business only negotiated a total contract value rather than per-product pricing.
+    annual_cost: Decimal | None = Field(None, ge=Decimal("0"))
     currency_code: str = Field(..., min_length=3, max_length=3)
     cost_allocation_method: CostAllocationMethod = CostAllocationMethod.DIRECT
     start_date: date
@@ -313,7 +315,7 @@ class SubscriptionRead(ReadBaseModel):
     subscription_status: SubscriptionStatus
     licensed_seats: int | None
     actual_users: int | None
-    annual_cost: Decimal
+    annual_cost: Decimal | None
     currency_code: str
     cost_allocation_method: CostAllocationMethod
     per_seat_cost: Decimal | None
@@ -720,16 +722,17 @@ class BUAllocationMatrixRead(ApiResponseModel):
     cost shown, even when no seat allocation has been recorded.
 
     annual_cost / currency_code — raw subscription values, kept for tooltip display.
+    annual_cost is None when the subscription's fee hasn't been itemized yet.
     normalised_cost / reporting_currency — FX-converted to tenant reporting currency.
-    normalised_cost is None when no FX rate exists for the subscription's currency
-    (R-CST-01: unconvertible amounts are excluded from aggregates, never silently
-    treated as already in reporting currency).
+    normalised_cost is None either when annual_cost is unknown, or when no FX rate
+    exists for the subscription's currency (R-CST-01: unconvertible amounts are
+    excluded from aggregates, never silently treated as already in reporting currency).
     """
 
     subscription_id: str
     subscription_name: str
     vendor_name: str
-    annual_cost: float
+    annual_cost: float | None
     currency_code: str
     normalised_cost: float | None
     reporting_currency: str
@@ -751,7 +754,7 @@ class OfficeLocationMatrixRead(ApiResponseModel):
     subscription_id: str
     subscription_name: str
     vendor_name: str
-    annual_cost: float
+    annual_cost: float | None
     currency_code: str
     normalised_cost: float | None
     reporting_currency: str

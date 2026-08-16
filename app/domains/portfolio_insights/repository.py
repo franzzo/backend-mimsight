@@ -434,6 +434,9 @@ async def compute_and_persist_switching_scores(
                AND sd.tenant_id = CAST(:tid AS uuid)
                AND sd.deleted_at IS NULL
             WHERE s.subscription_id = ANY(CAST(:sub_ids AS uuid[]))
+              -- GAP 2: spend-weighted switching-difficulty scoring needs a known fee;
+              -- exclude rather than silently treat an unknown fee as zero spend.
+              AND s.annual_cost IS NOT NULL
             GROUP BY
                 s.subscription_id, s.product_id, vp.product_name,
                 s.vendor_id, s.annual_cost, s.pricing_model, s.license_structure,
@@ -896,24 +899,6 @@ async def get_filtered_vendor_ids(
     return list(matched) if matched is not None else []
 
 
-async def get_tenant_total_spend(
-    session: AsyncSession, tenant_id: UUID,
-) -> Decimal:
-    """SUM annual_cost for all active subscriptions in non-expired/terminated contracts."""
-    row = await session.execute(
-        text("""
-            SELECT COALESCE(SUM(s.annual_cost), 0) AS total
-            FROM subscriptions s
-            JOIN contracts c ON c.contract_id = s.contract_id
-            WHERE c.tenant_id = CAST(:tid AS uuid)
-              AND s.deleted_at IS NULL
-              AND c.deleted_at IS NULL
-              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
-        """).bindparams(tid=str(tenant_id))
-    )
-    return Decimal(str(row.scalar_one()))
-
-
 async def get_subs_with_overlap_and_utilisation(
     session: AsyncSession,
     tenant_id: UUID,
@@ -966,6 +951,9 @@ async def get_subs_with_overlap_and_utilisation(
               AND s.deleted_at IS NULL
               AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+              -- GAP 2: concentration classification needs a known fee per subscription;
+              -- exclude rather than silently treat an unknown fee as zero spend.
+              AND s.annual_cost IS NOT NULL
               {vendor_filter}
     """)
 
@@ -1005,12 +993,15 @@ async def get_cluster_rows_by_segment(
                   AND s.deleted_at IS NULL AND c.deleted_at IS NULL
             ),
             vendor_spend AS (
-                SELECT c.vendor_id, COALESCE(SUM(s.annual_cost), 0) AS vendor_spend
-                FROM subscriptions s
-                JOIN contracts c ON c.contract_id = s.contract_id
-                WHERE c.tenant_id = CAST(:tid AS uuid)
-                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
-                GROUP BY c.vendor_id
+                -- GAP 1: vendor total spend = SUM of each contract's own annual value,
+                -- not each subscription's fee. No subscriptions join here — a contract
+                -- with zero itemized subscriptions still contributes its full value.
+                SELECT vendor_id, COALESCE(SUM(annual_contract_value), 0) AS vendor_spend
+                FROM contracts
+                WHERE tenant_id = CAST(:tid AS uuid)
+                  AND deleted_at IS NULL
+                  AND contract_status NOT IN ('EXPIRED', 'TERMINATED')
+                GROUP BY vendor_id
             ),
             vendor_meta AS (
                 SELECT v.vendor_id, v.vendor_name, v.primary_segment,
@@ -1116,12 +1107,15 @@ async def get_cluster_rows_by_market_sector(
                   AND s.deleted_at IS NULL AND c.deleted_at IS NULL
             ),
             vendor_spend AS (
-                SELECT c.vendor_id, COALESCE(SUM(s.annual_cost), 0) AS vendor_spend
-                FROM subscriptions s
-                JOIN contracts c ON c.contract_id = s.contract_id
-                WHERE c.tenant_id = CAST(:tid AS uuid)
-                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
-                GROUP BY c.vendor_id
+                -- GAP 1: vendor total spend = SUM of each contract's own annual value,
+                -- not each subscription's fee. No subscriptions join here — a contract
+                -- with zero itemized subscriptions still contributes its full value.
+                SELECT vendor_id, COALESCE(SUM(annual_contract_value), 0) AS vendor_spend
+                FROM contracts
+                WHERE tenant_id = CAST(:tid AS uuid)
+                  AND deleted_at IS NULL
+                  AND contract_status NOT IN ('EXPIRED', 'TERMINATED')
+                GROUP BY vendor_id
             ),
             vendor_meta AS (
                 SELECT v.vendor_id, v.vendor_name, v.market_sector,
@@ -1276,6 +1270,9 @@ async def get_subscription_rollup_inputs(
               AND s.deleted_at IS NULL
               AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+              -- GAP 2: cost_share weighting needs a known fee; exclude rather than
+              -- silently treat an unknown fee as zero spend.
+              AND s.annual_cost IS NOT NULL
         """).bindparams(tid=str(tenant_id), vid=str(vendor_id))
     )
     return [
@@ -1500,6 +1497,9 @@ async def load_tenant_analytics_context(
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND s.deleted_at IS NULL AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+              -- GAP 2: renewal-risk rules are spend-severity weighted; exclude rather
+              -- than silently treat an unknown fee as zero spend.
+              AND s.annual_cost IS NOT NULL
         """).bindparams(tid=str(tenant_id))
     )
     renewals = []
@@ -1546,6 +1546,9 @@ async def load_tenant_analytics_context(
             WHERE c.tenant_id = CAST(:tid AS uuid)
               AND s.deleted_at IS NULL AND c.deleted_at IS NULL
               AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+              -- GAP 2: usage-waste rules are spend-severity weighted; exclude rather
+              -- than silently treat an unknown fee as zero spend.
+              AND s.annual_cost IS NOT NULL
             GROUP BY s.subscription_id, c.vendor_id, v.vendor_name,
                      s.licensed_seats, s.annual_cost, s.pricing_model, s.license_structure
         """).bindparams(tid=str(tenant_id))
@@ -1608,7 +1611,7 @@ async def load_tenant_analytics_context(
                 s.pricing_model,
                 s.license_structure,
                 CASE
-                    WHEN ba.median_annual_cost > 0
+                    WHEN ba.median_annual_cost > 0 AND s.annual_cost IS NOT NULL
                     THEN ((s.annual_cost / ba.median_annual_cost) - 1) * 100
                     ELSE NULL
                 END AS benchmark_delta_pct,
@@ -1704,24 +1707,39 @@ async def get_vendor_risk_recompute_data(
         return None
 
     # ── Tenant total spend ────────────────────────────────────────────────────
+    # GAP 1: vendor/tenant total spend = SUM of each contract's own annual value,
+    # not each subscription's fee — no subscriptions join, so a contract with zero
+    # itemized subscriptions still contributes its full negotiated value.
     total_row = await session.execute(
         text("""
-            SELECT COALESCE(SUM(s.annual_cost), 0) AS total
-            FROM subscriptions s
-            JOIN contracts c ON c.contract_id = s.contract_id
-            WHERE c.tenant_id = CAST(:tid AS uuid)
-              AND s.deleted_at IS NULL AND c.deleted_at IS NULL
-              AND c.contract_status NOT IN ('EXPIRED', 'TERMINATED')
+            SELECT COALESCE(SUM(annual_contract_value), 0) AS total
+            FROM contracts
+            WHERE tenant_id = CAST(:tid AS uuid)
+              AND deleted_at IS NULL
+              AND contract_status NOT IN ('EXPIRED', 'TERMINATED')
         """).bindparams(tid=str(tenant_id))
     )
     tenant_total = Decimal(str(total_row.scalar_one()))
 
+    vendor_spend_row = await session.execute(
+        text("""
+            SELECT COALESCE(SUM(annual_contract_value), 0) AS total
+            FROM contracts
+            WHERE tenant_id = CAST(:tid AS uuid)
+              AND vendor_id = CAST(:vid AS uuid)
+              AND deleted_at IS NULL
+              AND contract_status NOT IN ('EXPIRED', 'TERMINATED')
+        """).bindparams(tid=str(tenant_id), vid=str(vendor_id))
+    )
+    vendor_spend = Decimal(str(vendor_spend_row.scalar_one()))
+
     # ── Vendor subscriptions + contract renewal data ──────────────────────────
+    # annual_cost is intentionally not selected here — the only prior use of it in
+    # this function was the vendor_spend sum above, now sourced from contracts.
     subs_rows = await session.execute(
         text("""
             SELECT
                 s.subscription_id,
-                s.annual_cost,
                 s.pricing_model,
                 s.license_structure,
                 s.internal_owner_id         AS sub_owner_id,
@@ -1744,7 +1762,6 @@ async def get_vendor_risk_recompute_data(
 
     from datetime import date as date_type
     today = date_type.today()
-    vendor_spend = sum(Decimal(str(r["annual_cost"])) for r in subs)
 
     # Aggregate renewal fields across all contracts (take worst-case)
     days_to_expiry: int | None = None
@@ -1828,7 +1845,7 @@ async def get_vendor_risk_recompute_data(
         text("""
             SELECT
                 MAX(
-                    CASE WHEN ba.median_annual_cost > 0
+                    CASE WHEN ba.median_annual_cost > 0 AND s.annual_cost IS NOT NULL
                          THEN ((s.annual_cost / ba.median_annual_cost) - 1) * 100
                          ELSE NULL
                     END
@@ -2247,15 +2264,7 @@ async def get_risk_panel_data(
     # NarrativeContext is already the structured prompt input — no SQL changes needed.
     narrative_row = await session.execute(
         text("""
-            WITH vendor_spend AS (
-                SELECT c.vendor_id, COALESCE(SUM(s.annual_cost), 0) AS spend
-                FROM subscriptions s
-                JOIN contracts c ON c.contract_id = s.contract_id
-                WHERE c.tenant_id = CAST(:tid AS uuid)
-                  AND s.deleted_at IS NULL AND c.deleted_at IS NULL
-                GROUP BY c.vendor_id
-            ),
-            top_pair AS (
+            WITH top_pair AS (
                 SELECT
                     v_a.vendor_name                              AS vendor_a,
                     v_b.vendor_name                              AS vendor_b,
@@ -2268,8 +2277,7 @@ async def get_risk_panel_data(
                     oa.market_overlap_pct                        AS market_overlap_pct,
                     oa.commodity_overlap_pct                     AS commodity_overlap_pct,
                     sa.subscription_id                           AS sub_a_id,
-                    sb.subscription_id                           AS sub_b_id,
-                    COALESCE(vs_a.spend, 0) + COALESCE(vs_b.spend, 0) AS combined_spend
+                    sb.subscription_id                           AS sub_b_id
                 FROM overlap_analyses oa
                 JOIN subscriptions sa ON sa.subscription_id = oa.subscription_a_id
                 JOIN contracts ca ON ca.contract_id = sa.contract_id
@@ -2283,8 +2291,6 @@ async def get_risk_panel_data(
                 JOIN vendors v_b ON v_b.vendor_id = cb.vendor_id
                 LEFT JOIN taxonomy_regions tr_b
                     ON tr_b.code = v_b.primary_region AND tr_b.deleted_at IS NULL
-                LEFT JOIN vendor_spend vs_a ON vs_a.vendor_id = ca.vendor_id
-                LEFT JOIN vendor_spend vs_b ON vs_b.vendor_id = cb.vendor_id
                 WHERE oa.tenant_id = CAST(:tid AS uuid)
                   AND oa.deleted_at IS NULL
                   AND oa.is_excluded = false
@@ -2317,7 +2323,6 @@ async def get_risk_panel_data(
                 tp.vendor_a, tp.vendor_b, tp.sector,
                 tp.segment_a, tp.segment_b, tp.region_a, tp.region_b,
                 tp.overlap_pct, tp.market_overlap_pct, tp.commodity_overlap_pct,
-                tp.combined_spend,
                 COALESCE(ds.has_pricing_benchmark, false) AS has_pricing_benchmark,
                 COALESCE(ds.has_regulatory, false)         AS has_regulatory,
                 COALESCE(ds.max_switchover_days, 0)        AS max_switchover_days,

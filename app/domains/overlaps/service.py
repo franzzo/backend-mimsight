@@ -233,6 +233,10 @@ async def compute_overlaps(
     # never mix unconverted amounts with normalised ones via a silent Decimal("1") fallback.
     coverage_sets: list[_CS] = []
     for cs in raw_coverage_sets:
+        # GAP 2: a subscription with an unknown fee has no cost to normalise or
+        # combine with another subscription's — exclude it from overlap cost math.
+        if cs.annual_cost is None:
+            continue
         rate = fx_map.get(cs.currency_code)
         if rate is None and cs.currency_code != reporting_currency:
             continue
@@ -968,7 +972,10 @@ async def compute_overlap_clusters(
     reporting_currency = tenant.reporting_currency
     fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
 
-    def _normalised_cost(sub: dict) -> Decimal:
+    def _normalised_cost(sub: dict) -> Decimal | None:
+        # GAP 2: None when the subscription's fee hasn't been itemized yet.
+        if sub.get("annual_cost") is None:
+            return None
         rate = fx_map.get(sub.get("currency_code", reporting_currency), Decimal("1"))
         return (Decimal(str(sub["annual_cost"])) * rate).quantize(Decimal("0.01"))
 
@@ -1049,7 +1056,12 @@ async def compute_overlap_clusters(
             nucleus_license_structure_codes,
         )
 
-        total_combined_cost = sum(_normalised_cost(s) for s in subs)
+        # GAP 2: exclude subscriptions with an unknown fee from cost aggregation
+        # rather than treating an unknown fee as zero cost.
+        total_combined_cost = sum(
+            (c for c in (_normalised_cost(s) for s in subs) if c is not None),
+            Decimal("0"),
+        )
         minimum_cost = _find_minimum_cost_subset(subs, all_coverage, _cov, _normalised_cost)
 
         # Constituent overlap pair IDs for traceability
@@ -1383,10 +1395,14 @@ def _find_minimum_cost_subset(
 
     Iteratively selects the subscription that adds the most uncovered points
     per reporting-currency dollar until full coverage is achieved.
+
+    GAP 2: subscriptions with an unknown fee can't be compared on cost-efficiency
+    and are excluded from selection — their coverage simply isn't removable by
+    this greedy pass, same as if they contributed no points at all.
     """
     remaining = set(all_coverage)
     selected_cost = Decimal("0.00")
-    unselected = list(subscriptions)
+    unselected = [s for s in subscriptions if normalised_cost_fn(s) is not None]
 
     while remaining and unselected:
         best = None

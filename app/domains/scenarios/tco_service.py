@@ -374,24 +374,28 @@ async def compute_scenario_tco(
                     target_sub = await _get_subscription(
                         session, action.target_subscription_id, tenant_id
                     )
-                    # FX-convert target subscription cost to reporting currency —
-                    # target_sub.annual_cost is in the subscription's local currency.
-                    target_fx = fx_map.get(target_sub.currency_code, Decimal("1"))
-                    target_cost_normalised = target_sub.annual_cost * target_fx
-                    expansion_premium = target_cost_normalised * expansion_premium_pct
+                    # GAP 2: can't model an expansion premium on a target subscription
+                    # with an unknown fee — skip this enrichment, same as a target
+                    # subscription that can't be found at all.
+                    if target_sub.annual_cost is not None:
+                        # FX-convert target subscription cost to reporting currency —
+                        # target_sub.annual_cost is in the subscription's local currency.
+                        target_fx = fx_map.get(target_sub.currency_code, Decimal("1"))
+                        target_cost_normalised = target_sub.annual_cost * target_fx
+                        expansion_premium = target_cost_normalised * expansion_premium_pct
 
-                    # Phase 2A Gap 1d: Anchor expansion premium to discount range
-                    if procurement_intel is not None and procurement_intel.typical_discount_range_high is not None:
-                        discount_factor = Decimal("1") - (
-                            procurement_intel.typical_discount_range_high / Decimal("100")
-                        )
-                        expansion_premium = (expansion_premium * discount_factor).quantize(
-                            Decimal("0.01")
-                        )
-                        discount_adj = target_cost_normalised * expansion_premium_pct - expansion_premium
-                        year1_discount_adj += discount_adj
+                        # Phase 2A Gap 1d: Anchor expansion premium to discount range
+                        if procurement_intel is not None and procurement_intel.typical_discount_range_high is not None:
+                            discount_factor = Decimal("1") - (
+                                procurement_intel.typical_discount_range_high / Decimal("100")
+                            )
+                            expansion_premium = (expansion_premium * discount_factor).quantize(
+                                Decimal("0.01")
+                            )
+                            discount_adj = target_cost_normalised * expansion_premium_pct - expansion_premium
+                            year1_discount_adj += discount_adj
 
-                    total_switchover += expansion_premium
+                        total_switchover += expansion_premium
                 except EntityNotFound:
                     pass
 

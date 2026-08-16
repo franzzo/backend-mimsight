@@ -942,7 +942,9 @@ async def get_overlap_expanded_context(
     # then retain the harder-to-replace subscription (HARDER_TO_REPLACE rule).
     preferred_sub_id: UUID | None = None
     preferred_reason: str | None = None
-    if row_a and row_b:
+    # GAP 2: the LOWER_COST rule can't be applied when either subscription's fee
+    # is unknown — leave preferred_sub_id unset rather than guessing which is cheaper.
+    if row_a and row_b and row_a.annual_cost is not None and row_b.annual_cost is not None:
         cheaper_sub_id = (
             overlap.subscription_a_id
             if row_a.annual_cost <= row_b.annual_cost

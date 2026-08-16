@@ -179,13 +179,15 @@ class SubscriptionForecastRead(ApiResponseModel):
     vendor_id: UUID | None = None
     product_name: str
     vendor_name: str
-    current_annual_cost: Decimal
+    # Optional: None when the subscription's fee hasn't been itemized yet — there
+    # is nothing to forecast forward from an unknown current cost.
+    current_annual_cost: Decimal | None
     currency_code: str
     reporting_currency: str | None = None
     normalised_projected_cost: Decimal | None = None
     fx_rate: Decimal | None = None
     target_year: int
-    projected_cost: Decimal
+    projected_cost: Decimal | None
     escalation_rate_pct: Decimal | None
     escalation_type: str | None
     escalation_history: list[dict] = []

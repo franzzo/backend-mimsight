@@ -371,7 +371,8 @@ class ScenarioSuggestion(ApiResponseModel):
     product_name: str
     vendor_name: str
     vendor_id: UUID | None = None
-    annual_cost: Decimal
+    # Optional: may be None when the underlying subscription's fee isn't itemized.
+    annual_cost: Decimal | None
     estimated_savings: Decimal
     reason: str
     coverage_gap_risk: str | None = None

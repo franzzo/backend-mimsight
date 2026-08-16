@@ -853,8 +853,11 @@ async def notify_attestation_under_utilisation(
     result = await session.execute(pm_q)
     pm_id = result.scalar_one_or_none()
 
+    # GAP 2: exclude subscriptions with an unknown fee from the waste total rather
+    # than silently treating an unknown fee as zero cost.
     total_waste = sum(
-        Decimal(str(sub.get("annual_cost", 0))) for sub in under_utilised_subs
+        (Decimal(str(sub["annual_cost"])) for sub in under_utilised_subs if sub.get("annual_cost") is not None),
+        Decimal("0"),
     )
     n = len(under_utilised_subs)
 
@@ -887,7 +890,7 @@ async def notify_attestation_cancel_signal(
     tenant_id: UUID,
     subscription_id: UUID,
     product_name: str,
-    annual_cost: Decimal,
+    annual_cost: Decimal | None,
     cancel_pct: Decimal,
     *,
     contract_owner_id: UUID | None = None,
@@ -900,6 +903,9 @@ async def notify_attestation_cancel_signal(
     by role) and one for the contract's internal owner (passed by caller, who
     already has the subscription loaded).
 
+    annual_cost may be None (fee not itemized yet) — the message notes it as
+    unknown rather than crashing on the format spec.
+
     Returns the total number of notifications created.
     """
     from app.domains.tenants.models import UserAccount, Role
@@ -907,10 +913,11 @@ async def notify_attestation_cancel_signal(
     priority = classify_priority(NotificationType.ATTESTATION_CANCEL_SIGNAL)
     channel, digest_schedule = _determine_channel(priority)
 
+    cost_note = f"${annual_cost:,.2f}" if annual_cost is not None else "unknown (not itemized)"
     title = f"Cancel Signal: {cancel_pct:.0f}% recommend cancelling {product_name}"
     message = (
         f"{cancel_pct:.0f}% of users recommend cancelling {product_name}. "
-        f"Annual cost: ${annual_cost:,.2f}. Review attestation results."
+        f"Annual cost: {cost_note}. Review attestation results."
     )
 
     created = 0
@@ -1073,7 +1080,7 @@ async def notify_would_not_notice_signal(
     tenant_id: UUID,
     subscription_id: UUID,
     product_name: str,
-    annual_cost: Decimal,
+    annual_cost: Decimal | None,
     not_notice_pct: Decimal,
     would_not_notice_count: int,
     total_respondents: int,
@@ -1089,6 +1096,9 @@ async def notify_would_not_notice_signal(
     direct cancel recommendation because it provides the same business outcome: grounds
     to cancel or renegotiate.
 
+    annual_cost may be None (fee not itemized yet) — the message notes it as
+    unknown rather than crashing on the format spec.
+
     Returns the number of notifications created.
     """
     from app.domains.tenants.models import UserAccount, Role
@@ -1096,11 +1106,12 @@ async def notify_would_not_notice_signal(
     priority = classify_priority(NotificationType.ATTESTATION_CANCEL_SIGNAL)
     channel, digest_schedule = _determine_channel(priority)
 
+    cost_note = f"${annual_cost:,.2f}" if annual_cost is not None else "unknown (not itemized)"
     title = f"Removal Impact: {not_notice_pct:.0f}% would not notice {product_name} removed"
     message = (
         f"{would_not_notice_count}/{total_respondents} users ({not_notice_pct:.0f}%) "
         f"reported they would not notice if {product_name} was removed. "
-        f"Annual cost: ${annual_cost:,.2f}. Strong grounds for cancellation or renegotiation."
+        f"Annual cost: {cost_note}. Strong grounds for cancellation or renegotiation."
     )
 
     created = 0

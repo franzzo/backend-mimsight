@@ -141,6 +141,16 @@ async def _get_subscription_product_data(
     annual_cost = sub.annual_cost
     seat_count = sub.licensed_seats
 
+    # GAP 2: a subscription with an unknown fee has nothing to contribute to the
+    # benchmark pool. Raises the same way a missing FX rate does — the caller
+    # (batch_contribute) already catches this and records the subscription as
+    # skipped rather than corrupting cross-tenant statistics with a fake value.
+    if annual_cost is None:
+        raise ValueError(
+            f"Subscription {subscription_id} has no itemized fee — cannot contribute "
+            "to the benchmark pool."
+        )
+
     annual_cost_normalised = await _normalise_to_usd(session, annual_cost, sub.currency_code, tenant_id)
 
     # Normalise per_seat_cost to USD — same currency as annual_cost_normalised.

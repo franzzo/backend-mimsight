@@ -67,7 +67,7 @@ async def list_vendors(
     Uses correlated subqueries so product_count and tenant_spend are fetched in the
     same round-trip as the vendor rows — no N+1 queries.
     """
-    from app.domains.contracts.models import Subscription  # cross-domain JOIN dependency
+    from app.domains.contracts.models import Contract  # cross-domain JOIN dependency
 
     product_count_subq = (
         select(func.count(VendorProduct.product_id))
@@ -79,16 +79,17 @@ async def list_vendors(
         .scalar_subquery()
     )
 
-    # Correlated subquery: sum active subscription spend for this vendor + tenant
+    # Correlated subquery: sum of each contract's own annual value for this vendor +
+    # tenant — not each subscription's fee. A contract with zero itemized
+    # subscriptions still contributes its full negotiated value (GAP 1).
     if tenant_id is not None:
         tenant_spend_subq = (
-            select(func.coalesce(func.sum(Subscription.annual_cost), 0))
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            select(func.coalesce(func.sum(Contract.annual_contract_value), 0))
             .where(
-                VendorProduct.vendor_id == Vendor.vendor_id,
-                Subscription.tenant_id == tenant_id,
-                Subscription.deleted_at.is_(None),
-                VendorProduct.deleted_at.is_(None),
+                Contract.vendor_id == Vendor.vendor_id,
+                Contract.tenant_id == tenant_id,
+                Contract.deleted_at.is_(None),
+                Contract.contract_status.notin_(["EXPIRED", "TERMINATED"]),
             )
             .scalar_subquery()
         )
@@ -201,14 +202,16 @@ async def list_portfolio_vendors(
         .scalar_subquery()
     )
 
+    # Sum of each contract's own annual value for this vendor + tenant — not each
+    # subscription's fee. A contract with zero itemized subscriptions still
+    # contributes its full negotiated value (GAP 1).
     tenant_spend_subq = (
-        select(func.coalesce(func.sum(Subscription.annual_cost), 0))
-        .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+        select(func.coalesce(func.sum(Contract.annual_contract_value), 0))
         .where(
-            VendorProduct.vendor_id == Vendor.vendor_id,
-            Subscription.tenant_id == tenant_id,
-            Subscription.deleted_at.is_(None),
-            VendorProduct.deleted_at.is_(None),
+            Contract.vendor_id == Vendor.vendor_id,
+            Contract.tenant_id == tenant_id,
+            Contract.deleted_at.is_(None),
+            Contract.contract_status.notin_(["EXPIRED", "TERMINATED"]),
         )
         .scalar_subquery()
     )
@@ -984,7 +987,7 @@ async def get_vendor_enrichment(
     Returns:
         dict with keys: product_count, tenant_spend, tenant_subscription_count
     """
-    from app.domains.contracts.models import Subscription
+    from app.domains.contracts.models import Contract, Subscription
     from app.domains.reporting.repository import _latest_fx_rate_subquery, _normalised_cost_expr  # cross-domain FX helpers
 
     # Product count: count of active products for this vendor
@@ -998,29 +1001,29 @@ async def get_vendor_enrichment(
     )
     product_count = (await session.execute(product_count_query)).scalar_one()
 
-    # Tenant spend: sum of annual costs, FX-normalised to reporting_currency (Bug 8 fix)
+    # Tenant spend: sum of each contract's own annual value, not each subscription's
+    # fee — a contract with zero itemized subscriptions still contributes its full
+    # negotiated value (GAP 1). No subscriptions join needed.
     if reporting_currency:
         fx = _latest_fx_rate_subquery(reporting_currency, tenant_id=tenant_id)
         tenant_spend_query = (
-            select(func.coalesce(func.sum(_normalised_cost_expr(fx)), 0))
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
-            .outerjoin(fx, Subscription.currency_code == fx.c.from_currency)
+            select(func.coalesce(func.sum(_normalised_cost_expr(fx, cost_column=Contract.annual_contract_value)), 0))
+            .outerjoin(fx, Contract.currency_code == fx.c.from_currency)
             .where(
-                VendorProduct.vendor_id == vendor_id,
-                Subscription.tenant_id == tenant_id,
-                Subscription.deleted_at.is_(None),
-                VendorProduct.deleted_at.is_(None),
+                Contract.vendor_id == vendor_id,
+                Contract.tenant_id == tenant_id,
+                Contract.deleted_at.is_(None),
+                Contract.contract_status.notin_(["EXPIRED", "TERMINATED"]),
             )
         )
     else:
         tenant_spend_query = (
-            select(func.coalesce(func.sum(Subscription.annual_cost), 0))
-            .join(VendorProduct, Subscription.product_id == VendorProduct.product_id)
+            select(func.coalesce(func.sum(Contract.annual_contract_value), 0))
             .where(
-                VendorProduct.vendor_id == vendor_id,
-                Subscription.tenant_id == tenant_id,
-                Subscription.deleted_at.is_(None),
-                VendorProduct.deleted_at.is_(None),
+                Contract.vendor_id == vendor_id,
+                Contract.tenant_id == tenant_id,
+                Contract.deleted_at.is_(None),
+                Contract.contract_status.notin_(["EXPIRED", "TERMINATED"]),
             )
         )
     tenant_spend = (await session.execute(tenant_spend_query)).scalar_one()

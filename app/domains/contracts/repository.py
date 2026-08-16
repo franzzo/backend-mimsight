@@ -1102,7 +1102,9 @@ async def get_bu_allocation_matrix(
     result = await session.execute(combined)
     rows = result.all()
 
-    def _normalise(annual_cost: float, currency_code: str) -> float | None:
+    def _normalise(annual_cost: float | None, currency_code: str) -> float | None:
+        if annual_cost is None:
+            return None  # fee not itemized — nothing to normalise
         if currency_code == reporting_currency:
             return annual_cost
         rate = fx_map.get(currency_code)
@@ -1115,9 +1117,11 @@ async def get_bu_allocation_matrix(
             subscription_id=str(row.subscription_id),
             subscription_name=row.product_name,
             vendor_name=row.vendor_name,
-            annual_cost=float(row.annual_cost),
+            annual_cost=float(row.annual_cost) if row.annual_cost is not None else None,
             currency_code=row.currency_code,
-            normalised_cost=_normalise(float(row.annual_cost), row.currency_code),
+            normalised_cost=_normalise(
+                float(row.annual_cost) if row.annual_cost is not None else None, row.currency_code
+            ),
             reporting_currency=reporting_currency,
             business_unit_id=str(row.business_unit_id) if row.business_unit_id is not None else None,
             business_unit_name=row.business_unit_name,
@@ -1269,7 +1273,9 @@ async def get_office_location_matrix(
     result = await session.execute(combined)
     rows = result.all()
 
-    def _normalise(annual_cost: float, currency_code: str) -> float | None:
+    def _normalise(annual_cost: float | None, currency_code: str) -> float | None:
+        if annual_cost is None:
+            return None  # fee not itemized — nothing to normalise
         if currency_code == reporting_currency:
             return annual_cost
         rate = fx_map.get(currency_code)
@@ -1282,9 +1288,11 @@ async def get_office_location_matrix(
             subscription_id=str(row.subscription_id),
             subscription_name=row.product_name,
             vendor_name=row.vendor_name,
-            annual_cost=float(row.annual_cost),
+            annual_cost=float(row.annual_cost) if row.annual_cost is not None else None,
             currency_code=row.currency_code,
-            normalised_cost=_normalise(float(row.annual_cost), row.currency_code),
+            normalised_cost=_normalise(
+                float(row.annual_cost) if row.annual_cost is not None else None, row.currency_code
+            ),
             reporting_currency=reporting_currency,
             office_location=row.user_office_location,
             user_count=row.user_count,
@@ -1846,6 +1854,78 @@ async def get_total_subscription_cost_normalised_bulk(
     )
     result = await session.execute(q)
     return {row[0]: row[1] for row in result}
+
+
+async def get_contract_itemization_status(
+    session: AsyncSession,
+    contract_id: UUID,
+    tenant_id: UUID,
+    reporting_currency: str,
+) -> tuple[int, int, Decimal, list[str]]:
+    """Return (subscription_count, unknown_fee_count, known_fee_sum_reporting_currency,
+    unconvertible_currencies) for one contract's active subscriptions.
+
+    Backs the GAP 3 hard-block reconciliation check: known_fee_sum_reporting_currency
+    sums only subscriptions with a known fee, FX-normalised to reporting_currency.
+    Per R-CST-01, a known fee whose currency has no FX rate on file is excluded from
+    the sum — never defaulted to a rate of 1 — and its currency is reported in
+    unconvertible_currencies so the caller can fail closed instead of silently
+    passing an unverifiable state.
+    """
+    latest_date = (
+        select(
+            TenantFxRate.from_currency,
+            func.max(TenantFxRate.effective_date).label("max_date"),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .group_by(TenantFxRate.from_currency)
+        .subquery("latest_fx_date_itemization")
+    )
+    fx_rates = (
+        select(TenantFxRate.from_currency, TenantFxRate.rate)
+        .join(
+            latest_date,
+            and_(
+                TenantFxRate.from_currency == latest_date.c.from_currency,
+                TenantFxRate.effective_date == latest_date.c.max_date,
+            ),
+        )
+        .where(
+            TenantFxRate.to_currency == reporting_currency,
+            TenantFxRate.tenant_id == tenant_id,
+        )
+        .subquery("fx_rates_itemization")
+    )
+
+    q = (
+        select(Subscription.annual_cost, Subscription.currency_code, fx_rates.c.rate)
+        .outerjoin(fx_rates, Subscription.currency_code == fx_rates.c.from_currency)
+        .where(
+            Subscription.contract_id == contract_id,
+            Subscription.deleted_at.is_(None),
+        )
+    )
+    result = await session.execute(q)
+    rows = result.all()
+
+    subscription_count = len(rows)
+    unknown_fee_count = sum(1 for r in rows if r.annual_cost is None)
+    known_fee_sum = Decimal("0")
+    unconvertible: set[str] = set()
+    for r in rows:
+        if r.annual_cost is None:
+            continue
+        if r.currency_code == reporting_currency:
+            known_fee_sum += r.annual_cost
+        elif r.rate is not None:
+            known_fee_sum += r.annual_cost * r.rate
+        else:
+            unconvertible.add(r.currency_code)
+
+    return subscription_count, unknown_fee_count, known_fee_sum, sorted(unconvertible)
 
 
 async def get_ownership_history(
