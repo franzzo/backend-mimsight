@@ -27,13 +27,13 @@ docker-compose.yml
 seeds/
 
 # Dev / debug scripts (also gitignored)
-check_*.py
-verify_*.py
-fix_*.py
-test_*.py
-test_*.sh
-seed_*.py
-main.py
+/check_*.py
+/verify_*.py
+/fix_*.py
+/test_*.py
+/test_*.sh
+/seed_*.py
+/main.py
 
 # Docs / misc
 *.md

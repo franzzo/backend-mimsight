@@ -34,9 +34,9 @@ test_api.py
 test_real_api.sh
 
 # Root-level one-off seed scripts (use app/seeds/ instead)
-seed_data.py
-seed_negotiation_templates.py
-main.py
+/seed_data.py
+/seed_negotiation_templates.py
+/main.py
 
 # Internal dev docs
 PHASE-PROMPTS.md
