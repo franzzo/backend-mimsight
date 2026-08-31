@@ -1248,14 +1248,28 @@ async def _generate_pdf(
     else:
         html_content = _build_fallback_html(report_type, context)
 
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            f"{settings.gotenberg_url}/forms/chromium/convert/html",
-            files={"index.html": ("index.html", html_content.encode(), "text/html")},
-            timeout=60.0,
-        )
-        response.raise_for_status()
-        file_path.write_bytes(response.content)
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{settings.gotenberg_url}/forms/chromium/convert/html",
+                files={"index.html": ("index.html", html_content.encode(), "text/html")},
+                timeout=60.0,
+            )
+            response.raise_for_status()
+    except httpx.RequestError as e:
+        logger.error("Gotenberg unreachable at %s: %s", settings.gotenberg_url, str(e))
+        raise RuntimeError(
+            "PDF generation is temporarily unavailable. Please try CSV or XLSX "
+            "export instead, or contact your administrator."
+        ) from e
+    except httpx.HTTPStatusError as e:
+        logger.error("Gotenberg returned an error: %s", str(e))
+        raise RuntimeError(
+            "PDF generation failed while converting this report. Please try "
+            "again, or use CSV or XLSX export instead."
+        ) from e
+
+    file_path.write_bytes(response.content)
 
 
 async def _build_pdf_context(
