@@ -11,6 +11,7 @@ from app.shared.schemas import ApiResponseModel, ReadBaseModel
 from app.shared.enums import (
     AccessFrequency,
     ClauseType,
+    ContractPricingStructure,
     ContractStatus,
     CostAllocationMethod,
     CostChangeReason,
@@ -35,6 +36,7 @@ class ContractCreate(BaseModel):
     total_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
     annual_contract_value: Decimal = Field(..., gt=Decimal("0"))
     currency_code: str = Field(..., min_length=3, max_length=3)
+    pricing_structure: ContractPricingStructure = ContractPricingStructure.ITEMIZED
     payment_frequency: PaymentFrequency | None = None
     auto_renewal: bool = False
     auto_renewal_term_months: int | None = Field(None, ge=1)
@@ -73,6 +75,9 @@ class ContractCreate(BaseModel):
 
 
 class ContractUpdate(BaseModel):
+    # Reassignable only while zero active subscriptions exist under the contract —
+    # enforced in service.update_contract, not by this schema (see CONTRACT-VENDOR-LOCKED).
+    vendor_id: UUID | None = None
     contract_reference: str | None = Field(None, max_length=255)
     contract_status: ContractStatus | None = None
     contract_start_date: date | None = None
@@ -80,6 +85,7 @@ class ContractUpdate(BaseModel):
     total_contract_value: Decimal | None = Field(None, ge=Decimal("0"))
     annual_contract_value: Decimal | None = Field(None, gt=Decimal("0"))
     currency_code: str | None = Field(None, min_length=3, max_length=3)
+    pricing_structure: ContractPricingStructure | None = None
     payment_frequency: PaymentFrequency | None = None
     auto_renewal: bool | None = None
     auto_renewal_term_months: int | None = Field(None, ge=1)
@@ -111,6 +117,7 @@ class ContractRead(ReadBaseModel):
     total_contract_value: Decimal | None
     annual_contract_value: Decimal
     currency_code: str
+    pricing_structure: ContractPricingStructure
     payment_frequency: PaymentFrequency | None
     auto_renewal: bool
     auto_renewal_term_months: int | None
@@ -319,6 +326,7 @@ class SubscriptionRead(ReadBaseModel):
     licensed_seats: int | None
     actual_users: int | None
     annual_cost: Decimal | None
+    contract_amount: Decimal | None
     currency_code: str
     cost_allocation_method: CostAllocationMethod
     per_seat_cost: Decimal | None

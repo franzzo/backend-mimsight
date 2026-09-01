@@ -23,6 +23,7 @@ from app.core.database import Base
 from app.shared.enums import (
     AccessFrequency,
     ClauseType,
+    ContractPricingStructure,
     ContractStatus,
     CostAllocationMethod,
     CostChangeReason,
@@ -72,6 +73,11 @@ class Contract(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     )
     currency_code: Mapped[str] = mapped_column(
         String(3), nullable=False,
+    )
+    # p184: ITEMIZED (default) derives annual_contract_value from subscriptions'
+    # prorated contract_amount; LUMP_SUM keeps it as a standalone negotiated figure.
+    pricing_structure: Mapped[ContractPricingStructure] = mapped_column(
+        nullable=False, default=ContractPricingStructure.ITEMIZED,
     )
     payment_frequency: Mapped[PaymentFrequency | None] = mapped_column(
         nullable=True,
@@ -158,6 +164,12 @@ class Subscription(TimestampMixin, SoftDeleteMixin, TenantScopedMixin, Base):
     # subscription may be recorded with a product, dates, seats etc. without a
     # known individual fee when only a total contract value was negotiated.
     annual_cost: Mapped[Decimal | None] = mapped_column(
+        Numeric(15, 2), nullable=True,
+    )
+    # p184: amount actually owed under the parent contract's term — for an ITEMIZED
+    # contract this is annual_cost prorated to [start_date, end_date]; for a LUMP_SUM
+    # contract it is forced to 0. Never user-set directly; derived by the service layer.
+    contract_amount: Mapped[Decimal | None] = mapped_column(
         Numeric(15, 2), nullable=True,
     )
     currency_code: Mapped[str] = mapped_column(

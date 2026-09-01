@@ -305,9 +305,12 @@ async def get_contract(
             )
 
     # Advisory: warn when Annual Value diverges materially from the subscriptions'
-    # summed annual cost — the two are independently maintained (see contracts/CLAUDE.md
-    # value-reconciliation notes) and can legitimately differ, but a large gap is worth
-    # surfacing so business users aren't left guessing why the numbers don't match.
+    # summed contract_amount. p184: on an ITEMIZED contract these normally match —
+    # annual_contract_value is recomputed as their sum on every subscription
+    # create/update/delete — but a manual PATCH override (still allowed) can
+    # legitimately drift from it until the next subscription mutation. On a
+    # LUMP_SUM contract the two are always independently maintained. Either way,
+    # a large gap is worth surfacing so business users aren't left guessing why.
     if contract.annual_value_variance_pct is not None and abs(contract.annual_value_variance_pct) >= 10:
         direction = "exceeds" if contract.annual_value_variance_pct > 0 else "is below"
         warnings.append(

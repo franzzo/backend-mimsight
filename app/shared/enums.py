@@ -71,6 +71,14 @@ class PaymentFrequency(str, enum.Enum):
     MONTHLY = "MONTHLY"
 
 
+class ContractPricingStructure(str, enum.Enum):
+    """2(a) ITEMIZED: subscriptions carry their own (prorated) cost and the contract's
+    annual_contract_value is derived as their sum. 2(b) LUMP_SUM: annual_contract_value
+    is a single negotiated figure; subscriptions are priced $0 and never drive it."""
+    ITEMIZED = "ITEMIZED"
+    LUMP_SUM = "LUMP_SUM"
+
+
 # ─── Subscription ────────────────────────────────────────────────────────────
 
 class SubscriptionStatus(str, enum.Enum):

@@ -26,6 +26,7 @@ from app.domains.contracts.models import (
 from app.domains.contracts.schemas import BUAllocationMatrixRead, ContractOwnershipHistoryEntryRead, OfficeLocationMatrixRead
 from app.domains.ingestion.models import AuditLog  # cross-domain JOIN dependency
 from app.domains.costs.models import TenantFxRate  # cross-domain JOIN dependency
+from app.shared.fx import get_fx_rate_map
 from app.domains.tenants.models import BusinessUnit, UserAccount  # cross-domain JOIN dependency
 from app.domains.taxonomy.models import TaxonomyCriticality, TaxonomyRatingLevel  # cross-domain JOIN dependency
 from app.domains.portfolio_insights.models import TenantEmbeddednessSubscriptionOverride, TenantSubscriptionEmbeddedness  # cross-domain JOIN dependency
@@ -1743,7 +1744,10 @@ async def get_total_subscription_cost_normalised(
     tenant_id: UUID,
     reporting_currency: str,
 ) -> Decimal:
-    """Return total active-subscription cost for a contract, FX-normalised to reporting_currency.
+    """Return total active-subscription contract_amount for a contract, FX-normalised
+    to reporting_currency. p184: sums contract_amount (the prorated ITEMIZED figure,
+    or 0 for LUMP_SUM subscriptions) rather than raw annual_cost, so this matches
+    what annual_contract_value is itself derived from.
 
     Uses the same _latest_fx_rate_subquery pattern as reporting/repository.py.
     Subscriptions whose currency_code has no FX row are assumed to already be in
@@ -1782,7 +1786,7 @@ async def get_total_subscription_cost_normalised(
         .subquery("fx_rates")
     )
 
-    normalised_cost = Subscription.annual_cost * func.coalesce(fx_rates.c.rate, 1)
+    normalised_cost = Subscription.contract_amount * func.coalesce(fx_rates.c.rate, 1)
     q = (
         select(func.coalesce(func.sum(normalised_cost), 0))
         .outerjoin(fx_rates, Subscription.currency_code == fx_rates.c.from_currency)
@@ -1842,7 +1846,7 @@ async def get_total_subscription_cost_normalised_bulk(
         .subquery("fx_rates_bulk")
     )
 
-    normalised_cost = Subscription.annual_cost * func.coalesce(fx_rates.c.rate, 1)
+    normalised_cost = Subscription.contract_amount * func.coalesce(fx_rates.c.rate, 1)
     q = (
         select(Subscription.contract_id, func.sum(normalised_cost))
         .outerjoin(fx_rates, Subscription.currency_code == fx_rates.c.from_currency)
@@ -1856,76 +1860,43 @@ async def get_total_subscription_cost_normalised_bulk(
     return {row[0]: row[1] for row in result}
 
 
-async def get_contract_itemization_status(
+async def get_total_contract_amount(
     session: AsyncSession,
     contract_id: UUID,
+    contract_currency_code: str,
     tenant_id: UUID,
-    reporting_currency: str,
-) -> tuple[int, int, Decimal, list[str]]:
-    """Return (subscription_count, unknown_fee_count, known_fee_sum_reporting_currency,
-    unconvertible_currencies) for one contract's active subscriptions.
+) -> Decimal | None:
+    """p184: sum of active subscriptions' contract_amount for a contract, converted
+    into the contract's own currency_code — backs _recompute_annual_contract_value.
 
-    Backs the GAP 3 hard-block reconciliation check: known_fee_sum_reporting_currency
-    sums only subscriptions with a known fee, FX-normalised to reporting_currency.
-    Per R-CST-01, a known fee whose currency has no FX rate on file is excluded from
-    the sum — never defaulted to a rate of 1 — and its currency is reported in
-    unconvertible_currencies so the caller can fail closed instead of silently
-    passing an unverifiable state.
+    A subscription with contract_amount still None (fee not yet itemized) contributes
+    0, same as R-CST-01 does elsewhere for unconvertible amounts — it isn't part of the
+    known total yet. Returns None (fail closed) if any subscription's currency_code
+    differs from contract_currency_code and has no FX rate on file to convert it —
+    silently omitting a real subscription's cost would understate the contract total.
     """
-    latest_date = (
-        select(
-            TenantFxRate.from_currency,
-            func.max(TenantFxRate.effective_date).label("max_date"),
-        )
-        .where(
-            TenantFxRate.to_currency == reporting_currency,
-            TenantFxRate.tenant_id == tenant_id,
-        )
-        .group_by(TenantFxRate.from_currency)
-        .subquery("latest_fx_date_itemization")
-    )
-    fx_rates = (
-        select(TenantFxRate.from_currency, TenantFxRate.rate)
-        .join(
-            latest_date,
-            and_(
-                TenantFxRate.from_currency == latest_date.c.from_currency,
-                TenantFxRate.effective_date == latest_date.c.max_date,
-            ),
-        )
-        .where(
-            TenantFxRate.to_currency == reporting_currency,
-            TenantFxRate.tenant_id == tenant_id,
-        )
-        .subquery("fx_rates_itemization")
-    )
+    fx_map = await get_fx_rate_map(session, contract_currency_code, tenant_id)
 
-    q = (
-        select(Subscription.annual_cost, Subscription.currency_code, fx_rates.c.rate)
-        .outerjoin(fx_rates, Subscription.currency_code == fx_rates.c.from_currency)
-        .where(
-            Subscription.contract_id == contract_id,
-            Subscription.deleted_at.is_(None),
-        )
+    q = select(Subscription.contract_amount, Subscription.currency_code).where(
+        Subscription.contract_id == contract_id,
+        Subscription.deleted_at.is_(None),
     )
     result = await session.execute(q)
     rows = result.all()
 
-    subscription_count = len(rows)
-    unknown_fee_count = sum(1 for r in rows if r.annual_cost is None)
-    known_fee_sum = Decimal("0")
-    unconvertible: set[str] = set()
+    total = Decimal("0")
     for r in rows:
-        if r.annual_cost is None:
+        if r.contract_amount is None:
             continue
-        if r.currency_code == reporting_currency:
-            known_fee_sum += r.annual_cost
-        elif r.rate is not None:
-            known_fee_sum += r.annual_cost * r.rate
-        else:
-            unconvertible.add(r.currency_code)
+        if r.currency_code == contract_currency_code:
+            total += r.contract_amount
+            continue
+        rate = fx_map.get(r.currency_code)
+        if rate is None:
+            return None
+        total += r.contract_amount * rate
 
-    return subscription_count, unknown_fee_count, known_fee_sum, sorted(unconvertible)
+    return total
 
 
 async def get_ownership_history(

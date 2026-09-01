@@ -56,7 +56,7 @@ from app.domains.contracts.schemas import (
 )
 from app.core.cache import invalidate_dashboard
 from app.shared.audit import model_to_dict, write_audit_log
-from app.shared.enums import CostChangeReason, EscalationType
+from app.shared.enums import ContractPricingStructure, CostChangeReason, EscalationType
 
 
 def _compute_notice_deadline(
@@ -119,6 +119,61 @@ def _compute_per_seat_cost(
     if licensed_seats and licensed_seats > 0:
         return (annual_cost / Decimal(licensed_seats)).quantize(Decimal("0.01"))
     return None
+
+
+def _month_bounds(d: date) -> tuple[date, date]:
+    """Return (first day, last day) of the calendar month containing d."""
+    start = d.replace(day=1)
+    end = start + relativedelta(months=1) - timedelta(days=1)
+    return start, end
+
+
+def _prorated_fraction(start_date: date, end_date: date) -> Decimal:
+    """Fraction (in twelfths of a year) that [start_date, end_date] covers.
+
+    p184: whole calendar months count as 1/12 each; a start or end date that
+    falls mid-month is weighted by its exact day-share of that month. This
+    generalizes "day-weighted first month, whole months after" to also handle
+    end_date landing mid-month, and collapses to exact whole-month fractions
+    (e.g. 9/12, 6/12) when both boundaries fall on month edges.
+    """
+    if start_date > end_date:
+        return Decimal("0")
+
+    start_m_first, start_m_last = _month_bounds(start_date)
+    end_m_first, end_m_last = _month_bounds(end_date)
+
+    if start_m_first == end_m_first:
+        days = (end_date - start_date).days + 1
+        days_in_month = (start_m_last - start_m_first).days + 1
+        return Decimal(days) / Decimal(days_in_month) / 12
+
+    first_days = (start_m_last - start_date).days + 1
+    first_days_in_month = (start_m_last - start_m_first).days + 1
+    first_fraction = Decimal(first_days) / Decimal(first_days_in_month)
+
+    last_days = (end_date - end_m_first).days + 1
+    last_days_in_month = (end_m_last - end_m_first).days + 1
+    last_fraction = Decimal(last_days) / Decimal(last_days_in_month)
+
+    n_month_steps = (
+        (end_m_first.year - start_m_first.year) * 12
+        + (end_m_first.month - start_m_first.month)
+    )
+    whole_months_between = n_month_steps - 1
+
+    return (first_fraction + whole_months_between + last_fraction) / 12
+
+
+def _compute_contract_amount(
+    annual_cost: Decimal | None, start_date: date, end_date: date
+) -> Decimal | None:
+    """p184: the amount owed under the contract for [start_date, end_date] —
+    annual_cost prorated by _prorated_fraction. None when annual_cost is unknown."""
+    if annual_cost is None:
+        return None
+    fraction = _prorated_fraction(start_date, end_date)
+    return (annual_cost * fraction).quantize(Decimal("0.01"))
 
 
 async def _subscription_to_read(session: "AsyncSession", sub: "Subscription") -> SubscriptionRead:
@@ -284,6 +339,26 @@ async def update_contract(
         if not owner:
             raise EntityNotFound("User (internal_owner)", updates["internal_owner_id"])
 
+    # Vendor is reassignable only before the contract has any subscriptions — every
+    # subscription's product is validated against its contract's vendor at write time
+    # (SUBSCRIPTION-VENDOR-MISMATCH), and there is no cascading re-validation if the
+    # contract's own vendor changes out from under subscriptions that already reference
+    # it. Same guard delete_contract already uses (active, non-deleted subscriptions).
+    if "vendor_id" in updates and updates["vendor_id"] != contract.vendor_id:
+        from app.domains.vendors import repository as vendor_repo
+
+        new_vendor = await vendor_repo.get_vendor_by_id(session, updates["vendor_id"])
+        if not new_vendor:
+            raise EntityNotFound("Vendor", updates["vendor_id"])
+
+        active_subs = await repo.count_active_subscriptions_for_contract(session, contract_id)
+        if active_subs > 0:
+            raise BusinessRuleViolation(
+                "CONTRACT-VENDOR-LOCKED",
+                f"Cannot reassign vendor: {active_subs} active subscription(s) already "
+                "reference this contract's current vendor.",
+            )
+
     # Cross-validate dates: ensure end_date > start_date even for partial updates
     start = updates.get("contract_start_date", contract.contract_start_date)
     end_date = updates.get("contract_end_date", contract.contract_end_date)
@@ -355,16 +430,10 @@ async def update_contract(
     contract = await repo.update_contract(session, contract, updates)
     await invalidate_dashboard(current_user.tenant_id)
 
-    # GAP 3: if the annual value or currency changed, re-check reconciliation against
-    # a contract that's already fully itemized.
-    if "annual_contract_value" in updates or "currency_code" in updates:
-        from app.domains.tenants import repository as tenant_repo
-
-        tenant = await tenant_repo.get_tenant_by_id(session, current_user.tenant_id)
-        if tenant:
-            await _enforce_contract_reconciliation(
-                session, contract, current_user.tenant_id, tenant.reporting_currency
-            )
+    # p184: annual_contract_value stays user-overridable on ITEMIZED contracts — a
+    # manual edit here sticks until the next subscription mutation recomputes it
+    # (see _recompute_annual_contract_value). No block on mismatch; the informational
+    # variance banner on the contract detail page surfaces any resulting drift.
 
     await write_audit_log(
         session,
@@ -528,35 +597,60 @@ async def create_subscription(
     if data.license_structure is not None:
         await _validate_tax(session, TaxonomyLicenseStructure, data.license_structure, "license_structure")
 
+    # p184: pricing-structure branch. LUMP_SUM subscriptions are always $0 and never
+    # drive the contract's annual_contract_value. ITEMIZED subscriptions get a
+    # contract_amount prorated to [start_date, end_date] and the contract total is
+    # recomputed as their sum.
+    is_lump_sum = contract.pricing_structure == ContractPricingStructure.LUMP_SUM
+    if is_lump_sum:
+        if data.annual_cost is not None and data.annual_cost != Decimal("0"):
+            raise BusinessRuleViolation(
+                "SUBSCRIPTION-LUMP-SUM-ZERO-COST",
+                "Subscriptions under a LUMP_SUM contract must be priced $0 — the "
+                "contract's annual value is a single negotiated figure, not derived "
+                "from subscription items.",
+            )
+        effective_annual_cost = Decimal("0.00")
+        contract_amount = Decimal("0.00")
+    else:
+        effective_annual_cost = data.annual_cost
+        contract_amount = _compute_contract_amount(data.annual_cost, data.start_date, data.end_date)
+
     sub_data = data.model_dump()
     sub_data["tenant_id"] = current_user.tenant_id
     sub_data["vendor_id"] = product.vendor_id
+    sub_data["annual_cost"] = effective_annual_cost
+    sub_data["contract_amount"] = contract_amount
     # Auto-compute per_seat_cost — only meaningful for PER_SEAT pricing model
     effective_pricing_model = data.pricing_model or product.pricing_model
     sub_data["per_seat_cost"] = _compute_per_seat_cost(
-        data.annual_cost, data.licensed_seats, effective_pricing_model
+        effective_annual_cost, data.licensed_seats, effective_pricing_model
     )
 
     sub = Subscription(**sub_data)
     sub = await repo.create_subscription(session, sub)
 
-    # GAP 3: if this subscription completes full itemization of the contract
-    # (every active subscription now has a known fee), the fees must sum to the
-    # contract's annual value — blocks the save if they don't.
-    await _enforce_contract_reconciliation(
-        session, contract, current_user.tenant_id, tenant.reporting_currency
-    )
+    # A new subscription is the point at which a vendor first has active spend to
+    # score — vendor_risk_scores has no row for a brand-new vendor until this fires
+    # (or the nightly 02:00 UTC batch runs). See portfolio_insights/CLAUDE.md's
+    # write-path trigger list.
+    await _enqueue_vendor_recompute(current_user.tenant_id, contract.vendor_id)
+
+    # p184: keep the contract's annual value in sync with its subscriptions —
+    # LUMP_SUM contracts never derive their total this way (requirement 6).
+    if not is_lump_sum:
+        await _recompute_annual_contract_value(session, contract, current_user.tenant_id)
 
     # Create initial cost history entry — snapshot pricing basis at creation time.
-    # Skipped when the fee isn't known yet: a cost-history row records a known
-    # price at a point in time, and there's nothing to snapshot for an unknown fee.
-    if data.annual_cost is not None:
+    # Skipped when the fee isn't known yet, and for LUMP_SUM subscriptions (always
+    # $0 — nothing meaningful to snapshot as a cost change).
+    if effective_annual_cost is not None and not is_lump_sum:
         initial_history = SubscriptionCostHistory(
             tenant_id=current_user.tenant_id,
             subscription_id=sub.subscription_id,
             period_start=data.start_date,
             period_end=data.end_date,
-            annual_cost=data.annual_cost,
+            annual_cost=effective_annual_cost,
             currency_code=data.currency_code,
             change_reason=CostChangeReason.NEW,
             pricing_model=sub.pricing_model,
@@ -575,7 +669,7 @@ async def create_subscription(
         new_values=model_to_dict(sub),
     )
     # Audit-log the auto-created initial cost history entry, if one was created
-    if data.annual_cost is not None:
+    if effective_annual_cost is not None and not is_lump_sum:
         await write_audit_log(
             session,
             tenant_id=current_user.tenant_id,
@@ -639,12 +733,14 @@ async def update_subscription(
                 "end_date must be after start_date",
             )
 
+    # p184: resolve the subscription's effective (post-update) contract once — used
+    # for vendor/date cross-validation below and for the pricing-structure branch.
+    eff_contract_id = updates.get("contract_id", sub.contract_id)
+    eff_contract = await repo.get_contract_by_id(session, eff_contract_id)
+
     # Cross-validate vendor match and date-within-contract when relevant fields change
     if any(k in updates for k in ("contract_id", "product_id", "start_date", "end_date")):
         from app.domains.vendors import repository as vendor_repo
-
-        eff_contract_id = updates.get("contract_id", sub.contract_id)
-        eff_contract = await repo.get_contract_by_id(session, eff_contract_id)
 
         if "contract_id" in updates or "product_id" in updates:
             eff_product_id = updates.get("product_id", sub.product_id)
@@ -674,6 +770,31 @@ async def update_subscription(
         if "license_structure" in updates and updates["license_structure"] is not None:
             await _validate_tax(session, TaxonomyLicenseStructure, updates["license_structure"], "license_structure")
 
+    # p184: pricing-structure branch on the effective (post-update) contract.
+    # LUMP_SUM subscriptions are always forced to $0, regardless of what was
+    # submitted or whether the subscription just moved onto a LUMP_SUM contract.
+    is_lump_sum = (
+        eff_contract is not None
+        and eff_contract.pricing_structure == ContractPricingStructure.LUMP_SUM
+    )
+    if is_lump_sum:
+        if (
+            "annual_cost" in updates
+            and updates["annual_cost"] is not None
+            and updates["annual_cost"] != Decimal("0")
+        ):
+            raise BusinessRuleViolation(
+                "SUBSCRIPTION-LUMP-SUM-ZERO-COST",
+                "Subscriptions under a LUMP_SUM contract must be priced $0 — the "
+                "contract's annual value is a single negotiated figure, not derived "
+                "from subscription items.",
+            )
+        updates["annual_cost"] = Decimal("0.00")
+        updates["contract_amount"] = Decimal("0.00")
+    elif any(k in updates for k in ("annual_cost", "start_date", "end_date", "contract_id")):
+        eff_annual_cost = updates.get("annual_cost", sub.annual_cost)
+        updates["contract_amount"] = _compute_contract_amount(eff_annual_cost, eff_start, eff_end)
+
     # Re-compute per_seat_cost if annual_cost, licensed_seats, or pricing_model changed
     new_cost = updates.get("annual_cost", sub.annual_cost)
     new_seats = updates.get("licensed_seats", sub.licensed_seats)
@@ -684,19 +805,16 @@ async def update_subscription(
     sub = await repo.update_subscription(session, sub, updates)
     await invalidate_dashboard(current_user.tenant_id)
 
-    # GAP 3: if this update completes (or disturbs) full itemization of the
-    # subscription's contract, the fees must sum to the contract's annual value —
-    # blocks the save if they don't. Only the subscription's current (post-update)
-    # contract is checked; if it moved between contracts, the origin contract
-    # (now short one subscription) is not re-validated here.
-    from app.domains.tenants import repository as tenant_repo
-
-    current_contract = await repo.get_contract_by_id(session, sub.contract_id)
-    tenant = await tenant_repo.get_tenant_by_id(session, current_user.tenant_id)
-    if current_contract and tenant:
-        await _enforce_contract_reconciliation(
-            session, current_contract, current_user.tenant_id, tenant.reporting_currency
-        )
+    # p184: keep affected contracts' annual_contract_value in sync (ITEMIZED only).
+    # If the subscription moved between contracts, both the origin (now short one
+    # subscription) and destination contract need recomputing.
+    contracts_to_recompute = {sub.contract_id}
+    if old["contract_id"] != sub.contract_id:
+        contracts_to_recompute.add(old["contract_id"])
+    for cid in contracts_to_recompute:
+        c = await repo.get_contract_by_id(session, cid)
+        if c and c.pricing_structure == ContractPricingStructure.ITEMIZED:
+            await _recompute_annual_contract_value(session, c, current_user.tenant_id)
 
     # Create cost history entry if cost changed to a known value. A cost-history
     # row snapshots a known price at a point in time — clearing a fee back to
@@ -757,6 +875,10 @@ async def update_subscription(
         old_values=old,
         new_values=model_to_dict(sub),
     )
+    # Cost, seats, and dates all feed vendor risk scoring inputs — recompute the
+    # (post-update) vendor's score. See create_subscription's comment for why.
+    if eff_contract is not None:
+        await _enqueue_vendor_recompute(current_user.tenant_id, eff_contract.vendor_id)
     return sub
 
 
@@ -767,9 +889,22 @@ async def delete_subscription(
 ) -> None:
     sub = await get_subscription(session, subscription_id)
     old = model_to_dict(sub)
+    contract = await repo.get_contract_by_id(session, sub.contract_id)
     sub.deleted_at = datetime.now(timezone.utc)
     await session.flush()
     await invalidate_dashboard(current_user.tenant_id)
+
+    # p184: removing a subscription changes the sum its ITEMIZED contract is
+    # derived from — recompute so the invariant holds after deletion too.
+    if contract and contract.pricing_structure == ContractPricingStructure.ITEMIZED:
+        await _recompute_annual_contract_value(session, contract, current_user.tenant_id)
+
+    # sub is already soft-deleted at this point, so the subscription-lookup variant
+    # would find nothing — call the direct-vendor-id variant with the contract
+    # fetched above (before the delete).
+    if contract:
+        await _enqueue_vendor_recompute(current_user.tenant_id, contract.vendor_id)
+
     await write_audit_log(
         session,
         tenant_id=current_user.tenant_id,
@@ -1908,17 +2043,47 @@ async def delete_subscription_dependency(
     )
 
 
-# ─── Phase 3: Recompute trigger helper ───────────────────────────────────────
+# ─── Phase 3 / p184: Recompute trigger helpers ────────────────────────────────
+
+async def _enqueue_vendor_recompute(tenant_id: UUID, vendor_id: UUID) -> None:
+    """Fire-and-forget: enqueue recompute_vendor_risk_task for (tenant_id, vendor_id).
+
+    Deterministic _job_id coalesces duplicate pending jobs for the same vendor —
+    e.g. creating several subscriptions under the same new vendor in quick
+    succession enqueues only one pending recompute, not one per subscription.
+    Errors are swallowed — the nightly 02:00 UTC job covers the change anyway.
+    """
+    try:
+        from app.core.config import settings
+        from arq.connections import RedisSettings, create_pool
+        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        try:
+            await pool.enqueue_job(
+                "recompute_vendor_risk_task", str(tenant_id), str(vendor_id),
+                _queue_name="default",
+                _job_id=f"vendor_risk_recompute_{tenant_id}_{vendor_id}",
+            )
+        finally:
+            await pool.aclose()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Could not enqueue vendor risk recompute (tenant=%s, vendor=%s): %s",
+            tenant_id, vendor_id, exc,
+        )
+
 
 async def _enqueue_vendor_recompute_for_subscription(
     session: AsyncSession,
     subscription_id: UUID,
     tenant_id: UUID,
 ) -> None:
-    """Fire-and-forget: enqueue recompute_vendor_risk_task after a dependency write.
+    """Fire-and-forget: enqueue recompute_vendor_risk_task for a subscription's vendor.
 
-    Looks up vendor_id from subscription → contract, then enqueues the arq task.
-    Errors are swallowed — the nightly 02:00 UTC job covers the change anyway.
+    Looks up vendor_id from subscription → contract, then delegates to
+    _enqueue_vendor_recompute. Only finds active (non-deleted) subscriptions —
+    callers acting after a soft-delete already have vendor_id in scope and should
+    call _enqueue_vendor_recompute directly instead (see delete_subscription).
     """
     from sqlalchemy import text
     row = await session.execute(
@@ -1933,24 +2098,7 @@ async def _enqueue_vendor_recompute_for_subscription(
     r = row.mappings().first()
     if r is None:
         return
-    vendor_id = str(r["vendor_id"])
-    try:
-        from app.core.config import settings
-        from arq.connections import RedisSettings, create_pool
-        pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
-        try:
-            await pool.enqueue_job(
-                "recompute_vendor_risk_task", str(tenant_id), vendor_id,
-                _queue_name="default",
-            )
-        finally:
-            await pool.aclose()
-    except Exception as exc:
-        import logging
-        logging.getLogger(__name__).warning(
-            "Could not enqueue recompute after dependency write (subscription=%s): %s",
-            subscription_id, exc,
-        )
+    await _enqueue_vendor_recompute(tenant_id, r["vendor_id"])
 
 
 # ─── Phase 9A: Contract Ownership ─────────────────────────────────────────
@@ -2215,61 +2363,32 @@ async def get_annual_value_variance_pct_bulk(
     return result
 
 
-async def _enforce_contract_reconciliation(
+async def _recompute_annual_contract_value(
     session: AsyncSession,
     contract: Contract,
     tenant_id: UUID,
-    reporting_currency: str,
 ) -> None:
-    """Hard-block: once a contract's subscriptions are fully itemized (every active
-    subscription has a known fee), their sum must exactly equal the contract's own
-    annual value. Raises BusinessRuleViolation rather than merely flagging a mismatch.
+    """p184: derive an ITEMIZED contract's annual_contract_value as the sum of its
+    active subscriptions' contract_amount (each already prorated to its own
+    [start_date, end_date] — see _compute_contract_amount), converted into the
+    contract's own currency_code. Called after any subscription create/update/delete
+    that could change the sum.
 
-    Does nothing while itemization is incomplete — a contract with zero subscriptions,
-    or with at least one subscription still missing a fee, has no reconciliation check
-    to satisfy yet. This is what lets subscriptions be itemized incrementally without
-    the check firing prematurely.
+    annual_contract_value remains user-overridable via ContractUpdate — a manual edit
+    sticks until the next subscription mutation calls this again.
     """
-    (
-        subscription_count,
-        unknown_fee_count,
-        known_fee_sum,
-        unconvertible_currencies,
-    ) = await repo.get_contract_itemization_status(
-        session, contract.contract_id, tenant_id, reporting_currency
+    total = await repo.get_total_contract_amount(
+        session, contract.contract_id, contract.currency_code, tenant_id
     )
-
-    if subscription_count == 0 or unknown_fee_count > 0:
-        return
-
-    if unconvertible_currencies:
+    if total is None:
         raise BusinessRuleViolation(
-            "CONTRACT-VALUE-RECONCILIATION-UNVERIFIABLE",
-            "Cannot verify subscriptions reconcile with the contract's annual value: "
-            f"no FX rate on file for {', '.join(unconvertible_currencies)}.",
+            "CONTRACT-VALUE-RECOMPUTE-UNVERIFIABLE",
+            "Cannot recompute the contract's annual value: a subscription's currency "
+            "has no FX rate on file to convert into the contract's currency "
+            f"({contract.currency_code}).",
         )
-
-    fx_map: dict[str, Decimal] = {}
-    if contract.currency_code != reporting_currency:
-        fx_map = await get_fx_rate_map(session, reporting_currency, tenant_id)
-    acv_reporting_currency = _fx_convert(
-        contract.annual_contract_value, contract.currency_code, fx_map, reporting_currency
-    )
-    if acv_reporting_currency is None:
-        raise BusinessRuleViolation(
-            "CONTRACT-VALUE-RECONCILIATION-UNVERIFIABLE",
-            f"Cannot verify subscriptions reconcile with the contract's annual value: "
-            f"no FX rate on file for {contract.currency_code}.",
-        )
-
-    if known_fee_sum.quantize(Decimal("0.01")) != acv_reporting_currency.quantize(Decimal("0.01")):
-        raise BusinessRuleViolation(
-            "CONTRACT-VALUE-RECONCILIATION",
-            f"Subscriptions are fully itemized but their fees sum to "
-            f"{known_fee_sum.quantize(Decimal('0.01'))} {reporting_currency}, which does not "
-            f"match the contract's annual value of "
-            f"{acv_reporting_currency.quantize(Decimal('0.01'))} {reporting_currency}.",
-        )
+    contract.annual_contract_value = total
+    await session.flush()
 
 
 async def get_ownership_history(
