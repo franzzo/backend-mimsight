@@ -253,6 +253,12 @@ async def get_active_subscriptions_with_coverage(
             Subscription.subscription_status.in_(
                 [SubscriptionStatus.ACTIVE, SubscriptionStatus.PENDING_RENEWAL]
             ),
+            # GAP 2: CoverageSet.annual_cost is typed as a non-optional Decimal —
+            # a subscription with an unknown fee has no cost to normalise or combine
+            # with another's, so it must never reach the pure engine. Filtering here
+            # (not just in the service-layer loop) keeps that type contract true at
+            # construction time.
+            Subscription.annual_cost.isnot(None),
         )
     )
     sub_rows = sub_result.all()
