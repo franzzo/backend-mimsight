@@ -261,7 +261,7 @@ _QUARTER_TO_INT: dict[str, int] = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}
 async def get_contracts_expiring_within(
     session: AsyncSession,
     *,
-    days: int,
+    days: int | None = None,
     limit: int = 50,
     offset: int = 0,
     sort_by: str | None = None,
@@ -275,7 +275,9 @@ async def get_contracts_expiring_within(
     pricing_model: str | None = None,
     license_structure: str | None = None,
 ) -> tuple[list[Contract], int]:
-    """Paginated list of contracts expiring within N days.
+    """Paginated list of active/expiring contracts, optionally bounded to N days out.
+
+    When `days` is None, returns all ACTIVE/EXPIRING contracts with no end-date bound.
 
     Optional dashboard filter params narrow the result set:
       - vendor_id    : exact match on Contract.vendor_id
@@ -285,14 +287,16 @@ async def get_contracts_expiring_within(
       - renewal_year : contract_end_date year filter
       - quarter      : contract_end_date quarter filter (Q1–Q4)
     """
-    today = date.today()
-    horizon = today + timedelta(days=days)
-    base_where = and_(
+    conditions = [
         Contract.deleted_at.is_(None),
         Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
-        Contract.contract_end_date >= today,
-        Contract.contract_end_date <= horizon,
-    )
+    ]
+    if days is not None:
+        today = date.today()
+        horizon = today + timedelta(days=days)
+        conditions.append(Contract.contract_end_date >= today)
+        conditions.append(Contract.contract_end_date <= horizon)
+    base_where = and_(*conditions)
     base = select(Contract).where(base_where)
     count_q = select(func.count()).select_from(Contract).where(base_where)
 
@@ -376,17 +380,23 @@ async def get_contracts_expiring_within(
 async def get_calendar_contracts(
     session: AsyncSession,
     *,
+    start_date: date | None = None,
     days: int = 365,
 ) -> list[Contract]:
-    """All contracts expiring within N days — no pagination, date-bounded only."""
-    today = date.today()
-    horizon = today + timedelta(days=days)
+    """All contracts expiring within a `days`-day window starting at `start_date`.
+
+    `start_date` defaults to today — pass an earlier/later date to page the
+    calendar view backward/forward by window instead of always showing the
+    12 months from today.
+    """
+    start = start_date or date.today()
+    horizon = start + timedelta(days=days)
     result = await session.execute(
         select(Contract)
         .where(
             Contract.deleted_at.is_(None),
             Contract.contract_status.in_(["ACTIVE", "EXPIRING"]),
-            Contract.contract_end_date >= today,
+            Contract.contract_end_date >= start,
             Contract.contract_end_date <= horizon,
         )
         .order_by(Contract.contract_end_date.asc())

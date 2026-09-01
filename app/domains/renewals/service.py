@@ -515,7 +515,7 @@ async def compute_risk_scores(
     session: AsyncSession,
     current_user: CurrentUser,
     *,
-    within_days: int = 365,
+    within_days: int | None = None,
     limit: int = 50,
     offset: int = 0,
     filters: DashboardFilters | None = None,
@@ -741,13 +741,18 @@ async def compute_risk_scores(
 async def get_calendar_contracts(
     session: AsyncSession,
     current_user: CurrentUser,
+    *,
+    start_date: date | None = None,
 ) -> list[CalendarContractRead]:
-    """Return all contracts expiring within the next 12 months for the calendar view.
+    """Return contracts expiring within a 12-month window for the calendar view.
+
+    `start_date` (defaults to today) anchors the window — the frontend pages
+    the calendar a year at a time by shifting this forward/backward.
 
     Embeds risk_level so the frontend needs only one request — no secondary
     risk-scores call, no pagination, no limit parameter.
     """
-    contracts = await repo.get_calendar_contracts(session, days=365)
+    contracts = await repo.get_calendar_contracts(session, start_date=start_date, days=365)
     if not contracts:
         return []
 
@@ -855,11 +860,11 @@ async def get_calendar_contracts(
 async def get_upcoming_contracts(
     session: AsyncSession,
     *,
-    days: int = 90,
+    days: int | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[UpcomingContractRead], int]:
-    """Return contracts expiring within N days with summary data."""
+    """Return contracts with summary data, optionally bounded to N days from expiry."""
     contracts, total = await repo.get_contracts_expiring_within(
         session, days=days, limit=limit, offset=offset,
     )
@@ -925,7 +930,7 @@ def _classify_escalation(avg_pct: Decimal | None) -> EscalationFlag:
 async def get_escalation_tracking(
     session: AsyncSession,
     *,
-    within_days: int = 365,
+    within_days: int | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[EscalationTrackingRead], int]:

@@ -124,7 +124,7 @@ async def update_milestone(
 async def get_risk_scores(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
-    within_days: int = Query(365, ge=1, le=730),
+    within_days: int | None = Query(default=None, ge=1, le=730),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     vendor_id: UUID | None = Query(default=None),
@@ -175,9 +175,14 @@ async def get_risk_scores(
 async def get_calendar_contracts(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
+    start_date: date | None = Query(default=None),
 ):
-    """All contracts expiring in the next 12 months for the renewal calendar view."""
-    return await service.get_calendar_contracts(session, current_user)
+    """Contracts expiring within a 12-month window for the renewal calendar view.
+
+    `start_date` (defaults to today) anchors the window, letting the frontend
+    page the calendar backward/forward a year at a time.
+    """
+    return await service.get_calendar_contracts(session, current_user, start_date=start_date)
 
 
 # ─── GET /renewals/upcoming ─────────────────────────────────────────────────
@@ -189,11 +194,11 @@ async def get_calendar_contracts(
 async def get_upcoming_contracts(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
-    days: int = Query(90, ge=1, le=730),
+    days: int | None = Query(default=None, ge=1, le=730),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    """List contracts expiring within N days with summary data."""
+    """List contracts with summary data, optionally bounded to N days from expiry."""
     items, total = await service.get_upcoming_contracts(
         session, days=days, limit=limit, offset=offset,
     )
@@ -210,7 +215,7 @@ async def get_upcoming_contracts(
 async def get_escalation_tracking(
     current_user: CurrentUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_current_tenant_session),
-    within_days: int = Query(365, ge=1, le=730),
+    within_days: int | None = Query(default=None, ge=1, le=730),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
