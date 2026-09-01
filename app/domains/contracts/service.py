@@ -2288,10 +2288,17 @@ async def reassign_owner(
     new_owner_id: UUID,
     reason: str | None,
     current_user: CurrentUser,
+    new_backup_owner_id: UUID | None = None,
 ) -> Contract:
-    """Reassign the primary owner of a contract with audit trail."""
+    """Reassign the primary owner of a contract with audit trail.
+
+    new_backup_owner_id is independent of the same-owner guard below — None means
+    "leave the existing backup owner unchanged" (PATCH partial-update semantics),
+    not "clear it".
+    """
     contract = await get_contract(session, contract_id)
     old_owner_id = contract.internal_owner_id
+    old_backup_owner_id = contract.backup_owner_id
 
     # M13: prevent no-op reassignment to current owner
     if new_owner_id == old_owner_id:
@@ -2306,10 +2313,16 @@ async def reassign_owner(
     if not new_owner:
         raise EntityNotFound("User (new_owner)", new_owner_id)
 
+    update_fields: dict = {"internal_owner_id": new_owner_id}
+
+    if new_backup_owner_id is not None and new_backup_owner_id != old_backup_owner_id:
+        backup_owner = await tenant_repo.get_user_by_id(session, new_backup_owner_id)
+        if not backup_owner:
+            raise EntityNotFound("User (new_backup_owner)", new_backup_owner_id)
+        update_fields["backup_owner_id"] = new_backup_owner_id
+
     old = model_to_dict(contract)
-    contract = await repo.update_contract(session, contract, {
-        "internal_owner_id": new_owner_id,
-    })
+    contract = await repo.update_contract(session, contract, update_fields)
 
     await write_audit_log(
         session,
@@ -2322,6 +2335,11 @@ async def reassign_owner(
         new_values={
             "internal_owner_id": str(new_owner_id),
             "previous_owner_id": str(old_owner_id) if old_owner_id else None,
+            **(
+                {"backup_owner_id": str(new_backup_owner_id)}
+                if "backup_owner_id" in update_fields
+                else {}
+            ),
             "reason": reason,
         },
     )

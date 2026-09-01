@@ -140,8 +140,11 @@ class ContractRead(ReadBaseModel):
 
 
 class ContractOwnerUpdate(BaseModel):
-    """Reassign the primary owner of a contract."""
+    """Reassign the primary owner of a contract, optionally also setting the backup owner."""
     new_owner_id: UUID
+    new_backup_owner_id: UUID | None = Field(
+        None, description="Optional backup owner to set alongside the primary reassignment. Omitted/None leaves the existing backup owner unchanged."
+    )
     reason: str | None = Field(None, description="Reason for reassignment (audit trail)")
 
 

@@ -374,7 +374,8 @@ async def reassign_contract_owner(
 ):
     """Phase 9A: Reassign contract ownership with audit trail."""
     contract = await service.reassign_owner(
-        session, contract_id, body.new_owner_id, body.reason, current_user
+        session, contract_id, body.new_owner_id, body.reason, current_user,
+        new_backup_owner_id=body.new_backup_owner_id,
     )
     await session.commit()
     return await service._contract_to_read(session, contract)
