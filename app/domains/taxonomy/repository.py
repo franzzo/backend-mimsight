@@ -53,6 +53,19 @@ async def validate_codes_exist(
     return [c for c in codes if c not in found]
 
 
+async def hard_delete(session: AsyncSession, obj) -> None:
+    """Permanently remove a taxonomy row.
+
+    Generic across all 20 dimensions — deletion has no per-model return type to
+    preserve, unlike list/get/create/update, so a single shared function is used
+    instead of duplicating a trivial one-liner per dimension. Callers must run
+    the reference-check guard (service._guard_deletion) before calling this —
+    the DB's own ON DELETE RESTRICT FKs are the last-resort backstop only.
+    """
+    await session.delete(obj)
+    await session.flush()
+
+
 # ─── TaxonomySegment ─────────────────────────────────────────────────────────
 
 async def list_segments(

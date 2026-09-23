@@ -148,6 +148,31 @@ async def _guard_deactivation(
         )
 
 
+async def _guard_deletion(
+    session: AsyncSession,
+    dimension: str,
+    obj: object,
+) -> None:
+    """Block hard deletion of a taxonomy code that is referenced by catalogue data.
+
+    Unlike _guard_deactivation, this always checks — deletion removes the row
+    entirely regardless of its current is_active state, so an already-inactive
+    code (e.g. HYBRID_DATA_VENDOR, still referenced by 5 vendors in prod) must
+    still be blocked from deletion.
+    """
+    from app.shared.reference_checks import check_taxonomy_code_references
+    refs = await check_taxonomy_code_references(session, dimension, obj.code)
+    if refs:
+        ref_summary = "; ".join(
+            f"{r['table']}.{r['column']} ({r['count']} rows)" for r in refs
+        )
+        raise BusinessRuleViolation(
+            "TAXONOMY_CODE_IN_USE",
+            f"Cannot delete {dimension} code '{obj.code}' — referenced by: {ref_summary}",
+            references=refs,
+        )
+
+
 # ─── TaxonomySegment ─────────────────────────────────────────────────────────
 
 async def list_segments(
@@ -192,6 +217,13 @@ async def update_segment(
         return obj
     await _guard_deactivation(session, "segments", obj, updates)
     return await repo.update_segment(session, obj, updates)
+
+
+async def delete_segment(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy segments")
+    obj = await get_segment(session, id)
+    await _guard_deletion(session, "segments", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomySubsegment ──────────────────────────────────────────────────────
@@ -244,6 +276,13 @@ async def update_subsegment(
     return await repo.update_subsegment(session, obj, updates)
 
 
+async def delete_subsegment(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy subsegments")
+    obj = await get_subsegment(session, id)
+    await _guard_deletion(session, "subsegments", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyCategory ──────────────────────────────────────────────────────
 
 async def list_vendor_categories(
@@ -288,6 +327,13 @@ async def update_vendor_category(
         return obj
     await _guard_deactivation(session, "vendor_categories", obj, updates)
     return await repo.update_vendor_category(session, obj, updates)
+
+
+async def delete_vendor_category(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy vendor types")
+    obj = await get_vendor_category(session, id)
+    await _guard_deletion(session, "vendor_categories", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomyProductCategory ─────────────────────────────────────────────────
@@ -336,6 +382,13 @@ async def update_product_category(
     return await repo.update_product_category(session, obj, updates)
 
 
+async def delete_product_category(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy product categories")
+    obj = await get_product_category(session, id)
+    await _guard_deletion(session, "product_categories", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyDeliveryMethod ───────────────────────────────────────────────────
 
 async def list_delivery_methods(
@@ -382,6 +435,13 @@ async def update_delivery_method(
     return await repo.update_delivery_method(session, obj, updates)
 
 
+async def delete_delivery_method(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy delivery methods")
+    obj = await get_delivery_method(session, id)
+    await _guard_deletion(session, "delivery_methods", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyPricingModel ─────────────────────────────────────────────────────
 
 async def list_pricing_models(
@@ -426,6 +486,13 @@ async def update_pricing_model(
         return obj
     await _guard_deactivation(session, "pricing_models", obj, updates)
     return await repo.update_pricing_model(session, obj, updates)
+
+
+async def delete_pricing_model(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy pricing models")
+    obj = await get_pricing_model(session, id)
+    await _guard_deletion(session, "pricing_models", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomyCriticality ──────────────────────────────────────────────────────
@@ -478,6 +545,13 @@ async def update_criticality(
     return result
 
 
+async def delete_criticality(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy criticalities")
+    obj = await get_criticality(session, id)
+    await _guard_deletion(session, "criticalities", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyEmbeddedness ─────────────────────────────────────────────────────
 
 async def list_embeddedness_indicators(
@@ -528,6 +602,13 @@ async def update_embeddedness(
     return result
 
 
+async def delete_embeddedness(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy embeddedness indicators")
+    obj = await get_embeddedness(session, id)
+    await _guard_deletion(session, "embeddedness_indicators", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyUsageContext ─────────────────────────────────────────────────────
 
 async def list_usage_contexts(
@@ -574,6 +655,13 @@ async def update_usage_context(
     return await repo.update_usage_context(session, obj, updates)
 
 
+async def delete_usage_context(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy usage contexts")
+    obj = await get_usage_context(session, id)
+    await _guard_deletion(session, "usage_contexts", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyUpdateFrequency ──────────────────────────────────────────────────
 
 async def list_update_frequencies(
@@ -618,6 +706,13 @@ async def update_update_frequency(
         return obj
     await _guard_deactivation(session, "update_frequencies", obj, updates)
     return await repo.update_update_frequency(session, obj, updates)
+
+
+async def delete_update_frequency(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy update frequencies")
+    obj = await get_update_frequency(session, id)
+    await _guard_deletion(session, "update_frequencies", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomyDataType ────────────────────────────────────────────────────────
@@ -673,6 +768,19 @@ async def update_data_type(
     return await repo.update_data_type(session, obj, updates)
 
 
+async def delete_data_type(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    from app.shared.reference_checks import check_reference_data_references
+    _require_platform_admin(current_user, "Deleting taxonomy data types")
+    obj = await get_data_type(session, id)
+    refs = await check_reference_data_references(session, "data_type", obj.data_type_id)
+    if refs:
+        details = "; ".join(f"{r['table']}.{r['column']}: {r['count']} rows" for r in refs)
+        raise DomainException(
+            f"Cannot delete data type '{obj.code}': still referenced by {details}"
+        )
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyMarketSector ─────────────────────────────────────────────────────
 
 async def list_market_sectors(
@@ -717,6 +825,13 @@ async def update_market_sector(
         return obj
     await _guard_deactivation(session, "market_sectors", obj, updates)
     return await repo.update_market_sector(session, obj, updates)
+
+
+async def delete_market_sector(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy market sectors")
+    obj = await get_market_sector(session, id)
+    await _guard_deletion(session, "market_sectors", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomyRegion ───────────────────────────────────────────────────────────
@@ -765,6 +880,13 @@ async def update_region(
     return await repo.update_region(session, obj, updates)
 
 
+async def delete_region(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy regions")
+    obj = await get_region(session, id)
+    await _guard_deletion(session, "regions", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyDependencyType ───────────────────────────────────────────────────
 
 async def list_dependency_types(
@@ -809,6 +931,13 @@ async def update_dependency_type(
         return obj
     await _guard_deactivation(session, "dependency_types", obj, updates)
     return await repo.update_dependency_type(session, obj, updates)
+
+
+async def delete_dependency_type(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy dependency types")
+    obj = await get_dependency_type(session, id)
+    await _guard_deletion(session, "dependency_types", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomyCapability ───────────────────────────────────────────────────────
@@ -857,6 +986,13 @@ async def update_capability(
     return await repo.update_capability(session, obj, updates)
 
 
+async def delete_capability(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy capabilities")
+    obj = await get_capability(session, id)
+    await _guard_deletion(session, "capabilities", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyRatingLevel ──────────────────────────────────────────────────────
 
 async def list_rating_levels(
@@ -901,6 +1037,13 @@ async def update_rating_level(
         return obj
     await _guard_deactivation(session, "rating_levels", obj, updates)
     return await repo.update_rating_level(session, obj, updates)
+
+
+async def delete_rating_level(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy rating levels")
+    obj = await get_rating_level(session, id)
+    await _guard_deletion(session, "rating_levels", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── TaxonomyLicenseStructure ─────────────────────────────────────────────────
@@ -954,6 +1097,13 @@ async def update_license_structure(
     return await repo.update_license_structure(session, obj, updates)
 
 
+async def delete_license_structure(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy license structures")
+    obj = await get_license_structure(session, id)
+    await _guard_deletion(session, "license_structures", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyRegulatoryRelevance ──────────────────────────────────────────────
 
 async def list_regulatory_relevance(
@@ -1005,6 +1155,13 @@ async def update_regulatory_relevance(
     return await repo.update_regulatory_relevance(session, obj, updates)
 
 
+async def delete_regulatory_relevance(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy regulatory relevance")
+    obj = await get_regulatory_relevance(session, id)
+    await _guard_deletion(session, "regulatory_relevance", obj)
+    await repo.hard_delete(session, obj)
+
+
 # ─── TaxonomyBenchmarkAccreditation ──────────────────────────────────────────
 
 async def list_benchmark_accreditations(
@@ -1054,6 +1211,13 @@ async def update_benchmark_accreditation(
         return obj
     await _guard_deactivation(session, "benchmark_accreditations", obj, updates)
     return await repo.update_benchmark_accreditation(session, obj, updates)
+
+
+async def delete_benchmark_accreditation(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy benchmark accreditations")
+    obj = await get_benchmark_accreditation(session, id)
+    await _guard_deletion(session, "benchmark_accreditations", obj)
+    await repo.hard_delete(session, obj)
 
 
 # ─── Named wrappers for callers that must not import taxonomy models ──────────
@@ -1191,3 +1355,10 @@ async def update_market_hub(
                 f"Taxonomy region '{updates['region_code']}' does not exist or is inactive",
             )
     return await repo.update_market_hub(session, obj, updates)
+
+
+async def delete_market_hub(session: AsyncSession, id: UUID, current_user: CurrentUser) -> None:
+    _require_platform_admin(current_user, "Deleting taxonomy market hubs")
+    obj = await get_market_hub(session, id)
+    await _guard_deletion(session, "market_hubs", obj)
+    await repo.hard_delete(session, obj)

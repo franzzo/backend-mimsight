@@ -121,6 +121,16 @@ async def update_segment(
     return obj
 
 
+@segment_router.delete("/{id}", status_code=204)
+async def delete_segment(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_segment(session, id, current_user)
+    await session.commit()
+
+
 # ─── Subsegments ─────────────────────────────────────────────────────────────
 
 subsegment_router = APIRouter(prefix="/taxonomy/subsegments", tags=["taxonomy"])
@@ -165,6 +175,16 @@ async def update_subsegment(
     obj = await service.update_subsegment(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@subsegment_router.delete("/{id}", status_code=204)
+async def delete_subsegment(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_subsegment(session, id, current_user)
+    await session.commit()
 
 
 # ─── Vendor Categories ────────────────────────────────────────────────────────
@@ -213,6 +233,16 @@ async def update_vendor_category(
     return obj
 
 
+@vendor_category_router.delete("/{id}", status_code=204)
+async def delete_vendor_category(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_vendor_category(session, id, current_user)
+    await session.commit()
+
+
 # ─── Product Categories ───────────────────────────────────────────────────────
 
 product_category_router = APIRouter(prefix="/taxonomy/product-categories", tags=["taxonomy"])
@@ -257,6 +287,16 @@ async def update_product_category(
     obj = await service.update_product_category(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@product_category_router.delete("/{id}", status_code=204)
+async def delete_product_category(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_product_category(session, id, current_user)
+    await session.commit()
 
 
 # ─── Delivery Methods ─────────────────────────────────────────────────────────
@@ -305,6 +345,16 @@ async def update_delivery_method(
     return obj
 
 
+@delivery_method_router.delete("/{id}", status_code=204)
+async def delete_delivery_method(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_delivery_method(session, id, current_user)
+    await session.commit()
+
+
 # ─── Pricing Models ───────────────────────────────────────────────────────────
 
 pricing_model_router = APIRouter(prefix="/taxonomy/pricing-models", tags=["taxonomy"])
@@ -349,6 +399,16 @@ async def update_pricing_model(
     obj = await service.update_pricing_model(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@pricing_model_router.delete("/{id}", status_code=204)
+async def delete_pricing_model(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_pricing_model(session, id, current_user)
+    await session.commit()
 
 
 # ─── Criticalities ────────────────────────────────────────────────────────────
@@ -397,6 +457,16 @@ async def update_criticality(
     return obj
 
 
+@criticality_router.delete("/{id}", status_code=204)
+async def delete_criticality(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_criticality(session, id, current_user)
+    await session.commit()
+
+
 # ─── Embeddedness Indicators ──────────────────────────────────────────────────
 
 embeddedness_router = APIRouter(prefix="/taxonomy/embeddedness-indicators", tags=["taxonomy"])
@@ -441,6 +511,16 @@ async def update_embeddedness(
     obj = await service.update_embeddedness(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@embeddedness_router.delete("/{id}", status_code=204)
+async def delete_embeddedness(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_embeddedness(session, id, current_user)
+    await session.commit()
 
 
 # ─── Usage Contexts ───────────────────────────────────────────────────────────
@@ -489,6 +569,16 @@ async def update_usage_context(
     return obj
 
 
+@usage_context_router.delete("/{id}", status_code=204)
+async def delete_usage_context(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_usage_context(session, id, current_user)
+    await session.commit()
+
+
 # ─── Update Frequencies ───────────────────────────────────────────────────────
 
 update_frequency_router = APIRouter(prefix="/taxonomy/update-frequencies", tags=["taxonomy"])
@@ -533,6 +623,16 @@ async def update_update_frequency(
     obj = await service.update_update_frequency(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@update_frequency_router.delete("/{id}", status_code=204)
+async def delete_update_frequency(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_update_frequency(session, id, current_user)
+    await session.commit()
 
 
 # ─── Capabilities ─────────────────────────────────────────────────────────────
@@ -581,6 +681,16 @@ async def update_capability(
     return obj
 
 
+@capability_router.delete("/{id}", status_code=204)
+async def delete_capability(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_capability(session, id, current_user)
+    await session.commit()
+
+
 # ─── Data Types ───────────────────────────────────────────────────────────────
 
 data_type_router = APIRouter(prefix="/taxonomy/data-types", tags=["taxonomy"])
@@ -625,6 +735,16 @@ async def update_data_type(
     obj = await service.update_data_type(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@data_type_router.delete("/{id}", status_code=204)
+async def delete_data_type(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_data_type(session, id, current_user)
+    await session.commit()
 
 
 # ─── Market Sectors ───────────────────────────────────────────────────────────
@@ -673,6 +793,16 @@ async def update_market_sector(
     return obj
 
 
+@market_sector_router.delete("/{id}", status_code=204)
+async def delete_market_sector(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_market_sector(session, id, current_user)
+    await session.commit()
+
+
 # ─── Regions ──────────────────────────────────────────────────────────────────
 
 region_router = APIRouter(prefix="/taxonomy/regions", tags=["taxonomy"])
@@ -717,6 +847,16 @@ async def update_region(
     obj = await service.update_region(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@region_router.delete("/{id}", status_code=204)
+async def delete_region(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_region(session, id, current_user)
+    await session.commit()
 
 
 # ─── Rating Levels ────────────────────────────────────────────────────────────
@@ -765,6 +905,16 @@ async def update_rating_level(
     return obj
 
 
+@rating_levels_router.delete("/{id}", status_code=204)
+async def delete_rating_level(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_rating_level(session, id, current_user)
+    await session.commit()
+
+
 # ─── Dependency Types ─────────────────────────────────────────────────────────
 
 dependency_types_router = APIRouter(prefix="/taxonomy/dependency-types", tags=["taxonomy"])
@@ -809,6 +959,16 @@ async def update_dependency_type(
     obj = await service.update_dependency_type(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@dependency_types_router.delete("/{id}", status_code=204)
+async def delete_dependency_type(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_dependency_type(session, id, current_user)
+    await session.commit()
 
 
 # ─── License Structures ───────────────────────────────────────────────────────
@@ -857,6 +1017,16 @@ async def update_license_structure(
     return obj
 
 
+@license_structure_router.delete("/{id}", status_code=204)
+async def delete_license_structure(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_license_structure(session, id, current_user)
+    await session.commit()
+
+
 # ─── Regulatory Relevance ─────────────────────────────────────────────────────
 
 regulatory_relevance_router = APIRouter(prefix="/taxonomy/regulatory-relevance", tags=["taxonomy"])
@@ -901,6 +1071,16 @@ async def update_regulatory_relevance(
     obj = await service.update_regulatory_relevance(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@regulatory_relevance_router.delete("/{id}", status_code=204)
+async def delete_regulatory_relevance(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_regulatory_relevance(session, id, current_user)
+    await session.commit()
 
 
 # ─── Benchmark Accreditations ─────────────────────────────────────────────────
@@ -948,6 +1128,15 @@ async def update_benchmark_accreditation(
     await session.commit()
     return obj
 
+
+@benchmark_accreditation_router.delete("/{id}", status_code=204)
+async def delete_benchmark_accreditation(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_benchmark_accreditation(session, id, current_user)
+    await session.commit()
 
 
 # ─── Market Hubs ─────────────────────────────────────────────────────────────
@@ -1005,3 +1194,13 @@ async def update_market_hub(
     obj = await service.update_market_hub(session, id, body, current_user)
     await session.commit()
     return obj
+
+
+@market_hub_router.delete("/{id}", status_code=204)
+async def delete_market_hub(
+    id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    await service.delete_market_hub(session, id, current_user)
+    await session.commit()
